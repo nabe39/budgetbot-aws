@@ -1,5 +1,4 @@
-"""Budget caps store adapter — PostgreSQL for production, SQLite/DynamoDB for fallback."""
-import json
+"""Budget caps store adapter — PostgreSQL for production, SQLite for test/local fallback."""
 import sqlite3
 from pathlib import Path
 
@@ -8,10 +7,6 @@ from src.config import config
 
 def _use_postgres() -> bool:
     return config.userstore_backend == "postgres"
-
-
-def _use_dynamodb() -> bool:
-    return config.userstore_backend == "dynamodb"
 
 
 def _get_postgres_conn():
@@ -34,12 +29,16 @@ def _get_sqlite_conn():
             user_id TEXT NOT NULL,
             category TEXT NOT NULL,
             amount REAL NOT NULL,
+            month TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(user_id, category)
         )
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(budget_caps)").fetchall()}
+    if "month" not in cols:
+        conn.execute("ALTER TABLE budget_caps ADD COLUMN month TEXT")
     conn.commit()
     return conn
 

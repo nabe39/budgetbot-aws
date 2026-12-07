@@ -15,7 +15,8 @@ class TestPredictTransactionInterface:
             ("Ve xem phim CGV Cinemas", "Entertainment"),
             ("Netflix monthly subscription Standard", "Subscriptions"),
             ("Nhan luong thang 05 cong ty FPT", "Income"),
-            ("Chuyen tien tra phong tro thang 05", "Transfer"),
+            ("Chuyen tien tra phong tro thang 05", "Utilities"),
+            ("Chuyen khoan den Nguyen Van A", "Transfer"),
         ]
 
         for desc, expected_cat in samples:
@@ -110,9 +111,12 @@ class TestFastAPIPredictIntegration:
             ("chuyển khoản 50k tiền nhậu cho Tùng", -50000, "Food"),
             ("chuyển khoản mua đồ", -150000, "Shopping"),
             ("ck tiền mua hoa tặng quà", -30000, "Shopping"),
+            ("CK mừng cưới bạn thân", -500000, "Shopping"),
+            ("Bách Hóa Xanh mua thịt cá rau củ", -180000, "Food"),
             ("chuyển khoản trả nợ bạn", -500000, "Transfer"),
             ("mua banh mi 15k", None, "Food"),
             ("tiền điện EVN", -450000, "Utilities"),
+            ("tiền thuê nhà tháng 05", -4500000, "Utilities"),
         ]
         for desc, amt, exp_cat in samples:
             res = predict_transaction(desc, amount=amt)
@@ -126,10 +130,13 @@ class TestFastAPIPredictIntegration:
         assert local.categorize("chuyển khoản ăn xôi", -20000, "2026-11-27")["category"] == "Food"
         assert local.categorize("chuyển khoản mua đồ", -150000, "2026-11-27")["category"] == "Shopping"
         assert local.categorize("ck tiền mua hoa tặng quà", -30000, "2026-11-27")["category"] == "Shopping"
+        assert local.categorize("CK mừng cưới bạn", -500000, "2026-11-27")["category"] == "Shopping"
+        assert local.categorize("lì xì cho cháu", -200000, "2026-11-27")["category"] == "Shopping"
+        assert local.categorize("Bách Hóa Xanh mua thịt cá", -150000, "2026-11-27")["category"] == "Food"
         assert local.categorize("chuyển khoản 50k tiền nhậu cho Tùng", -50000, "2026-11-27")["category"] == "Food"
         assert local.categorize("chuyển khoản trả nợ bạn", -500000, "2026-11-27")["category"] == "Transfer"
         assert local.categorize("chuyển khoản đến Nguyễn Văn A", -500000, "2026-11-27")["category"] == "Transfer"
-        assert local.categorize("Chuyen tien tra phong tro thang 05", -4500000, "2026-11-27")["category"] == "Transfer"
+        assert local.categorize("Chuyen tien tra phong tro thang 05", -4500000, "2026-11-27")["category"] == "Utilities"
 
     def test_chat_transaction_slang_parsing(self, test_client):
         """Verify _parse_chat_txn via POST /chat/transaction handles Vietnamese slang amounts and categories."""
@@ -212,5 +219,59 @@ class TestFastAPIPredictIntegration:
         txns = test_client.get("/transactions", headers=headers).json()["transactions"]
         assert len(txns) == 1
         assert txns[0]["amount"] == -30000.0
+
+    def test_chat_transaction_custom_and_updated_date(self, test_client):
+        """Verify /chat/transaction supports natural Vietnamese dates and date-change commands."""
+        import datetime
+        import uuid
+        from src.auth import create_access_token
+
+        uid = f"chat-date-{uuid.uuid4().hex[:8]}"
+        token = create_access_token({"sub": uid})
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # 1. Add transaction with explicit Vietnamese word date ("ngày 15 tháng 11 năm 2026")
+        r_add = test_client.post(
+            "/chat/transaction",
+            json={"message": "ăn bún bò 45k ngày 15 tháng 11 năm 2026"},
+            headers=headers,
+        )
+        assert r_add.status_code == 200
+        assert r_add.json()["status"] == "saved"
+        assert r_add.json()["transaction"]["date"] == "2026-11-15"
+
+        # 2. Add transaction with relative Vietnamese date ("hôm kia")
+        expected_hom_kia = (datetime.date.today() - datetime.timedelta(days=2)).isoformat()
+        r_nat = test_client.post(
+            "/chat/transaction",
+            json={"message": "mua cà phê 35k hôm kia"},
+            headers=headers,
+        )
+        assert r_nat.status_code == 200
+        assert r_nat.json()["status"] == "saved"
+        assert r_nat.json()["transaction"]["date"] == expected_hom_kia
+
+        # 3. Natural-language date change command ("đổi ngày giao dịch ... thành ...")
+        r_chg = test_client.post(
+            "/chat/transaction",
+            json={"message": "đổi ngày giao dịch ăn bún bò thành ngày 20 tháng 11 năm 2026"},
+            headers=headers,
+        )
+        assert r_chg.status_code == 200
+        assert r_chg.json()["status"] == "updated"
+        assert r_chg.json()["transaction"]["date"] == "2026-11-20"
+        assert r_chg.json()["transaction"]["description"] == "ăn bún bò"
+
+        # 4. Natural-language relative date change command ("sửa thời gian ... sang hôm qua")
+        expected_yesterday = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+        r_rel = test_client.post(
+            "/chat/transaction",
+            json={"message": "sửa thời gian giao dịch mua cà phê sang hôm qua"},
+            headers=headers,
+        )
+        assert r_rel.status_code == 200
+        assert r_rel.json()["status"] == "updated"
+        assert r_rel.json()["transaction"]["date"] == expected_yesterday
+        assert r_rel.json()["transaction"]["description"] == "mua cà phê"
 
 

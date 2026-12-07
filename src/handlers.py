@@ -1,10 +1,12 @@
 """Endpoint business logic for BudgetBot."""
 import csv
 import io
+import logging
 from typing import Optional
 from src.config import config
 from src.adapters.statement_parser import parse_statement
 
+logger = logging.getLogger(__name__)
 _local_jobs = {}
 
 
@@ -33,8 +35,8 @@ def categorize_for_user(
                     "confidence_score": 0.99,
                     "engine": "user_memory",
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("lookup_category_override failed for user '%s': %s", user_id, exc)
     return ai_client.categorize(description, amount, date)
 
 
@@ -55,7 +57,8 @@ def record_category_feedback(
             corrected_category=corrected_category,
             original_category=original_category,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("save_category_override failed for user '%s': %s", user_id, exc)
         return None
 
 
@@ -78,228 +81,148 @@ def handle_upload(
     job_id = f"JOB#{uuid.uuid4().hex[:12]}"
     now = datetime.now(timezone.utc).isoformat()
 
-    # In production mode (async), we MUST create the DynamoDB job record BEFORE uploading to S3
-    # Otherwise, the S3 event triggers the processor Lambda instantly, and it might not find the job record.
-    if config.storage_backend != "local" and config.userstore_backend != "sqlite":
-        _create_job_record(userstore, user_id, job_id, filename, key, now)
-
     location = storage.put(key, data)
 
-    # In local mode, process the file synchronously to support local test suites and run/smoke curls
-    if config.storage_backend == "local" or config.userstore_backend == "sqlite":
-        inserted = 0
-        samples = []
-        needs_review = []
-        all_transactions = []
-        inserted_txns = []
-        parsed_count = 0
+    # Process the uploaded statement synchronously for Web/Local backend
+    inserted = 0
+    samples = []
+    needs_review = []
+    all_transactions = []
+    inserted_txns = []
+    parsed_count = 0
 
-        if filename.lower().endswith((".pdf", ".png", ".jpg", ".jpeg")):
-            import pypdf
-            import boto3
+    if filename.lower().endswith((".pdf", ".png", ".jpg", ".jpeg")):
+        import pypdf
 
-            text = ""
-            try:
-                reader = pypdf.PdfReader(io.BytesIO(data))
-                for page in reader.pages:
-                    extracted = page.extract_text()
-                    if extracted:
-                        text += extracted + "\n"
-            except Exception:
-                pass
+        text = ""
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(data))
+            for page in reader.pages:
+                extracted = page.extract_text()
+                if extracted:
+                    text += extracted + "\n"
+        except Exception:
+            pass
 
-            # Fallback to Textract if scanned PDF
-            if len(text.strip()) < 50:
-                try:
-                    textract = boto3.client("textract", region_name=config.aws_region)
-                    resp = textract.detect_document_text(Document={"Bytes": data})
-                    text = ""
-                    for block in resp.get("Blocks", []):
-                        if block["BlockType"] == "LINE":
-                            text += block["Text"] + "\n"
-                except Exception as e:
-                    return {
-                        "filename": filename,
-                        "stored_at": location,
-                        "error": f"Textract failed: {e}"
-                    }
+        if len(text.strip()) < 50:
+            return {
+                "filename": filename,
+                "stored_at": location,
+                "error": "Could not extract enough text from PDF/image (OCR requires text-based PDF or CSV/Excel)."
+            }
 
-            txns = ai_client.extract_transactions_from_text(text)
-            parsed_count = len(txns)
-            for txn in txns:
-                if txn.get("category", "").lower() == "income":
-                    txn["amount"] = abs(txn["amount"])
-                else:
-                    txn["amount"] = -abs(txn["amount"])
+        txns = ai_client.extract_transactions_from_text(text)
+        parsed_count = len(txns)
+        for txn in txns:
+            if txn.get("category", "").lower() == "income":
+                txn["amount"] = abs(txn["amount"])
+            else:
+                txn["amount"] = -abs(txn["amount"])
 
-                all_transactions.append(txn)
+            all_transactions.append(txn)
 
-                if auto_commit:
-                    if txn.get("confidence") == "high":
-                        saved_txn = userstore.add_transaction(user_id, txn)
-                        inserted_txns.append(saved_txn or txn)
-                        inserted += 1
-                        if len(samples) < 5:
-                            samples.append(txn)
-                    else:
-                        needs_review.append(txn)
-                else:
-                    if txn.get("confidence") != "high":
-                        needs_review.append(txn)
+            if auto_commit:
+                if txn.get("confidence") == "high":
+                    saved_txn = userstore.add_transaction(user_id, txn)
+                    inserted_txns.append(saved_txn or txn)
+                    inserted += 1
                     if len(samples) < 5:
                         samples.append(txn)
-        else:
-            rows = parse_statement(data, filename)
-            parsed_count = len(rows)
-            for row in rows:
-                cat_result = categorize_for_user(
-                    user_id=user_id,
-                    description=row["description"],
-                    amount=row["amount"],
-                    date=row["date"],
-                    ai_client=ai_client,
-                    userstore=userstore,
-                )
-                conf = cat_result.get("confidence_level", cat_result.get("confidence", "high"))
-                txn = {
-                    "date": row["date"],
-                    "description": row["description"],
-                    "amount": row["amount"],
-                    "category": cat_result["category"],
-                    "confidence": conf,
-                    "engine": cat_result.get("engine", "unknown"),
-                }
-                if "confidence_score" in cat_result:
-                    txn["confidence_score"] = cat_result["confidence_score"]
-                cat_lower = txn["category"].lower()
-                if cat_lower == "income":
-                    txn["amount"] = abs(txn["amount"])
-                elif cat_lower in {"food", "transport", "shopping", "utilities", "entertainment", "health", "subscriptions"}:
+                else:
+                    needs_review.append(txn)
+            else:
+                if txn.get("confidence") != "high":
+                    needs_review.append(txn)
+                if len(samples) < 5:
+                    samples.append(txn)
+    else:
+        rows = parse_statement(data, filename)
+        parsed_count = len(rows)
+        for row in rows:
+            cat_result = categorize_for_user(
+                user_id=user_id,
+                description=row["description"],
+                amount=row["amount"],
+                date=row["date"],
+                ai_client=ai_client,
+                userstore=userstore,
+            )
+            conf = cat_result.get("confidence_level", cat_result.get("confidence", "high"))
+            txn = {
+                "date": row["date"],
+                "description": row["description"],
+                "amount": row["amount"],
+                "category": cat_result["category"],
+                "confidence": conf,
+                "engine": cat_result.get("engine", "unknown"),
+            }
+            if "confidence_score" in cat_result:
+                txn["confidence_score"] = cat_result["confidence_score"]
+            cat_lower = txn["category"].lower()
+            if cat_lower == "income":
+                txn["amount"] = abs(txn["amount"])
+            elif cat_lower in {"food", "transport", "shopping", "utilities", "entertainment", "health", "subscriptions"}:
+                txn["amount"] = -abs(txn["amount"])
+            else:
+                if row["amount"] < 0:
                     txn["amount"] = -abs(txn["amount"])
                 else:
-                    if row["amount"] < 0:
-                        txn["amount"] = -abs(txn["amount"])
-                    else:
-                        txn["amount"] = abs(txn["amount"])
+                    txn["amount"] = abs(txn["amount"])
 
-                all_transactions.append(txn)
+            all_transactions.append(txn)
 
-                if auto_commit:
-                    if txn.get("confidence") == "high":
-                        saved_txn = userstore.add_transaction(user_id, txn)
-                        inserted_txns.append(saved_txn or txn)
-                        inserted += 1
-                        if len(samples) < 5:
-                            samples.append(txn)
-                    else:
-                        needs_review.append(txn)
-                else:
-                    if txn.get("confidence") != "high":
-                        needs_review.append(txn)
+            if auto_commit:
+                if txn.get("confidence") == "high":
+                    saved_txn = userstore.add_transaction(user_id, txn)
+                    inserted_txns.append(saved_txn or txn)
+                    inserted += 1
                     if len(samples) < 5:
                         samples.append(txn)
+                else:
+                    needs_review.append(txn)
+            else:
+                if txn.get("confidence") != "high":
+                    needs_review.append(txn)
+                if len(samples) < 5:
+                    samples.append(txn)
 
-        if rag_service is not None and inserted_txns:
-            rag_service.sync_after_batch(user_id, inserted_txns)
+    if rag_service is not None and inserted_txns:
+        rag_service.sync_after_batch(user_id, inserted_txns)
 
-        # Store completed job status locally
-        _local_jobs[job_id] = {
-            "job_id": job_id,
-            "status": "COMPLETED",
-            "filename": filename,
-            "created_at": now,
-            "completed_at": datetime.now(timezone.utc).isoformat(),
-            "rows_parsed": parsed_count,
-            "rows_inserted": inserted,
-            "needs_review": needs_review,
-            "all_transactions": all_transactions,
-            "sample_categorized": samples,
-        }
+    # Store completed job status locally
+    _local_jobs[job_id] = {
+        "job_id": job_id,
+        "status": "COMPLETED",
+        "filename": filename,
+        "created_at": now,
+        "completed_at": datetime.now(timezone.utc).isoformat(),
+        "rows_parsed": parsed_count,
+        "rows_inserted": inserted,
+        "needs_review": needs_review,
+        "all_transactions": all_transactions,
+        "sample_categorized": samples,
+    }
 
-        return {
-            "job_id": job_id,
-            "filename": filename,
-            "stored_at": location,
-            "status": "COMPLETED",
-            "message": "File processed successfully.",
-            "rows_parsed": parsed_count,
-            "rows_inserted": inserted,
-            "needs_review": needs_review,
-            "all_transactions": all_transactions,
-            "sample_categorized": samples,
-        }
-
-    else:
-        # Production mode: create DynamoDB Job tracking and process asynchronously
-        # (JOB record is already created above BEFORE S3 upload to avoid race conditions)
-        return {
-            "job_id": job_id,
-            "filename": filename,
-            "stored_at": location,
-            "status": "PENDING",
-            "message": "File uploaded successfully. Processing in background...",
-        }
-
-
-def _create_job_record(userstore, user_id, job_id, filename, s3_key, created_at):
-    """Create a JOB tracking record in DynamoDB."""
-    if hasattr(userstore, 'table'):
-        # DynamoDB backend - write directly
-        userstore.table.put_item(Item={
-            "PK": user_id,
-            "SK": job_id,
-            "status": "PENDING",
-            "filename": filename,
-            "s3_key": s3_key,
-            "created_at": created_at,
-        })
-    else:
-        _local_jobs[job_id] = {
-            "job_id": job_id,
-            "status": "PENDING",
-            "filename": filename,
-            "created_at": created_at,
-        }
+    return {
+        "job_id": job_id,
+        "filename": filename,
+        "stored_at": location,
+        "status": "COMPLETED",
+        "message": "File processed successfully.",
+        "rows_parsed": parsed_count,
+        "rows_inserted": inserted,
+        "needs_review": needs_review,
+        "all_transactions": all_transactions,
+        "sample_categorized": samples,
+    }
 
 
 def handle_upload_status(user_id: str, job_id: str, userstore) -> dict:
-    """Check the status of an async upload job."""
-    if hasattr(userstore, 'table'):
-        resp = userstore.table.get_item(Key={"PK": user_id, "SK": job_id})
-        item = resp.get("Item")
-        if not item:
-            return {"status": "NOT_FOUND", "job_id": job_id}
-
-        # Convert Decimal to float for JSON serialization
-        from decimal import Decimal
-        def decimal_to_native(obj):
-            if isinstance(obj, Decimal):
-                return float(obj)
-            if isinstance(obj, dict):
-                return {k: decimal_to_native(v) for k, v in obj.items()}
-            if isinstance(obj, list):
-                return [decimal_to_native(i) for i in obj]
-            return obj
-
-        result = decimal_to_native(item)
-        return {
-            "job_id": job_id,
-            "status": result.get("status", "UNKNOWN"),
-            "filename": result.get("filename"),
-            "created_at": result.get("created_at"),
-            "completed_at": result.get("completed_at"),
-            "rows_parsed": result.get("rows_parsed", 0),
-            "rows_inserted": result.get("rows_inserted", 0),
-            "needs_review": result.get("needs_review", []),
-            "all_transactions": result.get("all_transactions", []),
-            "sample_categorized": result.get("sample_categorized", []),
-            "error_message": result.get("error_message"),
-        }
-    else:
-        job = _local_jobs.get(job_id)
-        if not job:
-            return {"status": "NOT_FOUND", "job_id": job_id}
-        return job
+    """Check the status of a local upload job."""
+    job = _local_jobs.get(job_id)
+    if not job:
+        return {"status": "NOT_FOUND", "job_id": job_id}
+    return job
 
 
 STANDARD_CATEGORIES = [
@@ -559,13 +482,45 @@ def _extract_txn_parts(message: str, default_today: bool = True) -> dict:
     today = datetime.date.today()
     date_iso = today.isoformat() if default_today else None
 
-    # 1. Date extraction
-    if re.search(r"\b(hôm qua|hom qua|yesterday)\b", msg, re.I):
+    # 1. Date extraction (explicit date in message overrides default_date)
+    rel_days_match = re.search(
+        r"\b(\d{1,3})\s*(?:ngày|ngay|hôm|hom|days?)\s*(?:trước|truoc|ago)\b",
+        msg,
+        re.I,
+    )
+    vn_word_date_match = re.search(
+        r"\b(?:ngày\s+|ngay\s+)?(\d{1,2})\s*(?:tháng|thang)\s*(\d{1,2})(?:\s*(?:năm|nam)?\s*(\d{4}))?\b",
+        msg,
+        re.I,
+    )
+    if re.search(r"\b(hôm kia|hom kia|day before yesterday)\b", msg, re.I):
+        date_iso = (today - datetime.timedelta(days=2)).isoformat()
+        msg = re.sub(r"\b(hôm kia|hom kia|day before yesterday)\b", " ", msg, flags=re.I)
+    elif re.search(r"\b(hôm qua|hom qua|yesterday)\b", msg, re.I):
         date_iso = (today - datetime.timedelta(days=1)).isoformat()
         msg = re.sub(r"\b(hôm qua|hom qua|yesterday)\b", " ", msg, flags=re.I)
     elif re.search(r"\b(hôm nay|hom nay|today)\b", msg, re.I):
         date_iso = today.isoformat()
         msg = re.sub(r"\b(hôm nay|hom nay|today)\b", " ", msg, flags=re.I)
+    elif re.search(r"\b(tuần trước|tuan truoc|last week)\b", msg, re.I):
+        date_iso = (today - datetime.timedelta(days=7)).isoformat()
+        msg = re.sub(r"\b(tuần trước|tuan truoc|last week)\b", " ", msg, flags=re.I)
+    elif rel_days_match:
+        try:
+            days_ago = int(rel_days_match.group(1))
+            date_iso = (today - datetime.timedelta(days=days_ago)).isoformat()
+            msg = msg[:rel_days_match.start()] + " " + msg[rel_days_match.end():]
+        except ValueError:
+            pass
+    elif vn_word_date_match:
+        try:
+            day_v = int(vn_word_date_match.group(1))
+            month_v = int(vn_word_date_match.group(2))
+            year_v = int(vn_word_date_match.group(3)) if vn_word_date_match.group(3) else today.year
+            date_iso = datetime.date(year_v, month_v, day_v).isoformat()
+            msg = msg[:vn_word_date_match.start()] + " " + msg[vn_word_date_match.end():]
+        except ValueError:
+            pass
     else:
         date_match = re.search(
             r"\b(?:on\s+|ngày\s+|ngay\s+)?(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?)\b",
@@ -690,7 +645,13 @@ def _are_distinct_txns(txns: list[dict]) -> bool:
     return len(sigs) > 1
 
 
-def handle_chat_transaction(user_id: str, message: str, ai_client, userstore, rag_service=None) -> dict:
+def handle_chat_transaction(
+    user_id: str,
+    message: str,
+    ai_client,
+    userstore,
+    rag_service=None,
+) -> dict:
     """
     Parse natural-language Add, Edit, or Delete transaction commands,
     execute against userstore, and return a structured status card payload.
@@ -753,7 +714,15 @@ def handle_chat_transaction(user_id: str, message: str, ai_client, userstore, ra
         target_raw = edit_match.group(1).strip()
         new_raw = edit_match.group(2).strip()
         is_cat_command = bool(re.search(r"\b(danh mục|danh muc|category|loại|loai)\b", target_raw, re.I))
-        target_clean = re.sub(r"(?i)\b(danh mục|danh muc|category|loại|loai|của|cua)\b", " ", target_raw).strip()
+        is_date_command = bool(re.match(r"^(?:thời gian|thoi gian|ngày|ngay|date|time)\b", target_raw, re.I))
+        target_clean = re.sub(
+            r"(?i)\b(danh mục|danh muc|category|loại|loai|thời gian|thoi gian|date|time|của|cua)\b",
+            " ",
+            target_raw,
+        )
+        if is_date_command:
+            target_clean = re.sub(r"(?i)^(?:ngày|ngay)\b", " ", target_clean.strip())
+        target_clean = target_clean.strip()
 
         q_parts = _extract_txn_parts(target_clean, default_today=False)
         if not q_parts["description"] and q_parts["amount"] is None and not q_parts["date"]:
@@ -781,10 +750,11 @@ def handle_chat_transaction(user_id: str, message: str, ai_client, userstore, ra
             new_parts = _extract_txn_parts(new_raw, default_today=False)
             if new_parts["date"]:
                 updates["date"] = new_parts["date"]
-            if new_parts["description"]:
-                updates["description"] = new_parts["description"]
-            if new_parts["amount"] is not None:
-                updates["amount"] = new_parts["amount"]
+            if not is_date_command:
+                if new_parts["description"]:
+                    updates["description"] = new_parts["description"]
+                if new_parts["amount"] is not None:
+                    updates["amount"] = new_parts["amount"]
 
             if not updates:
                 return {
