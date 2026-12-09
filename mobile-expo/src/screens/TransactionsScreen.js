@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
+import { useUpload } from '../context/UploadContext';
 import { formatCurrency } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import DatePickerModal from '../components/DatePickerModal';
@@ -40,6 +41,7 @@ const CONFIDENCE_OPTIONS = ['high', 'medium', 'low'];
 
 export default function TransactionsScreen() {
   const { t, getCategoryName, getConfidenceLabel, language, toggleLanguage } = useLanguage();
+  const { refreshTrigger } = useUpload();
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
 
@@ -96,7 +98,7 @@ export default function TransactionsScreen() {
 
   useEffect(() => {
     fetchTransactions();
-  }, [fetchTransactions]);
+  }, [fetchTransactions, refreshTrigger]);
 
   const availableMonthsSet = useMemo(() => {
     const s = new Set();
