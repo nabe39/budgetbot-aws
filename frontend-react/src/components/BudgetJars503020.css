@@ -1,0 +1,317 @@
+/* ===== BudgetJars503020 — Ultra-Clean Synex 3-Jar Strip ===== */
+
+.jars-section {
+  margin-top: 1.25rem;
+}
+
+.jars-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid #ecece8;
+}
+
+.jars-title {
+  margin: 0.2rem 0 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: #111214;
+}
+
+.jars-config-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0.36rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid #e2e2dd;
+  background: #ffffff;
+  color: #52555a;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.jars-config-btn:hover {
+  border-color: #111214;
+  color: #111214;
+  background: #fafaf8;
+}
+
+/* Compact Inline Ratio Editor */
+.jars-editor {
+  margin-bottom: 1.25rem;
+  padding: 0.9rem 1rem;
+  border-radius: 12px;
+  background: #fafaf8;
+  border: 1px solid #e6e6e2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.jars-editor-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.jars-editor-fields {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.jars-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.jars-editor-field label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #52555a;
+}
+
+.jars-editor-field input {
+  width: 78px;
+  padding: 0.4rem 0.55rem;
+  border-radius: 8px;
+  border: 1px solid #d4d4ce;
+  background: #ffffff;
+  font-weight: 700;
+  font-size: 0.86rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.jars-editor-presets {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.jars-preset-btn {
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid #e2e2dd;
+  background: #ffffff;
+  color: #52555a;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.jars-preset-btn:hover {
+  border-color: #111214;
+  color: #111214;
+}
+
+.jars-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid #ecece8;
+}
+
+.jars-sum-indicator {
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.jars-sum-indicator.valid {
+  color: #3f6212;
+}
+
+.jars-sum-indicator.invalid {
+  color: #b91c1c;
+}
+
+/* Single Open Row with Hairline Vertical Dividers */
+.jars-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+
+.jar-col {
+  padding: 0.6rem 1.25rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  border-right: 1px solid #ecece8;
+}
+
+.jar-col:last-child {
+  border-right: none;
+}
+
+/* Clean Compact SVG Jar */
+.jar-svg-wrap {
+  position: relative;
+  width: 98px;
+  height: 120px;
+  margin-bottom: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.jar-svg {
+  width: 98px;
+  height: 120px;
+  overflow: visible;
+}
+
+.jar-fill-rect {
+  transition: y 0.6s cubic-bezier(0.22, 1, 0.36, 1), height 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.jar-center-pct {
+  position: absolute;
+  top: 57%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 1.02rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  text-align: center;
+  width: 64px;
+  line-height: 1.15;
+}
+
+.jar-center-pct.is-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+/* Strictly 3 Crisp Lines Below Jar */
+.jar-name {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #111214;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: help;
+}
+
+.jar-name-ratio {
+  font-weight: 600;
+  color: #787c82;
+}
+
+.jar-money-line {
+  margin-top: 0.35rem;
+  font-size: 0.88rem;
+  color: #787c82;
+  font-variant-numeric: tabular-nums;
+}
+
+.jar-money-line strong {
+  color: #111214;
+  font-size: 0.98rem;
+  font-weight: 800;
+}
+
+.jar-status-line {
+  margin-top: 0.3rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.jar-status-line.ok {
+  color: #3f6212;
+}
+
+.jar-status-line.warn {
+  color: #b45309;
+}
+
+.jar-status-line.danger {
+  color: #b91c1c;
+}
+
+/* Empty Income State */
+.jars-empty-income {
+  padding: 1.35rem 1.4rem;
+  border-radius: 14px;
+  background: #fafaf8;
+  border: 1px dashed #d4d4ce;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.jars-empty-left {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.jars-empty-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: #f3f7e8;
+  border: 1px solid #d9e8b8;
+  color: #4d7c0f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  flex-shrink: 0;
+}
+
+.jars-empty-left h4 {
+  margin: 0;
+  font-size: 0.92rem;
+  color: #111214;
+}
+
+.jars-empty-left p {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  color: #787c82;
+}
+
+@media (max-width: 780px) {
+  .jars-grid {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+
+  .jar-col {
+    border-right: none;
+    border-bottom: 1px solid #ecece8;
+    padding: 0.85rem 0.5rem 1.15rem;
+  }
+
+  .jar-col:last-child {
+    border-bottom: none;
+    padding-bottom: 0.25rem;
+  }
+}
+

@@ -21,11 +21,11 @@ import Limits from './pages/Limits';
 
 function AppLayout() {
   return (
-    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'transparent' }}>
+    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--bg-canvas)' }}>
       <Sidebar />
-      <main className="main-content" style={{ flex: 1, overflowY: 'auto', position: 'relative', background: 'transparent' }}>
+      <main className="main-content" style={{ flex: 1, overflowY: 'auto', position: 'relative', background: 'var(--bg-canvas)' }}>
         <Topbar />
-        <div style={{ padding: '0 1rem 2rem 1rem', width: '100%', maxWidth: '100%', margin: '0 auto', animation: 'fadeIn 0.4s ease' }}>
+        <div style={{ padding: '1.5rem 2rem 2.5rem 2rem', width: '100%', maxWidth: '1320px', margin: '0 auto', animation: 'fadeIn 0.35s ease' }}>
           <Outlet />
         </div>
       </main>

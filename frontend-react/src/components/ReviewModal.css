@@ -1,4 +1,4 @@
-/* ReviewModal Glassmorphic Styling */
+﻿/* ReviewModal Glassmorphic Styling */
 
 .review-modal-overlay {
   position: fixed;
@@ -62,12 +62,12 @@
   height: 42px;
   border-radius: 12px;
   background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
-  color: #2563eb;
+  color: #111214;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 1.3rem;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.15);
+  box-shadow: 0 2px 6px rgba(77, 124, 15, 0.15);
 }
 
 .review-modal-header h3 {
@@ -210,9 +210,9 @@
 }
 
 .review-tab-btn.active {
-  background: #3b82f6;
+  background: #111214;
   color: #ffffff;
-  box-shadow: 0 2px 6px rgba(59, 130, 246, 0.25);
+  box-shadow: 0 2px 6px rgba(77, 124, 15, 0.25);
 }
 
 .review-tab-btn .tab-count-badge {
@@ -330,8 +330,8 @@
 }
 
 .review-category-select:focus {
-  border-color: var(--primary, #3b82f6);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+  border-color: var(--primary, #111214);
+  box-shadow: 0 0 0 3px rgba(77, 124, 15, 0.15);
 }
 
 .review-btn-delete {

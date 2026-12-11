@@ -30,7 +30,7 @@
 
 .limits-summary-pill:hover {
   transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.08);
+  box-shadow: 0 8px 24px rgba(77, 124, 15, 0.08);
 }
 
 .limits-summary-label {
@@ -143,7 +143,7 @@
 }
 
 .limits-month-nav-btn:hover {
-  background: rgba(37, 99, 235, 0.08);
+  background: rgba(77, 124, 15, 0.08);
   color: var(--primary);
 }
 
@@ -155,7 +155,7 @@
 }
 
 .limits-month-selector .cal-picker-trigger:hover {
-  background: rgba(37, 99, 235, 0.08);
+  background: rgba(77, 124, 15, 0.08);
   transform: none;
   box-shadow: none;
 }
@@ -340,10 +340,10 @@
 
 .limits-action-btn.edit {
   color: var(--primary);
-  background: rgba(37, 99, 235, 0.08);
+  background: rgba(77, 124, 15, 0.08);
 }
 .limits-action-btn.edit:hover {
-  background: rgba(37, 99, 235, 0.18);
+  background: rgba(77, 124, 15, 0.18);
   transform: scale(1.05);
 }
 
@@ -376,12 +376,12 @@
 
 .limits-modal-card {
   background: #ffffff;
-  border-radius: 20px;
+  border-radius: 18px;
   width: 100%;
-  maxWidth: 460px;
-  padding: 1.75rem;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  max-width: 460px;
+  padding: 1.65rem;
+  box-shadow: 0 24px 60px rgba(17, 18, 20, 0.22);
+  border: 1px solid #e6e6e2;
 }
 
 .limits-modal-header {

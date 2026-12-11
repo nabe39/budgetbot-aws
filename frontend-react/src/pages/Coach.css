@@ -1,4 +1,4 @@
-/* ===== Financial Advisor / Coach Dashboard - Glassmorphism ===== */
+﻿/* ===== Financial Advisor / Coach Dashboard - Glassmorphism ===== */
 
 .coach-container {
   display: flex;
@@ -64,7 +64,7 @@
 
 .coach-kpi-pill:hover {
   transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.08);
+  box-shadow: 0 8px 24px rgba(77, 124, 15, 0.08);
 }
 
 .coach-kpi-label {
@@ -90,8 +90,8 @@
 .coach-notice-bar {
   padding: 0.65rem 1rem;
   border-radius: 12px;
-  background: rgba(59, 130, 246, 0.08);
-  border: 1px solid rgba(59, 130, 246, 0.25);
+  background: rgba(77, 124, 15, 0.08);
+  border: 1px solid rgba(77, 124, 15, 0.25);
   color: #1e40af;
   font-size: 0.85rem;
   display: flex;
@@ -301,7 +301,7 @@
 .coach-tab-btn.active {
   background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dark) 100%);
   color: white;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+  box-shadow: 0 4px 12px rgba(77, 124, 15, 0.22);
 }
 
 /* Forms */
