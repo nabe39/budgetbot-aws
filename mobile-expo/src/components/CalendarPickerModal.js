@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -499,7 +499,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   cellCurrent: { borderStyle: 'dashed', borderColor: COLORS.primary },
-  cellHasData: { backgroundColor: 'rgba(37, 99, 235, 0.08)' },
+  cellHasData: { backgroundColor: 'rgba(77, 124, 15, 0.08)' },
   cellSelected: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
   cellText: { fontSize: 13, fontWeight: '600', color: COLORS.textMain },
   dot: {

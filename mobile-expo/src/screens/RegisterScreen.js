@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { COLORS } from '../theme';
 
 export default function RegisterScreen({ navigation }) {
   const { register, loading } = useAuth();
@@ -54,22 +55,29 @@ export default function RegisterScreen({ navigation }) {
           ? 'Tạo tài khoản thành công, vui lòng đăng nhập.'
           : 'Account created successfully, please sign in.'
       );
-      navigation.replace('Login');
+      if (navigation.canGoBack()) {
+        navigation.goBack();
+      } else {
+        navigation.navigate('Login');
+      }
     } else {
       setError(result.error);
     }
   };
 
   return (
-    <LinearGradient colors={['#0d1528', '#080d1a', '#060912']} style={styles.container}>
-      <StatusBar style="light" />
-      <View style={styles.orbTop} pointerEvents="none" />
-      <View style={styles.orbBottom} pointerEvents="none" />
-
+    <LinearGradient colors={['#eff4e4', '#f7f7f5', '#f1f1ee']} style={styles.container}>
+      <StatusBar style="dark" />
       <SafeAreaView style={styles.safe}>
         <View style={styles.topBar}>
+          <View style={styles.brandRow}>
+            <View style={styles.brandBadge}>
+              <Ionicons name="wallet-outline" size={18} color={COLORS.accentLimeBright} />
+            </View>
+            <Text style={styles.brandName}>BudgetBot</Text>
+          </View>
           <TouchableOpacity style={styles.langBtn} onPress={toggleLanguage} activeOpacity={0.8}>
-            <Ionicons name="globe-outline" size={14} color="#cbd5e1" />
+            <Ionicons name="globe-outline" size={14} color={COLORS.textMain} />
             <Text style={styles.langText}>{language === 'vi' ? 'VI' : 'EN'}</Text>
           </TouchableOpacity>
         </View>
@@ -85,37 +93,16 @@ export default function RegisterScreen({ navigation }) {
           >
             <View style={styles.card}>
               <View style={styles.header}>
-                <LinearGradient
-                  colors={['#2563eb', '#6366f1']}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.brandBadge}
-                >
-                  <Ionicons name="wallet-outline" size={22} color="#ffffff" />
-                </LinearGradient>
-                <Text style={styles.logo}>BudgetBot</Text>
+                <Text style={styles.eyebrow}>
+                  {language === 'vi' ? 'TẠO TÀI KHOẢN MỚI' : 'GET STARTED'}
+                </Text>
+                <Text style={styles.heading}>{t('auth.signup_btn')}</Text>
                 <Text style={styles.subtitle}>{t('auth.register_title')}</Text>
-              </View>
-
-              {/* Segmented Tabs */}
-              <View style={styles.tabTrack}>
-                <TouchableOpacity
-                  style={styles.tabItem}
-                  onPress={() => navigation.replace('Login')}
-                  activeOpacity={0.75}
-                >
-                  <Text style={styles.tabText}>{t('auth.signin_btn')}</Text>
-                </TouchableOpacity>
-                <View style={[styles.tabItem, styles.tabItemActive]}>
-                  <Text style={[styles.tabText, styles.tabTextActive]}>
-                    {t('auth.signup_btn')}
-                  </Text>
-                </View>
               </View>
 
               {error ? (
                 <View style={styles.errorBox}>
-                  <Ionicons name="alert-circle-outline" size={16} color="#fca5a5" />
+                  <Ionicons name="alert-circle-outline" size={16} color={COLORS.error} />
                   <Text style={styles.errorText}>{error}</Text>
                 </View>
               ) : null}
@@ -130,7 +117,7 @@ export default function RegisterScreen({ navigation }) {
                 <Ionicons
                   name="id-card-outline"
                   size={17}
-                  color={focusedField === 'fullName' ? '#818cf8' : '#64748b'}
+                  color={focusedField === 'fullName' ? COLORS.textMain : '#9ca0a6'}
                   style={styles.inputIcon}
                 />
                 <TextInput
@@ -138,7 +125,7 @@ export default function RegisterScreen({ navigation }) {
                   value={fullName}
                   onChangeText={setFullName}
                   placeholder="Nguyen Van A"
-                  placeholderTextColor="#475569"
+                  placeholderTextColor="#a1a5ab"
                   onFocus={() => setFocusedField('fullName')}
                   onBlur={() => setFocusedField(null)}
                   returnKeyType="next"
@@ -155,7 +142,7 @@ export default function RegisterScreen({ navigation }) {
                 <Ionicons
                   name="person-outline"
                   size={17}
-                  color={focusedField === 'username' ? '#818cf8' : '#64748b'}
+                  color={focusedField === 'username' ? COLORS.textMain : '#9ca0a6'}
                   style={styles.inputIcon}
                 />
                 <TextInput
@@ -163,7 +150,7 @@ export default function RegisterScreen({ navigation }) {
                   value={username}
                   onChangeText={setUsername}
                   placeholder="nguyenvana"
-                  placeholderTextColor="#475569"
+                  placeholderTextColor="#a1a5ab"
                   autoCapitalize="none"
                   autoCorrect={false}
                   onFocus={() => setFocusedField('username')}
@@ -183,7 +170,7 @@ export default function RegisterScreen({ navigation }) {
                 <Ionicons
                   name="lock-closed-outline"
                   size={17}
-                  color={focusedField === 'password' ? '#818cf8' : '#64748b'}
+                  color={focusedField === 'password' ? COLORS.textMain : '#9ca0a6'}
                   style={styles.inputIcon}
                 />
                 <TextInput
@@ -191,7 +178,7 @@ export default function RegisterScreen({ navigation }) {
                   value={password}
                   onChangeText={setPassword}
                   placeholder="••••••••"
-                  placeholderTextColor="#475569"
+                  placeholderTextColor="#a1a5ab"
                   secureTextEntry={!showPassword}
                   onFocus={() => setFocusedField('password')}
                   onBlur={() => setFocusedField(null)}
@@ -206,7 +193,7 @@ export default function RegisterScreen({ navigation }) {
                   <Ionicons
                     name={showPassword ? 'eye-off-outline' : 'eye-outline'}
                     size={18}
-                    color="#64748b"
+                    color="#787c82"
                   />
                 </TouchableOpacity>
               </View>
@@ -218,25 +205,25 @@ export default function RegisterScreen({ navigation }) {
                 onPress={handleSubmit}
                 disabled={loading}
                 activeOpacity={0.85}
-                style={styles.ctaWrap}
+                style={[styles.primaryBtn, loading && styles.disabledBtn]}
               >
-                <LinearGradient
-                  colors={['#2563eb', '#6366f1']}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0 }}
-                  style={[styles.primaryBtn, loading && styles.disabledBtn]}
-                >
-                  {loading ? (
-                    <ActivityIndicator size="small" color="#ffffff" />
-                  ) : (
+                {loading ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <View style={styles.btnInner}>
                     <Text style={styles.primaryBtnText}>{t('auth.signup_btn')}</Text>
-                  )}
-                </LinearGradient>
+                    <Ionicons name="arrow-forward" size={16} color="#ffffff" />
+                  </View>
+                )}
               </TouchableOpacity>
 
               <View style={styles.footer}>
                 <Text style={styles.footerText}>{t('auth.have_account')} </Text>
-                <TouchableOpacity onPress={() => navigation.replace('Login')}>
+                <TouchableOpacity
+                  onPress={() =>
+                    navigation.canGoBack() ? navigation.goBack() : navigation.navigate('Login')
+                  }
+                >
                   <Text style={styles.linkText}>{t('auth.sign_in_link')}</Text>
                 </TouchableOpacity>
               </View>
@@ -252,86 +239,87 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   flex: { flex: 1 },
   safe: { flex: 1, paddingHorizontal: 20 },
-  orbTop: {
-    position: 'absolute',
-    width: 260,
-    height: 260,
-    borderRadius: 130,
-    backgroundColor: 'rgba(37, 99, 235, 0.16)',
-    top: -80,
-    right: -70,
-  },
-  orbBottom: {
-    position: 'absolute',
-    width: 240,
-    height: 240,
-    borderRadius: 120,
-    backgroundColor: 'rgba(99, 102, 241, 0.14)',
-    bottom: -70,
-    left: -70,
-  },
   topBar: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
-    paddingTop: 6,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 8,
+    paddingBottom: 4,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  brandBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#141517',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandName: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: COLORS.textMain,
+    letterSpacing: -0.4,
   },
   langBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+    backgroundColor: '#ffffff',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.2)',
-    paddingHorizontal: 11,
+    borderColor: COLORS.glassBorder,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
   },
-  langText: { fontSize: 12, fontWeight: '700', color: '#cbd5e1', letterSpacing: 0.4 },
+  langText: { fontSize: 12, fontWeight: '700', color: COLORS.textMain, letterSpacing: 0.4 },
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
-    paddingVertical: 16,
+    paddingVertical: 18,
   },
   card: {
-    backgroundColor: 'rgba(15, 23, 42, 0.88)',
+    backgroundColor: '#ffffff',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.16)',
-    borderRadius: 22,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 20,
     paddingHorizontal: 22,
     paddingTop: 24,
-    paddingBottom: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 16 },
-    shadowOpacity: 0.45,
-    shadowRadius: 28,
-    elevation: 10,
+    paddingBottom: 22,
+    shadowColor: '#111214',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.06,
+    shadowRadius: 24,
+    elevation: 4,
   },
-  header: { alignItems: 'center', marginBottom: 18 },
-  brandBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 10,
+  header: { marginBottom: 18 },
+  eyebrow: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: COLORS.accentMoss,
+    marginBottom: 4,
   },
-  logo: {
-    fontSize: 22,
+  heading: {
+    fontSize: 24,
     fontWeight: '800',
-    color: '#f8fafc',
-    letterSpacing: -0.3,
+    color: COLORS.textMain,
+    letterSpacing: -0.5,
   },
   subtitle: {
-    fontSize: 13,
-    color: '#94a3b8',
-    textAlign: 'center',
+    fontSize: 13.5,
+    color: COLORS.textMuted,
     marginTop: 4,
   },
   tabTrack: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(7, 11, 20, 0.85)',
+    backgroundColor: '#f3f3f0',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.12)',
+    borderColor: COLORS.glassBorder,
     borderRadius: 12,
     padding: 4,
     marginBottom: 18,
@@ -344,25 +332,31 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   tabItemActive: {
-    backgroundColor: '#1e293b',
+    backgroundColor: '#ffffff',
     borderWidth: 1,
-    borderColor: 'rgba(99, 102, 241, 0.35)',
+    borderColor: '#e2e2dd',
+    shadowColor: '#111214',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
+    elevation: 1,
   },
   tabText: {
     fontSize: 13,
     fontWeight: '600',
-    color: '#94a3b8',
+    color: '#6e7175',
   },
   tabTextActive: {
-    color: '#ffffff',
+    color: COLORS.textMain,
+    fontWeight: '700',
   },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    backgroundColor: COLORS.errorBg,
     borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.32)',
+    borderColor: '#fecaca',
     paddingHorizontal: 12,
     paddingVertical: 9,
     borderRadius: 10,
@@ -370,22 +364,22 @@ const styles = StyleSheet.create({
   },
   errorText: {
     flex: 1,
-    color: '#fca5a5',
+    color: COLORS.error,
     fontSize: 12.5,
     lineHeight: 17,
   },
   label: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#cbd5e1',
+    color: '#3f4247',
     marginBottom: 6,
   },
   inputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(11, 17, 32, 0.9)',
+    backgroundColor: '#fafaf8',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.18)',
+    borderColor: '#e2e2dd',
     borderRadius: 11,
     height: 46,
     paddingHorizontal: 12,
@@ -395,36 +389,47 @@ const styles = StyleSheet.create({
     marginBottom: 5,
   },
   inputWrapFocused: {
-    borderColor: '#6366f1',
-    backgroundColor: 'rgba(15, 23, 42, 0.98)',
+    borderColor: COLORS.textMain,
+    backgroundColor: '#ffffff',
   },
   inputIcon: { marginRight: 9 },
   input: {
     flex: 1,
     fontSize: 14.5,
-    color: '#f8fafc',
+    color: COLORS.textMain,
     paddingVertical: 0,
   },
   eyeBtn: { paddingLeft: 8 },
   hintText: {
     fontSize: 11.5,
-    color: '#64748b',
+    color: COLORS.textMuted,
     marginBottom: 12,
   },
-  ctaWrap: { marginTop: 4 },
   primaryBtn: {
+    marginTop: 4,
     height: 46,
-    borderRadius: 11,
+    borderRadius: 999,
+    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#111214',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.16,
+    shadowRadius: 12,
+    elevation: 3,
   },
-  disabledBtn: { opacity: 0.65 },
-  primaryBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '700', letterSpacing: 0.2 },
+  btnInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  disabledBtn: { opacity: 0.55 },
+  primaryBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '700', letterSpacing: 0.1 },
   footer: {
     flexDirection: 'row',
     justifyContent: 'center',
-    marginTop: 16,
+    marginTop: 18,
   },
-  footerText: { color: '#64748b', fontSize: 13 },
-  linkText: { color: '#818cf8', fontSize: 13, fontWeight: '700' },
+  footerText: { color: COLORS.textMuted, fontSize: 13 },
+  linkText: { color: COLORS.textMain, fontSize: 13, fontWeight: '700' },
 });

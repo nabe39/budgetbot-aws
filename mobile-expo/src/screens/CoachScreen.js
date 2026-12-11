@@ -49,7 +49,7 @@ const SIM_PRESETS = [
   { label: '10M', value: 10000000 },
 ];
 
-const CHART_COLORS = ['#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#f43f5e'];
+const CHART_COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207'];
 
 export default function CoachScreen() {
   const { user } = useAuth();
@@ -296,12 +296,12 @@ export default function CoachScreen() {
 
   const getInsightStyle = (type) => {
     if (type === 'positive') {
-      return { bg: 'rgba(34, 197, 94, 0.08)', border: '#22c55e', text: '#14532d', desc: '#166534', icon: 'wallet-outline' };
+      return { bg: '#f8faf4', border: '#4d7c0f', text: '#111214', desc: '#3f4247', icon: 'wallet-outline' };
     }
     if (type === 'warning') {
-      return { bg: 'rgba(239, 68, 68, 0.08)', border: '#ef4444', text: '#7f1d1d', desc: '#991b1b', icon: 'warning-outline' };
+      return { bg: '#ffffff', border: '#b91c1c', text: '#111214', desc: '#52555a', icon: 'warning-outline' };
     }
-    return { bg: 'rgba(59, 130, 246, 0.08)', border: '#3b82f6', text: '#1e3a8a', desc: '#1e40af', icon: 'bulb-outline' };
+    return { bg: '#fafaf8', border: '#111214', text: '#111214', desc: '#52555a', icon: 'bulb-outline' };
   };
 
   const pieItems = (chartData || []).map((entry, idx) => ({
@@ -1261,7 +1261,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(37, 99, 235, 0.2)',
+    borderColor: 'rgba(77, 124, 15, 0.2)',
   },
 
   centerBox: { paddingVertical: 20, alignItems: 'center', gap: 8 },
@@ -1270,7 +1270,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: 'rgba(37, 99, 235, 0.08)',
+    backgroundColor: 'rgba(77, 124, 15, 0.08)',
     borderRadius: 10,
     padding: 10,
   },
@@ -1331,7 +1331,7 @@ const styles = StyleSheet.create({
   uncappedLabel: { fontSize: 12, fontWeight: '700', color: COLORS.textMuted },
   presetsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   presetPill: {
-    backgroundColor: 'rgba(37, 99, 235, 0.09)',
+    backgroundColor: 'rgba(77, 124, 15, 0.09)',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 999,
@@ -1512,6 +1512,6 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   pickerOption: { paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10 },
-  pickerOptionActive: { backgroundColor: 'rgba(37, 99, 235, 0.1)' },
+  pickerOptionActive: { backgroundColor: 'rgba(77, 124, 15, 0.1)' },
   pickerOptionText: { fontSize: 14, fontWeight: '600', color: COLORS.textMain },
 });

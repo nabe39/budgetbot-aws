@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import './Auth.css';
 
@@ -8,6 +8,8 @@ export default function Login() {
   const { login, loading } = useAuth();
   const { t, language, toggleLanguage } = useLanguage();
   const navigate = useNavigate();
+  const location = useLocation();
+  const slideClass = location.state?.dir === 'back' ? 'auth-slide-back' : 'auth-slide-forward';
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -111,24 +113,16 @@ export default function Login() {
             </button>
           </div>
 
-          <div className="auth-header">
-            <div className="auth-eyebrow">
-              {language === 'vi' ? 'CHÀO MỪNG TRỞ LẠI' : 'WELCOME BACK'}
+          <div className={`auth-panel-inner ${slideClass}`}>
+            <div className="auth-header">
+              <div className="auth-eyebrow">
+                {language === 'vi' ? 'CHÀO MỪNG TRỞ LẠI' : 'WELCOME BACK'}
+              </div>
+              <h1 className="auth-heading">{t('auth.signin_btn')}</h1>
+              <p className="auth-subtitle">{t('auth.login_title')}</p>
             </div>
-            <h1 className="auth-heading">{t('auth.signin_btn')}</h1>
-            <p className="auth-subtitle">{t('auth.login_title')}</p>
-          </div>
 
-          <div className="auth-tabs" role="tablist">
-            <Link to="/login" className="auth-tab active" role="tab" aria-selected="true">
-              {t('auth.signin_btn')}
-            </Link>
-            <Link to="/register" className="auth-tab" role="tab" aria-selected="false">
-              {t('auth.signup_btn')}
-            </Link>
-          </div>
-
-          <form onSubmit={handleSubmit} className="auth-form">
+            <form onSubmit={handleSubmit} className="auth-form">
             {error && (
               <div className="auth-error">
                 <i className="fa-solid fa-circle-exclamation"></i>
@@ -192,9 +186,13 @@ export default function Login() {
             </button>
           </form>
 
-          <p className="auth-footer">
-            {t('auth.no_account')} <Link to="/register">{t('auth.create_one')}</Link>
-          </p>
+            <p className="auth-footer">
+              {t('auth.no_account')}{' '}
+              <Link to="/register" state={{ dir: 'forward' }}>
+                {t('auth.create_one')}
+              </Link>
+            </p>
+          </div>
         </div>
       </div>
     </div>

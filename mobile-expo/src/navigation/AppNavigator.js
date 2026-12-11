@@ -68,58 +68,14 @@ function FloatingTabBar({ state, descriptors, navigation }) {
             >
               <Ionicons
                 name={isFocused ? iconPair.active : iconPair.inactive}
-                size={24}
-                color={isFocused ? COLORS.primary : COLORS.textMuted}
+                size={22}
+                color={isFocused ? COLORS.accentLimeBright : '#858990'}
               />
             </TouchableOpacity>
           );
         })}
       </View>
     </View>
-  );
-}
-
-function TransactionsTab() {
-  const { t } = useLanguage();
-  return (
-    <PlaceholderScreen
-      title={t('nav.transactions')}
-      description="Màn hình danh sách giao dịch, lọc theo tháng/danh mục, hiển thị badge độ tin cậy NLP (high/medium/low) và thêm/sửa/xóa giao dịch."
-      endpoints="GET /transactions, POST /transactions, PUT /transactions/{id}, DELETE /transactions/{id}"
-    />
-  );
-}
-
-function ChatTab() {
-  const { t } = useLanguage();
-  return (
-    <PlaceholderScreen
-      title={t('nav.ask_ai')}
-      description="Trợ lý hỏi đáp chi tiêu RAG & ghi nhận giao dịch bằng ngôn ngữ tự nhiên."
-      endpoints="POST /chat, POST /chat/transaction"
-    />
-  );
-}
-
-function CoachTab() {
-  const { t } = useLanguage();
-  return (
-    <PlaceholderScreen
-      title={t('nav.budget_coach')}
-      description="Phân tích thói quen chi tiêu và đưa ra gợi ý tiết kiệm cá nhân hóa."
-      endpoints="GET /coach"
-    />
-  );
-}
-
-function LimitsTab() {
-  const { t } = useLanguage();
-  return (
-    <PlaceholderScreen
-      title={t('nav.caps_alerts')}
-      description="Thiết lập hạn mức chi tiêu hàng tháng theo từng danh mục và cảnh báo vượt ngưỡng 80% / 100%."
-      endpoints="GET /caps, POST /caps, DELETE /caps/{category}"
-    />
   );
 }
 
@@ -145,7 +101,7 @@ export default function AppNavigator() {
 
   if (initializing) {
     return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: COLORS.bgCanvas }}>
         <ActivityIndicator size="large" color={COLORS.primary} />
       </View>
     );
@@ -158,8 +114,16 @@ export default function AppNavigator() {
           <Stack.Screen name="Main" component={MainTabs} />
         ) : (
           <>
-            <Stack.Screen name="Login" component={LoginScreen} />
-            <Stack.Screen name="Register" component={RegisterScreen} />
+            <Stack.Screen
+              name="Login"
+              component={LoginScreen}
+              options={{ animation: 'slide_from_left' }}
+            />
+            <Stack.Screen
+              name="Register"
+              component={RegisterScreen}
+              options={{ animation: 'slide_from_right', gestureEnabled: true }}
+            />
           </>
         )}
       </Stack.Navigator>
@@ -181,23 +145,23 @@ const styles = StyleSheet.create({
     width: '100%',
     padding: 6,
     borderRadius: 999,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#141517',
     borderWidth: 1,
-    borderColor: 'rgba(226, 232, 240, 0.9)',
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.12,
-    shadowRadius: 18,
-    elevation: 8,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.25,
+    shadowRadius: 20,
+    elevation: 10,
   },
   tabItem: {
     flex: 1,
-    height: 48,
+    height: 46,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
   tabItemActive: {
-    backgroundColor: 'rgba(37, 99, 235, 0.14)',
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
   },
 });

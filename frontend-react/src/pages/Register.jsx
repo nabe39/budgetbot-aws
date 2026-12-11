@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import './Auth.css';
 
@@ -8,6 +8,8 @@ export default function Register() {
   const { register, loading } = useAuth();
   const { t, language, toggleLanguage } = useLanguage();
   const navigate = useNavigate();
+  const location = useLocation();
+  const slideClass = location.state?.dir === 'back' ? 'auth-slide-back' : 'auth-slide-forward';
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -28,7 +30,7 @@ export default function Register() {
     const result = await register(fullName.trim(), username.trim(), password);
     if (result.success) {
       setSuccess(t('auth.account_created'));
-      setTimeout(() => navigate('/login'), 1200);
+      setTimeout(() => navigate('/login', { state: { dir: 'back' } }), 1200);
     } else {
       setError(result.error);
     }
@@ -121,24 +123,16 @@ export default function Register() {
             </button>
           </div>
 
-          <div className="auth-header">
-            <div className="auth-eyebrow">
-              {language === 'vi' ? 'TẠO TÀI KHOẢN MỚI' : 'GET STARTED'}
+          <div className={`auth-panel-inner ${slideClass}`}>
+            <div className="auth-header">
+              <div className="auth-eyebrow">
+                {language === 'vi' ? 'TẠO TÀI KHOẢN MỚI' : 'GET STARTED'}
+              </div>
+              <h1 className="auth-heading">{t('auth.signup_btn')}</h1>
+              <p className="auth-subtitle">{t('auth.register_title')}</p>
             </div>
-            <h1 className="auth-heading">{t('auth.signup_btn')}</h1>
-            <p className="auth-subtitle">{t('auth.register_title')}</p>
-          </div>
 
-          <div className="auth-tabs" role="tablist">
-            <Link to="/login" className="auth-tab" role="tab" aria-selected="false">
-              {t('auth.signin_btn')}
-            </Link>
-            <Link to="/register" className="auth-tab active" role="tab" aria-selected="true">
-              {t('auth.signup_btn')}
-            </Link>
-          </div>
-
-          <form onSubmit={handleSubmit} className="auth-form">
+            <form onSubmit={handleSubmit} className="auth-form">
             {error && (
               <div className="auth-error">
                 <i className="fa-solid fa-circle-exclamation"></i>
@@ -228,9 +222,13 @@ export default function Register() {
             </button>
           </form>
 
-          <p className="auth-footer">
-            {t('auth.has_account')} <Link to="/login">{t('auth.signin_link')}</Link>
-          </p>
+            <p className="auth-footer">
+              {t('auth.has_account')}{' '}
+              <Link to="/login" state={{ dir: 'back' }}>
+                {t('auth.signin_link')}
+              </Link>
+            </p>
+          </div>
         </div>
       </div>
     </div>
