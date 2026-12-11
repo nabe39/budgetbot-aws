@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useUpload } from '../context/UploadContext';
 import { formatCurrency, formatShortVND } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import CalendarPickerModal from '../components/CalendarPickerModal';
@@ -37,11 +38,11 @@ const PIE_COLORS = [
 export default function OverviewScreen() {
   const { user, logout } = useAuth();
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
+  const { submitUpload, uploading, refreshTrigger } = useUpload();
   const [summaryData, setSummaryData] = useState(null);
   const [periodMode, setPeriodMode] = useState('all'); // 'all' | 'month' | 'year'
   const [month, setMonth] = useState('');
   const [loading, setLoading] = useState(false);
-  const [uploading, setUploading] = useState(false);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [selectedTrend, setSelectedTrend] = useState(null);
 
@@ -100,7 +101,7 @@ export default function OverviewScreen() {
   useEffect(() => {
     setSelectedTrend(null);
     fetchSummary();
-  }, [fetchSummary]);
+  }, [fetchSummary, refreshTrigger]);
 
   const handleUpload = async () => {
     try {
@@ -113,23 +114,9 @@ export default function OverviewScreen() {
         ],
       });
       if (result.canceled) return;
-      const file = result.assets[0];
-      const formData = new FormData();
-      formData.append('file', {
-        uri: file.uri,
-        name: file.name,
-        type: file.mimeType || 'application/octet-stream',
-      });
-      setUploading(true);
-      await api.post('/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      Alert.alert('Thành công', `Đã tải lên ${file.name}`);
-      fetchSummary();
+      await submitUpload(result.assets[0]);
     } catch (err) {
-      Alert.alert('Lỗi upload', err.response?.data?.detail || err.message);
-    } finally {
-      setUploading(false);
+      Alert.alert('Lỗi upload', err.message);
     }
   };
 
