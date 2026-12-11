@@ -5,7 +5,7 @@ import { useLanguage } from '../context/LanguageContext';
 import './UploadToast.css';
 
 function UploadToast() {
-  const { toasts, removeToast, activeJobCount, setReviewTransactions } = useUpload();
+  const { toasts, removeToast, activeJobCount, batchProgress, setReviewTransactions } = useUpload();
   const { t } = useLanguage();
   const navigate = useNavigate();
 
@@ -26,10 +26,14 @@ function UploadToast() {
   return (
     <>
       {/* Processing indicator - floating pill */}
-      {activeJobCount > 0 && (
+      {(activeJobCount > 0 || batchProgress) && (
         <div className="upload-processing-pill">
           <span className="processing-spinner"></span>
-          <span>{t('toast.processing', { count: activeJobCount })}</span>
+          <span>
+            {batchProgress
+              ? `Đang phân tích ${batchProgress.current}/${batchProgress.total}: ${batchProgress.filename}`
+              : t('toast.processing', { count: activeJobCount })}
+          </span>
         </div>
       )}
 

@@ -66,4 +66,19 @@ class Config:
     rag_embedding_provider: str = _env_any(("PFM_RAG_EMBEDDING_PROVIDER", "RAG_EMBEDDING_PROVIDER"), "")
     rag_embedding_device: str = _env_any(("PFM_RAG_EMBEDDING_DEVICE", "RAG_EMBEDDING_DEVICE"), "cpu")
 
+    # Vision / Receipt & PDF extraction (OpenAI-compatible VLM: Unsloth Studio / Ollama / OpenAI / Gemini OpenAI-compat)
+    vision_llm_base_url: str = _env_any(
+        ("VISION_LLM_BASE_URL", "PFM_RAG_LLM_BASE_URL", "RAG_LLM_BASE_URL", "OPENAI_BASE_URL"),
+        "",
+    )
+    vision_llm_api_key: str = _env_any(
+        ("VISION_LLM_API_KEY", "PFM_RAG_LLM_API_KEY", "RAG_LLM_API_KEY", "OPENAI_API_KEY"),
+        "",
+    )
+    vision_llm_model: str = _env_any(("VISION_LLM_MODEL", "PFM_RAG_LLM_MODEL", "RAG_LLM_MODEL"), "")
+    vision_image_max_dim: int = int(_env("VISION_IMAGE_MAX_DIM", "1600"))
+    vision_max_pdf_pages: int = int(_env("VISION_MAX_PDF_PAGES", "8"))
+    vision_timeout_seconds: float = float(_env("VISION_TIMEOUT_SECONDS", "120"))
+    upload_max_file_mb: int = int(_env("UPLOAD_MAX_FILE_MB", "10"))
+
 config = Config()

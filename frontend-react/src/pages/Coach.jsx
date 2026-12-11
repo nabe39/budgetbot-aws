@@ -32,7 +32,7 @@ const SIM_PRESETS = [
   { label: '10M', value: 10000000 },
 ];
 
-const COLORS = ['#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#f43f5e'];
+const COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207'];
 
 function Coach() {
   const { user } = useAuth();
@@ -269,9 +269,9 @@ function Coach() {
   };
 
   const getStyle = (type) => {
-    if (type === 'positive') return { bg: 'rgba(34, 197, 94, 0.06)', border: '#22c55e', text: '#14532d', desc: '#166534' };
-    if (type === 'warning') return { bg: 'rgba(239, 68, 68, 0.06)', border: '#ef4444', text: '#7f1d1d', desc: '#991b1b' };
-    return { bg: 'rgba(59, 130, 246, 0.06)', border: '#3b82f6', text: '#1e3a8a', desc: '#1e40af' };
+    if (type === 'positive') return { bg: '#f8faf4', border: '#4d7c0f', text: '#111214', desc: '#3f4247' };
+    if (type === 'warning') return { bg: '#ffffff', border: '#b91c1c', text: '#111214', desc: '#52555a' };
+    return { bg: '#fafaf8', border: '#111214', text: '#111214', desc: '#52555a' };
   };
 
   const getStatusColor = (status) => {

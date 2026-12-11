@@ -350,7 +350,7 @@ export default function ReviewModal() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f0f9ff' },
+  container: { flex: 1, backgroundColor: '#f7f7f5' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -457,6 +457,6 @@ const styles = StyleSheet.create({
   pickerModal: { width: '100%', maxWidth: 320, backgroundColor: '#fff', borderRadius: 18, padding: 14 },
   pickerTitle: { fontSize: 16, fontWeight: '800', color: COLORS.textMain, marginBottom: 10 },
   pickerOption: { paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10 },
-  pickerOptionActive: { backgroundColor: 'rgba(37, 99, 235, 0.1)' },
+  pickerOptionActive: { backgroundColor: 'rgba(77, 124, 15, 0.1)' },
   pickerOptionText: { fontSize: 14, fontWeight: '600', color: COLORS.textMain },
 });

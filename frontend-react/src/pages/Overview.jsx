@@ -17,17 +17,15 @@ import {
 import { useUpload } from '../context/UploadContext';
 import { useLanguage } from '../context/LanguageContext';
 import CalendarPicker from '../components/CalendarPicker';
+import BudgetJars503020 from '../components/BudgetJars503020';
 
 function Overview() {
   const [uploadMsg, setUploadMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [summaryData, setSummaryData] = useState(null);
-  const [periodMode, setPeriodMode] = useState('all'); // 'all' | 'month' | 'year'
-  const [month, setMonth] = useState('');
-  const { submitUpload, refreshTrigger } = useUpload();
+  const { submitUploadBatch, refreshTrigger } = useUpload();
   const { t, getCategoryName, language } = useLanguage();
-
-  // Helper strings for current and previous month (e.g. 2026-05)
+  // Helper strings for current and previous month (e.g. 2026-12)
   const currentMonthStr = useMemo(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -38,6 +36,12 @@ function Overview() {
     d.setMonth(d.getMonth() - 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }, []);
+
+  const [periodMode, setPeriodMode] = useState('month'); // 'month' | 'all' | 'year'
+  const [month, setMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
 
   // Set of months that have data in monthly_trends
   const availableMonthsSet = useMemo(() => {
@@ -87,12 +91,15 @@ function Overview() {
     fetchData();
   }, [month, refreshTrigger]);
 
-  const handleUpload = async (file) => {
-    if (!file) return;
+  const handleUpload = async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (files.length === 0) return;
     setUploadMsg('');
-    const res = await submitUpload(file);
+    const res = await submitUploadBatch(files);
     if (!res || !res.success) {
-      alert(res?.error || 'Upload failed');
+      if (files.length === 1 && res?.error) {
+        setUploadMsg('');
+      }
     }
   };
 
@@ -101,8 +108,8 @@ function Overview() {
   const handleDrop = (e) => {
     e.preventDefault();
     e.currentTarget.classList.remove('dragover');
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      handleUpload(e.dataTransfer.files[0]);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      handleUpload(e.dataTransfer.files);
     }
   };
 
@@ -135,30 +142,29 @@ function Overview() {
 
       return (
         <div style={{
-          background: 'rgba(255, 255, 255, 0.96)',
-          backdropFilter: 'blur(8px)',
+          background: '#ffffff',
           borderRadius: '12px',
-          padding: '0.85rem 1.1rem',
-          boxShadow: '0 8px 30px rgba(0, 0, 0, 0.12)',
-          border: '1px solid rgba(255, 255, 255, 0.9)',
-          minWidth: '185px',
-          fontSize: '0.85rem'
+          padding: '0.8rem 1rem',
+          boxShadow: '0 8px 28px rgba(17, 18, 20, 0.1)',
+          border: '1px solid #e6e6e2',
+          minWidth: '190px',
+          fontSize: '0.82rem'
         }}>
-          <div style={{ fontWeight: 700, color: 'var(--text-main)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <i className="fa-solid fa-calendar-day" style={{ color: 'var(--primary)' }}></i>
+          <div style={{ fontWeight: 700, color: '#111214', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <i className="fa-regular fa-calendar" style={{ color: '#4d7c0f' }}></i>
             {formattedMonth}
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', marginBottom: '0.3rem' }}>
-            <span style={{ color: '#10b981', fontWeight: 600 }}>{t('overview.income_bar')}:</span>
-            <strong style={{ color: '#10b981' }}>+{formatCurrency(incVal)}</strong>
+            <span style={{ color: '#52555a', fontWeight: 500 }}>{t('overview.income_bar')}</span>
+            <strong className="tabular-nums" style={{ color: '#3f6212' }}>+{formatCurrency(incVal)}</strong>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', marginBottom: '0.3rem' }}>
-            <span style={{ color: '#f43f5e', fontWeight: 600 }}>{t('overview.expense_bar')}:</span>
-            <strong style={{ color: '#f43f5e' }}>-{formatCurrency(expVal)}</strong>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', marginBottom: '0.35rem' }}>
+            <span style={{ color: '#52555a', fontWeight: 500 }}>{t('overview.expense_bar')}</span>
+            <strong className="tabular-nums" style={{ color: '#111214' }}>-{formatCurrency(expVal)}</strong>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', paddingTop: '0.4rem', borderTop: '1px solid rgba(0,0,0,0.06)' }}>
-            <span style={{ color: netVal >= 0 ? '#10b981' : '#f43f5e', fontWeight: 600 }}>{t('txn.net_balance')}:</span>
-            <strong style={{ color: netVal >= 0 ? '#10b981' : '#f43f5e' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', paddingTop: '0.4rem', borderTop: '1px solid #ecece8' }}>
+            <span style={{ color: '#52555a', fontWeight: 600 }}>{t('txn.net_balance')}</span>
+            <strong className="tabular-nums" style={{ color: netVal >= 0 ? '#3f6212' : '#b91c1c' }}>
               {netVal >= 0 ? '+' : ''}{formatCurrency(netVal)}
             </strong>
           </div>
@@ -170,22 +176,66 @@ function Overview() {
 
   return (
     <div>
-      {/* UPLOAD SECTION */}
-      <div className="card">
+      {/* COMPACT UPLOAD SECTION */}
+      <div className="card" style={{ padding: '1.15rem 1.4rem', marginBottom: '1.25rem' }}>
         <label
           className="drop"
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          style={{ display: 'block' }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '1rem',
+            padding: '1rem 1.25rem',
+            textAlign: 'left'
+          }}
         >
-          <i className="fa-solid fa-cloud-arrow-up" style={{ fontSize: '2.5rem', color: 'var(--primary)', marginBottom: '1rem' }}></i>
-          <p><strong>{t('overview.upload_title')}</strong></p>
-          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t('overview.upload_sub')}</p>
-          <input type="file" accept=".csv,.txt,.xlsx,.xls,.pdf,.png,.jpg,.jpeg" style={{ display: 'none' }} onChange={(e) => handleUpload(e.target.files[0])} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.95rem' }}>
+            <div style={{
+              width: '42px',
+              height: '42px',
+              borderRadius: '11px',
+              background: '#141517',
+              color: '#a3e635',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0
+            }}>
+              <i className="fa-solid fa-cloud-arrow-up" style={{ fontSize: '1.05rem', margin: 0, color: '#a3e635' }}></i>
+            </div>
+            <div>
+              <p style={{ margin: 0, color: '#111214', fontWeight: 600, fontSize: '0.92rem' }}>{t('overview.upload_title')}</p>
+              <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>{t('overview.upload_sub')}</p>
+            </div>
+          </div>
+          <span style={{
+            padding: '0.48rem 1rem',
+            borderRadius: '999px',
+            background: '#111214',
+            color: '#ffffff',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+            whiteSpace: 'nowrap'
+          }}>
+            {language === 'vi' ? 'Chọn tệp / ảnh' : 'Select files'}
+          </span>
+          <input
+            type="file"
+            multiple
+            accept=".csv,.txt,.xlsx,.xls,.pdf,.png,.jpg,.jpeg,.webp"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              handleUpload(e.target.files);
+              e.target.value = '';
+            }}
+          />
         </label>
         {uploadMsg && (
-          <div style={{ marginTop: '1rem', padding: '1rem', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', color: '#166534' }}>
+          <div style={{ marginTop: '0.85rem', padding: '0.75rem 1rem', background: 'var(--accent-moss-soft)', border: '1px solid var(--accent-moss-border)', borderRadius: '10px', color: 'var(--success)', fontSize: '0.85rem' }}>
             {uploadMsg}
           </div>
         )}
@@ -193,31 +243,33 @@ function Overview() {
 
       {/* SUMMARY SECTION */}
       <div className="card">
-        {/* Header & Filter Controls (Tabs theo tháng, Tổng quan & Chọn lịch popover) */}
+        {/* Header & Filter Controls */}
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '1.75rem',
+          marginBottom: '1.5rem',
           flexWrap: 'wrap',
           gap: '1rem',
           position: 'relative',
-          zIndex: 30
+          zIndex: 20
         }}>
           <div>
-            <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <i className="fa-solid fa-chart-column" style={{ color: 'var(--primary)' }}></i>
+            <div className="synex-eyebrow" style={{ marginBottom: '0.25rem' }}>
+              {language === 'vi' ? 'TỔNG QUAN TÀI CHÍNH' : 'WEALTH OVERVIEW'}
+            </div>
+            <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: '#111214' }}>
               {t('overview.spending_summary')}
             </h3>
             {month ? (
-                <span style={{ fontSize: '0.82rem', color: 'var(--primary)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '5px', marginTop: '0.35rem' }}>
-                  <i className="fa-solid fa-calendar-check"></i>
+                <span style={{ fontSize: '0.8rem', color: 'var(--accent-moss)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '5px', marginTop: '0.3rem' }}>
+                  <i className="fa-regular fa-calendar-check"></i>
                   {month.length === 4
                     ? (language === 'vi' ? `Đang xem: Năm ${month}` : `Viewing: ${month}`)
                     : (language === 'vi' ? `Đang xem: Tháng ${month.split('-')[1]}/${month.split('-')[0]}` : `Viewing: ${month}`)}
                 </span>
                 ) : (
-                  <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '5px', marginTop: '0.35rem' }}>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '5px', marginTop: '0.3rem' }}>
                     <i className="fa-solid fa-globe"></i>
                     {t('overview.all_time')}
                   </span>
@@ -225,53 +277,28 @@ function Overview() {
                 </div>
 
                 {/* Filter Pills (Tabs) & Visual Calendar Picker */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                  {/* Quick Tabs: Tổng quan | Tháng này | Tháng trước */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
                   <div style={{
                     display: 'inline-flex',
                     alignItems: 'center',
-                    background: 'rgba(255, 255, 255, 0.55)',
+                    background: '#f1f1ee',
                     padding: '3px',
-                    borderRadius: '12px',
-                    border: '1px solid rgba(255, 255, 255, 0.9)',
-                    boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)'
+                    borderRadius: '999px',
+                    border: '1px solid #e6e6e2'
                   }}>
-                    <button
-                      type="button"
-                      onClick={() => { setPeriodMode('all'); setMonth(''); }}
-                      style={{
-                        background: month === '' ? '#ffffff' : 'transparent',
-                        color: month === '' ? 'var(--primary)' : 'var(--text-muted)',
-                        border: 'none',
-                        padding: '0.45rem 0.9rem',
-                        borderRadius: '9px',
-                        fontSize: '0.84rem',
-                        fontWeight: month === '' ? 700 : 500,
-                        cursor: 'pointer',
-                        transition: 'all 0.2s ease',
-                        boxShadow: month === '' ? '0 2px 6px rgba(0,0,0,0.08)' : 'none',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '5px'
-                      }}
-                    >
-                      <i className="fa-solid fa-layer-group" style={{ fontSize: '0.8rem' }}></i>
-                      {t('overview.all_time')}
-                    </button>
                     <button
                       type="button"
                       onClick={() => { setPeriodMode('month'); setMonth(currentMonthStr); }}
                       style={{
-                        background: month === currentMonthStr ? '#ffffff' : 'transparent',
-                        color: month === currentMonthStr ? 'var(--primary)' : 'var(--text-muted)',
+                        background: month === currentMonthStr ? '#111214' : 'transparent',
+                        color: month === currentMonthStr ? '#ffffff' : '#52555a',
                         border: 'none',
-                        padding: '0.45rem 0.9rem',
-                        borderRadius: '9px',
-                        fontSize: '0.84rem',
-                        fontWeight: month === currentMonthStr ? 700 : 500,
+                        padding: '0.4rem 0.9rem',
+                        borderRadius: '999px',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
                         cursor: 'pointer',
-                        transition: 'all 0.2s ease',
-                        boxShadow: month === currentMonthStr ? '0 2px 6px rgba(0,0,0,0.08)' : 'none'
+                        transition: 'all 0.18s ease'
                       }}
                     >
                       {t('overview.current_month')}
@@ -280,33 +307,57 @@ function Overview() {
                       type="button"
                       onClick={() => { setPeriodMode('month'); setMonth(previousMonthStr); }}
                       style={{
-                        background: month === previousMonthStr ? '#ffffff' : 'transparent',
-                        color: month === previousMonthStr ? 'var(--primary)' : 'var(--text-muted)',
+                        background: month === previousMonthStr ? '#111214' : 'transparent',
+                        color: month === previousMonthStr ? '#ffffff' : '#52555a',
                         border: 'none',
-                        padding: '0.45rem 0.9rem',
-                        borderRadius: '9px',
-                        fontSize: '0.84rem',
-                        fontWeight: month === previousMonthStr ? 700 : 500,
+                        padding: '0.4rem 0.9rem',
+                        borderRadius: '999px',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
                         cursor: 'pointer',
-                        transition: 'all 0.2s ease',
-                        boxShadow: month === previousMonthStr ? '0 2px 6px rgba(0,0,0,0.08)' : 'none'
+                        transition: 'all 0.18s ease'
                       }}
                     >
                       {t('overview.previous_month')}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => { setPeriodMode('all'); setMonth(''); }}
+                      style={{
+                        background: month === '' ? '#111214' : 'transparent',
+                        color: month === '' ? '#ffffff' : '#52555a',
+                        border: 'none',
+                        padding: '0.4rem 0.9rem',
+                        borderRadius: '999px',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        transition: 'all 0.18s ease',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '5px'
+                      }}
+                    >
+                      {t('overview.all_time')}
+                    </button>
                   </div>
 
-                  <CalendarPicker
-                    mode={periodMode}
-                    value={month}
-                    onChange={(newMode, newVal) => {
-                      setPeriodMode(newMode);
-                      setMonth(newVal);
-                    }}
-                    modes={['all', 'month', 'year']}
-                    availableMonths={availableMonthsSet}
-                    alignRight
-                  />
+                  {(() => {
+                    const isCustomPeriod = Boolean(month) && month !== currentMonthStr && month !== previousMonthStr;
+                    return (
+                      <CalendarPicker
+                        mode={isCustomPeriod ? periodMode : 'all'}
+                        value={isCustomPeriod ? month : ''}
+                        onChange={(newMode, newVal) => {
+                          setPeriodMode(newMode);
+                          setMonth(newVal);
+                        }}
+                        modes={['all', 'month', 'year']}
+                        availableMonths={availableMonthsSet}
+                        alignRight
+                      />
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -316,8 +367,8 @@ function Overview() {
               <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>{t('overview.no_data')}</div>
             ) : (
               <>
-                {/* 1. 4 SUMMARY TOTAL TILES */}
-                <div className="summary-totals" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: '1.25rem', marginBottom: '2rem' }}>
+                {/* 1. 4 SUMMARY TOTAL TILES — SYNEX WEALTH CARDS */}
+                <div className="summary-totals" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(205px, 1fr))', gap: '1rem', marginBottom: '1.75rem' }}>
                   {(() => {
                     const byCat = summaryData.by_category || {};
                     const totalIncome = summaryData.total_income ?? Object.values(byCat).filter(v => v.total > 0).reduce((s, v) => s + v.total, 0);
@@ -325,43 +376,89 @@ function Overview() {
                     const net = summaryData.net_savings ?? (totalIncome - totalExpense);
                     const savingsRate = summaryData.savings_rate ?? (totalIncome > 0 ? Math.round((net / totalIncome) * 100) : 0);
 
-                    let savingsBadge = { text: t('savings.outstanding'), bg: 'rgba(5, 150, 105, 0.15)', color: 'var(--success)', icon: 'fa-trophy' };
+                    let savingsBadge = { text: t('savings.outstanding'), bg: '#e4f0c5', color: '#3f6212', icon: 'fa-arrow-trend-up' };
                     if (savingsRate < 0) {
-                      savingsBadge = { text: t('savings.deficit'), bg: 'rgba(220, 38, 38, 0.15)', color: 'var(--error)', icon: 'fa-triangle-exclamation' };
+                      savingsBadge = { text: t('savings.deficit'), bg: '#fee2e2', color: '#b91c1c', icon: 'fa-triangle-exclamation' };
                     } else if (savingsRate < 20) {
-                      savingsBadge = { text: t('savings.low'), bg: 'rgba(217, 119, 6, 0.15)', color: 'var(--warn)', icon: 'fa-circle-exclamation' };
+                      savingsBadge = { text: t('savings.low'), bg: '#fef3c7', color: '#b45309', icon: 'fa-circle-exclamation' };
                     } else if (savingsRate < 50) {
-                      savingsBadge = { text: t('savings.healthy'), bg: 'rgba(37, 99, 235, 0.15)', color: 'var(--primary)', icon: 'fa-circle-check' };
+                      savingsBadge = { text: t('savings.healthy'), bg: '#e4f0c5', color: '#3f6212', icon: 'fa-circle-check' };
                     }
 
                     return (
                       <>
-                        <div className="total-tile" style={{ padding: '1.25rem 1.5rem', background: 'rgba(255,255,255,0.4)', borderRadius: '20px', border: '1px solid rgba(255,255,255,0.8)', boxShadow: '0 8px 32px rgba(0,0,0,0.05)', position: 'relative', overflow: 'hidden' }}>
-                          <div style={{ position: 'absolute', top: '-20px', right: '-20px', width: '70px', height: '70px', background: 'var(--success)', opacity: 0.1, borderRadius: '50%', filter: 'blur(20px)' }}></div>
-                          <div className="label" style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}><i className="fa-solid fa-money-bill-trend-up" style={{ marginRight: '0.4rem', color: 'var(--success)' }}></i>{t('overview.total_income')}</div>
-                          <div className="value" style={{ fontSize: '1.8rem', fontWeight: 800, marginTop: '0.4rem', color: 'var(--success)' }}>{formatCurrency(totalIncome)}</div>
-                        </div>
-                        <div className="total-tile" style={{ padding: '1.25rem 1.5rem', background: 'rgba(255,255,255,0.4)', borderRadius: '20px', border: '1px solid rgba(255,255,255,0.8)', boxShadow: '0 8px 32px rgba(0,0,0,0.05)', position: 'relative', overflow: 'hidden' }}>
-                          <div style={{ position: 'absolute', top: '-20px', right: '-20px', width: '70px', height: '70px', background: 'var(--error)', opacity: 0.1, borderRadius: '50%', filter: 'blur(20px)' }}></div>
-                          <div className="label" style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}><i className="fa-solid fa-money-bill-transfer" style={{ marginRight: '0.4rem', color: 'var(--error)' }}></i>{t('overview.total_expenses')}</div>
-                          <div className="value" style={{ fontSize: '1.8rem', fontWeight: 800, marginTop: '0.4rem', color: 'var(--error)' }}>{formatCurrency(totalExpense)}</div>
-                        </div>
-                        <div className="total-tile" style={{ padding: '1.25rem 1.5rem', background: 'rgba(255,255,255,0.4)', borderRadius: '20px', border: '1px solid rgba(255,255,255,0.8)', boxShadow: '0 8px 32px rgba(0,0,0,0.05)', position: 'relative', overflow: 'hidden' }}>
-                          <div style={{ position: 'absolute', top: '-20px', right: '-20px', width: '70px', height: '70px', background: net >= 0 ? 'var(--success)' : 'var(--error)', opacity: 0.1, borderRadius: '50%', filter: 'blur(20px)' }}></div>
-                          <div className="label" style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}><i className="fa-solid fa-wallet" style={{ marginRight: '0.4rem', color: net >= 0 ? 'var(--success)' : 'var(--error)' }}></i>{t('overview.net_savings')}</div>
-                          <div className="value" style={{ fontSize: '1.8rem', fontWeight: 800, marginTop: '0.4rem', color: net >= 0 ? 'var(--success)' : 'var(--error)' }}>{net >= 0 ? '' : '-'}{formatCurrency(Math.abs(net))}</div>
-                        </div>
-                        <div className="total-tile" style={{ padding: '1.25rem 1.5rem', background: 'rgba(255,255,255,0.4)', borderRadius: '20px', border: '1px solid rgba(255,255,255,0.8)', boxShadow: '0 8px 32px rgba(0,0,0,0.05)', position: 'relative', overflow: 'hidden' }}>
-                          <div style={{ position: 'absolute', top: '-20px', right: '-20px', width: '70px', height: '70px', background: savingsBadge.color, opacity: 0.1, borderRadius: '50%', filter: 'blur(20px)' }}></div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div className="label" style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}><i className="fa-solid fa-piggy-bank" style={{ marginRight: '0.4rem', color: savingsBadge.color }}></i>{t('overview.savings_rate')}</div>
-                            <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '10px', background: savingsBadge.bg, color: savingsBadge.color }}><i className={`fa-solid ${savingsBadge.icon}`} style={{ marginRight: '3px' }}></i>{savingsBadge.text}</span>
+                        {/* Hero Net Savings — Dark Moss Organic Card */}
+                        <div className="total-tile" style={{
+                          padding: '1.25rem 1.35rem',
+                          background: 'var(--accent-dark-moss)',
+                          borderRadius: '16px',
+                          border: '1px solid #2b3c22',
+                          color: '#ffffff',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between'
+                        }}>
+                          <div className="synex-eyebrow" style={{ color: '#b7c7a8', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <i className="fa-solid fa-wallet" style={{ color: '#a3e635' }}></i>
+                            {t('overview.net_savings')}
                           </div>
-                          <div className="value" style={{ fontSize: '1.8rem', fontWeight: 800, marginTop: '0.4rem', color: savingsBadge.color }}>
+                          <div className="tabular-nums" style={{ fontSize: '1.65rem', fontWeight: 800, marginTop: '0.55rem', color: net >= 0 ? '#ffffff' : '#fca5a5', letterSpacing: '-0.02em' }}>
+                            {net >= 0 ? '' : '-'}{formatCurrency(Math.abs(net))}
+                          </div>
+                        </div>
+
+                        {/* Total Income */}
+                        <div className="total-tile" style={{
+                          padding: '1.25rem 1.35rem',
+                          background: '#fafaf8',
+                          borderRadius: '16px',
+                          border: '1px solid #e6e6e2'
+                        }}>
+                          <div className="synex-eyebrow" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <i className="fa-solid fa-arrow-down-left" style={{ color: '#4d7c0f' }}></i>
+                            {t('overview.total_income')}
+                          </div>
+                          <div className="tabular-nums" style={{ fontSize: '1.65rem', fontWeight: 800, marginTop: '0.55rem', color: '#111214', letterSpacing: '-0.02em' }}>
+                            {formatCurrency(totalIncome)}
+                          </div>
+                        </div>
+
+                        {/* Total Expenses */}
+                        <div className="total-tile" style={{
+                          padding: '1.25rem 1.35rem',
+                          background: '#fafaf8',
+                          borderRadius: '16px',
+                          border: '1px solid #e6e6e2'
+                        }}>
+                          <div className="synex-eyebrow" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <i className="fa-solid fa-arrow-up-right" style={{ color: '#b91c1c' }}></i>
+                            {t('overview.total_expenses')}
+                          </div>
+                          <div className="tabular-nums" style={{ fontSize: '1.65rem', fontWeight: 800, marginTop: '0.55rem', color: '#111214', letterSpacing: '-0.02em' }}>
+                            {formatCurrency(totalExpense)}
+                          </div>
+                        </div>
+
+                        {/* Savings Rate — Soft Cream-Olive Highlight Card */}
+                        <div className="total-tile" style={{
+                          padding: '1.25rem 1.35rem',
+                          background: 'var(--accent-moss-soft)',
+                          borderRadius: '16px',
+                          border: '1px solid var(--accent-moss-border)'
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                            <div className="synex-eyebrow" style={{ color: '#3f6212' }}>
+                              {t('overview.savings_rate')}
+                            </div>
+                            <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: savingsBadge.bg, color: savingsBadge.color }}>
+                              {savingsBadge.text}
+                            </span>
+                          </div>
+                          <div className="tabular-nums" style={{ fontSize: '1.65rem', fontWeight: 800, marginTop: '0.45rem', color: '#111214', letterSpacing: '-0.02em' }}>
                             {savingsRate}%
                           </div>
-                          <div style={{ height: '6px', background: 'rgba(0,0,0,0.06)', borderRadius: '3px', marginTop: '0.5rem', overflow: 'hidden' }}>
-                            <div style={{ height: '100%', width: `${Math.max(0, Math.min(100, savingsRate))}%`, background: savingsBadge.color, borderRadius: '3px', transition: 'width 0.8s ease' }}></div>
+                          <div style={{ height: '5px', background: 'rgba(17,18,20,0.08)', borderRadius: '999px', marginTop: '0.55rem', overflow: 'hidden' }}>
+                            <div style={{ height: '100%', width: `${Math.max(0, Math.min(100, savingsRate))}%`, background: savingsBadge.color, borderRadius: '999px', transition: 'width 0.6s ease' }}></div>
                           </div>
                         </div>
                       </>
@@ -369,98 +466,206 @@ function Overview() {
                   })()}
                 </div>
 
-                {/* TOP 3 DRIVERS HIGHLIGHT BANNER */}
-                {summaryData.top_3_drivers && summaryData.top_3_drivers.length > 0 && (
-                  <div style={{
-                    marginBottom: '2rem',
-                    padding: '1rem 1.25rem',
-                    background: 'rgba(255, 255, 255, 0.45)',
-                    borderRadius: '16px',
-                    border: '1px solid rgba(255, 255, 255, 0.8)',
-                    boxShadow: '0 4px 20px rgba(0,0,0,0.03)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '1rem'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: 700, fontSize: '0.95rem' }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '32px', height: '32px', borderRadius: '10px', background: 'rgba(245, 158, 11, 0.15)', color: '#d97706' }}>
-                        <i className="fa-solid fa-fire"></i>
-                      </span>
-                      <span>{t('overview.top_drivers')}:</span>
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                      {summaryData.top_3_drivers.map((d, i) => {
-                        const medals = ['🥇', '🥈', '🥉'];
-                        return (
-                          <div key={d.category} style={{
-                            padding: '0.4rem 0.85rem',
-                            background: 'rgba(255, 255, 255, 0.7)',
-                            borderRadius: '10px',
-                            border: '1px solid rgba(0,0,0,0.05)',
-                            fontSize: '0.85rem',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.4rem'
-                          }}>
-                            <span>{medals[i] || '•'}</span>
-                            <strong style={{ color: 'var(--text-main)' }}>{getCategoryName(d.category)}</strong>
-                            <span style={{ color: 'var(--error)', fontWeight: 600 }}>{formatCurrency(d.total)}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+                {/* TOP 3 DRIVERS — HIGHLIGHTED 3-CARD SPOTLIGHT */}
+                {summaryData.top_3_drivers && summaryData.top_3_drivers.length > 0 && (() => {
+                  const totalExp = summaryData.total_expense
+                    ?? Object.values(summaryData.by_category || {}).filter(v => v.total < 0).reduce((s, v) => s + Math.abs(v.total), 0);
+                  const top3Sum = summaryData.top_3_drivers.reduce((s, d) => s + Math.abs(d.total || 0), 0);
+                  const top3Share = totalExp > 0 ? Math.round((top3Sum / totalExp) * 100) : 0;
 
-                {/* 2. BIỂU ĐỒ CỘT SO SÁNH THU NHẬP VÀ CHI PHÍ 12 THÁNG GẦN NHẤT */}
+                  const rankStyles = [
+                    {
+                      badgeBg: '#111214',
+                      badgeColor: '#a3e635',
+                      cardBg: '#ffffff',
+                      cardBorder: '#111214',
+                      barColor: '#111214',
+                      accentBar: '#65a30d',
+                    },
+                    {
+                      badgeBg: '#4d7c0f',
+                      badgeColor: '#ffffff',
+                      cardBg: '#f9fbf4',
+                      cardBorder: '#d9e8b8',
+                      barColor: '#4d7c0f',
+                      accentBar: '#4d7c0f',
+                    },
+                    {
+                      badgeBg: '#e6e6e2',
+                      badgeColor: '#111214',
+                      cardBg: '#fafaf8',
+                      cardBorder: '#e6e6e2',
+                      barColor: '#52555a',
+                      accentBar: '#858990',
+                    },
+                  ];
+
+                  return (
+                    <div style={{
+                      marginBottom: '2rem',
+                      padding: '1.15rem 1.25rem',
+                      background: '#f7f7f5',
+                      borderRadius: '16px',
+                      border: '1px solid #e6e6e2'
+                    }}>
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '0.5rem',
+                        marginBottom: '0.95rem'
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                          <span style={{
+                            width: '8px',
+                            height: '8px',
+                            borderRadius: '50%',
+                            background: '#65a30d',
+                            display: 'inline-block'
+                          }}></span>
+                          <span style={{
+                            fontSize: '0.82rem',
+                            fontWeight: 800,
+                            letterSpacing: '0.07em',
+                            textTransform: 'uppercase',
+                            color: '#111214'
+                          }}>
+                            {t('overview.top_drivers')}
+                          </span>
+                        </div>
+                        {totalExp > 0 && (
+                          <span style={{
+                            fontSize: '0.75rem',
+                            fontWeight: 700,
+                            padding: '3px 10px',
+                            borderRadius: '999px',
+                            background: '#ffffff',
+                            border: '1px solid #e2e2dd',
+                            color: '#3f6212'
+                          }}>
+                            {language === 'vi'
+                              ? `Chiếm ${top3Share}% tổng chi tiêu`
+                              : `${top3Share}% of total expenses`}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                        gap: '0.9rem'
+                      }}>
+                        {summaryData.top_3_drivers.map((d, i) => {
+                          const st = rankStyles[i] || rankStyles[2];
+                          const amt = Math.abs(d.total || 0);
+                          const pct = totalExp > 0 ? Math.round((amt / totalExp) * 100) : 0;
+                          return (
+                            <div key={d.category} style={{
+                              position: 'relative',
+                              padding: '1rem 1.15rem',
+                              background: st.cardBg,
+                              borderRadius: '14px',
+                              border: `1.5px solid ${st.cardBorder}`,
+                              boxShadow: i === 0 ? '0 8px 22px rgba(17, 18, 20, 0.08)' : '0 2px 8px rgba(17, 18, 20, 0.03)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '0.55rem'
+                            }}>
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                                <span style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px'
+                                }}>
+                                  <span style={{
+                                    padding: '2px 8px',
+                                    borderRadius: '999px',
+                                    background: st.badgeBg,
+                                    color: st.badgeColor,
+                                    fontSize: '0.7rem',
+                                    fontWeight: 800,
+                                    letterSpacing: '0.04em'
+                                  }}>
+                                    #0{i + 1}
+                                  </span>
+                                  <strong style={{ color: '#111214', fontSize: '0.94rem' }}>
+                                    {getCategoryName(d.category)}
+                                  </strong>
+                                </span>
+                                <span className="tabular-nums" style={{
+                                  fontSize: '0.78rem',
+                                  fontWeight: 700,
+                                  color: i === 0 ? '#4d7c0f' : '#52555a'
+                                }}>
+                                  {pct}%
+                                </span>
+                              </div>
+
+                              <div className="tabular-nums" style={{
+                                fontSize: '1.28rem',
+                                fontWeight: 800,
+                                color: '#111214',
+                                letterSpacing: '-0.02em'
+                              }}>
+                                {formatCurrency(amt)}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 2. 12-MONTH BAR CHART */}
                 {last12MonthsTrends.length > 0 && (
-                  <div style={{ marginBottom: '2.5rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid rgba(0,0,0,0.05)', paddingBottom: '0.5rem' }}>
-                      <h4 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <i className="fa-solid fa-chart-column" style={{ color: 'var(--primary)' }}></i>
+                  <div style={{ marginBottom: '2.25rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid #ecece8', paddingBottom: '0.65rem' }}>
+                      <h4 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#111214' }}>
                         {t('overview.monthly_comparison')}
                       </h4>
-                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                      <span className="synex-eyebrow">
                         {language === 'vi'
-                          ? `Năm ${last12MonthsTrends[0]?.month.slice(0, 4)} (12 tháng)`
-                          : `Year ${last12MonthsTrends[0]?.month.slice(0, 4)} (12 months)`}
+                          ? `NĂM ${last12MonthsTrends[0]?.month.slice(0, 4)} · 12 THÁNG`
+                          : `YEAR ${last12MonthsTrends[0]?.month.slice(0, 4)} · 12 MONTHS`}
                       </span>
                     </div>
-                    <div style={{ height: '320px', width: '100%' }}>
+                    <div style={{ height: '300px', width: '100%' }}>
                       <ResponsiveContainer width="100%" height="100%">
                         <BarChart
                           data={last12MonthsTrends}
-                          margin={{ top: 15, right: 15, left: 10, bottom: 5 }}
+                          margin={{ top: 10, right: 12, left: 6, bottom: 5 }}
                         >
-                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(0, 0, 0, 0.06)" />
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#ecece8" />
                           <XAxis
                             dataKey="month"
                             tickFormatter={formatMonthAxis}
                             interval={0}
-                            stroke="var(--text-muted)"
-                            fontSize={12}
+                            stroke="#858990"
+                            fontSize={11.5}
                             tickLine={false}
+                            axisLine={{ stroke: '#e6e6e2' }}
                           />
                           <YAxis
                             tickFormatter={formatShortVND}
-                            stroke="var(--text-muted)"
-                            fontSize={12}
+                            stroke="#858990"
+                            fontSize={11.5}
                             tickLine={false}
                             axisLine={false}
                           />
                           <Tooltip
-                            cursor={false}
+                            cursor={{ fill: 'rgba(17, 18, 20, 0.03)' }}
                             content={<CustomBarTooltip />}
                           />
                           <Legend
                             verticalAlign="top"
                             align="right"
                             iconType="circle"
-                            wrapperStyle={{ paddingBottom: '12px', fontSize: '0.85rem' }}
+                            iconSize={8}
+                            wrapperStyle={{ paddingBottom: '10px', fontSize: '0.8rem' }}
                             formatter={(value) => (
-                              <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
+                              <span style={{ color: '#52555a', fontWeight: 600 }}>
                                 {value === 'income' ? t('overview.income_bar') : t('overview.expense_bar')}
                               </span>
                             )}
@@ -468,16 +673,16 @@ function Overview() {
                           <Bar
                             dataKey="income"
                             name="income"
-                            fill="#10b981"
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={38}
+                            fill="#65a30d"
+                            radius={[5, 5, 0, 0]}
+                            maxBarSize={32}
                           />
                           <Bar
                             dataKey="expense"
                             name="expense"
-                            fill="#f43f5e"
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={38}
+                            fill="#18191b"
+                            radius={[5, 5, 0, 0]}
+                            maxBarSize={32}
                           />
                         </BarChart>
                       </ResponsiveContainer>
@@ -485,18 +690,20 @@ function Overview() {
                   </div>
                 )}
 
-                {/* 3. BIỂU ĐỒ TRÒN PHÂN BỔ CƠ CẤU CHI TIÊU & DANH SÁCH DANH MỤC NGUYÊN BẢN */}
+                {/* 3. SPENDING ALLOCATION DONUT & LIST */}
                 <div>
-                  <h4 style={{ marginTop: 0, marginBottom: '1.5rem', borderBottom: '1px solid rgba(0,0,0,0.05)', paddingBottom: '0.5rem' }}>{t('overview.spending_by_category')}</h4>
+                  <h4 style={{ marginTop: 0, marginBottom: '1.25rem', fontSize: '1rem', fontWeight: 700, color: '#111214', borderBottom: '1px solid #ecece8', paddingBottom: '0.65rem' }}>
+                    {t('overview.spending_by_category')}
+                  </h4>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2rem', alignItems: 'center' }}>
-                    <div style={{ flex: '1 1 300px', height: '300px' }}>
+                    <div style={{ flex: '1 1 280px', height: '280px' }}>
                       {(() => {
                         const data = Object.entries(summaryData.by_category)
                           .filter(([_, v]) => v.total < 0)
                           .map(([name, v]) => ({ name: getCategoryName(name), rawName: name, value: Math.abs(v.total) }))
                           .sort((a, b) => b.value - a.value);
 
-                        const COLORS = ['#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#f43f5e'];
+                        const COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207', '#365314'];
 
                         if (data.length === 0) return <div style={{ textAlign: 'center', color: 'var(--text-muted)', marginTop: '50px' }}>{t('overview.no_data')}</div>;
 
@@ -507,9 +714,9 @@ function Overview() {
                                 data={data}
                                 cx="50%"
                                 cy="50%"
-                                innerRadius={70}
-                                outerRadius={100}
-                                paddingAngle={5}
+                                innerRadius={72}
+                                outerRadius={102}
+                                paddingAngle={3}
                                 dataKey="value"
                                 stroke="none"
                                 cornerRadius={4}
@@ -520,7 +727,7 @@ function Overview() {
                               </Pie>
                               <Tooltip
                                 formatter={(value) => formatCurrency(value)}
-                                contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
+                                contentStyle={{ borderRadius: '10px', border: '1px solid #e6e6e2', boxShadow: '0 8px 24px rgba(17,18,20,0.08)', fontSize: '0.84rem' }}
                               />
                             </PieChart>
                           </ResponsiveContainer>
@@ -530,7 +737,7 @@ function Overview() {
 
                     <div style={{ flex: '1 1 340px' }}>
                       {(() => {
-                        const COLORS = ['#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#f43f5e', '#6366f1', '#14b8a6'];
+                        const COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207', '#365314', '#b45309'];
                         const expenseItems = summaryData.spending_allocation
                           ? summaryData.spending_allocation.filter(item => item.category !== 'Income' && item.amount > 0).sort((a, b) => b.amount - a.amount)
                           : Object.entries(summaryData.by_category || {}).filter(([_, v]) => v.total < 0).map(([cat, v]) => ({
@@ -546,18 +753,18 @@ function Overview() {
                         return expenseItems.map((item, idx) => {
                           const color = COLORS[idx % COLORS.length];
                           return (
-                            <div key={item.category} style={{ display: 'grid', gridTemplateColumns: '130px 1fr 55px 105px', alignItems: 'center', gap: '1rem', marginBottom: '0.85rem' }}>
-                              <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: color, display: 'inline-block' }}></span>
+                            <div key={item.category} style={{ display: 'grid', gridTemplateColumns: '132px 1fr 48px 110px', alignItems: 'center', gap: '0.9rem', marginBottom: '0.8rem' }}>
+                              <div style={{ fontWeight: 600, fontSize: '0.86rem', color: '#111214', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <span style={{ width: '8px', height: '8px', borderRadius: '2px', background: color, display: 'inline-block', flexShrink: 0 }}></span>
                                 {getCategoryName(item.category)}
                               </div>
-                              <div style={{ height: '10px', background: 'rgba(0,0,0,0.05)', borderRadius: '5px', overflow: 'hidden' }}>
-                                <div style={{ height: '100%', borderRadius: '5px', transition: 'width 0.8s cubic-bezier(0.4, 0, 0.2, 1)', width: `${Math.min(100, item.percentage)}%`, background: color }}></div>
+                              <div style={{ height: '7px', background: '#f1f1ee', borderRadius: '999px', overflow: 'hidden' }}>
+                                <div style={{ height: '100%', borderRadius: '999px', transition: 'width 0.6s ease', width: `${Math.min(100, item.percentage)}%`, background: color }}></div>
                               </div>
-                              <div style={{ fontSize: '0.8rem', fontWeight: 700, color: color, textAlign: 'right' }}>
+                              <div className="tabular-nums" style={{ fontSize: '0.78rem', fontWeight: 700, color: '#52555a', textAlign: 'right' }}>
                                 {item.percentage}%
                               </div>
-                              <div style={{ textAlign: 'right', fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-muted)' }}>
+                              <div className="tabular-nums" style={{ textAlign: 'right', fontWeight: 700, fontSize: '0.86rem', color: '#111214' }}>
                                 {formatCurrency(item.amount)}
                               </div>
                             </div>
@@ -570,8 +777,20 @@ function Overview() {
               </>
             )}
           </div>
+
+          {/* 50 / 30 / 20 MONEY JARS — ONLY ON CURRENT MONTH TAB */}
+          {!loading && month === currentMonthStr && (
+            <BudgetJars503020
+              summaryData={summaryData}
+              currentMonthLabel={
+                language === 'vi'
+                  ? `THÁNG ${currentMonthStr.split('-')[1]}/${currentMonthStr.split('-')[0]}`
+                  : currentMonthStr
+              }
+            />
+          )}
         </div>
         );
 }
 
-        export default Overview;
+export default Overview;

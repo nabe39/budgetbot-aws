@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -894,7 +894,7 @@ export default function ChatScreen() {
                                     backgroundColor:
                                       msg.action === 'delete'
                                         ? '#fee2e2'
-                                        : 'rgba(37, 99, 235, 0.12)',
+                                        : 'rgba(77, 124, 15, 0.12)',
                                   },
                                 ]}
                                 onPress={() =>
@@ -941,7 +941,7 @@ export default function ChatScreen() {
                                     }
                                   : vStatus === 'corrected'
                                   ? {
-                                      bg: 'rgba(37, 99, 235, 0.12)',
+                                      bg: 'rgba(77, 124, 15, 0.12)',
                                       color: COLORS.primaryDark,
                                       label: t('chat.corrected_badge'),
                                       icon: 'shield-checkmark',
@@ -1150,7 +1150,7 @@ const markdownStyles = {
   heading3: { color: COLORS.primaryDark, fontSize: 15, fontWeight: '700', marginVertical: 4 },
   strong: { fontWeight: '700' },
   code_inline: {
-    backgroundColor: 'rgba(37, 99, 235, 0.08)',
+    backgroundColor: 'rgba(77, 124, 15, 0.08)',
     color: COLORS.primaryDark,
     paddingHorizontal: 5,
     borderRadius: 4,
@@ -1166,7 +1166,7 @@ const markdownStyles = {
     flex: 0,
     width: '100%',
   },
-  thead: { backgroundColor: 'rgba(37, 99, 235, 0.08)' },
+  thead: { backgroundColor: 'rgba(77, 124, 15, 0.08)' },
   tr: {
     flexDirection: 'row',
     borderBottomWidth: 1,
@@ -1270,7 +1270,7 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 6,
-    backgroundColor: 'rgba(37, 99, 235, 0.1)',
+    backgroundColor: 'rgba(77, 124, 15, 0.1)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1356,7 +1356,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 10,
     borderWidth: 1,
-    borderColor: 'rgba(37, 99, 235, 0.22)',
+    borderColor: 'rgba(77, 124, 15, 0.22)',
     gap: 8,
   },
   batchHeader: {
@@ -1498,7 +1498,7 @@ const styles = StyleSheet.create({
     gap: 4,
     backgroundColor: 'rgba(255,255,255,0.85)',
     borderWidth: 1,
-    borderColor: 'rgba(37, 99, 235, 0.25)',
+    borderColor: 'rgba(77, 124, 15, 0.25)',
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 6,
@@ -1543,6 +1543,6 @@ const styles = StyleSheet.create({
   },
   modalTitle: { fontSize: 16, fontWeight: '800', color: COLORS.textMain, marginBottom: 10 },
   pickerOption: { paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10 },
-  pickerOptionActive: { backgroundColor: 'rgba(37, 99, 235, 0.1)' },
+  pickerOptionActive: { backgroundColor: 'rgba(77, 124, 15, 0.1)' },
   pickerOptionText: { fontSize: 14, fontWeight: '600', color: COLORS.textMain },
 });

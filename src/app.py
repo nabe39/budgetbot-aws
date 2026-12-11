@@ -149,6 +149,10 @@ def health() -> dict:
             "userstore": config.userstore_backend,
         },
         "rag": rag_service.health_info() if rag_service else {"enabled": False},
+        "vision": {
+            "configured": bool(config.vision_llm_base_url or config.vision_llm_api_key),
+            "model": config.vision_llm_model or ("auto" if config.vision_llm_base_url else "gpt-4o-mini"),
+        },
     }
 
 
@@ -191,6 +195,71 @@ async def upload(
         auto_commit=auto_commit,
         rag_service=rag_service,
     )
+
+
+@app.post("/upload/batch")
+async def upload_batch(
+    files: list[UploadFile] = File(...),
+    auto_commit: bool = False,
+    user_id: str = Depends(get_current_user),
+) -> dict:
+    """Process multiple statements or receipt images in a single batch without failing the whole batch on one bad file."""
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided")
+
+    results = []
+    errors = []
+    all_transactions = []
+    needs_review = []
+    total_parsed = 0
+    total_inserted = 0
+
+    for item in files:
+        fname = item.filename or "receipt.jpg"
+        data = await item.read()
+        if not data:
+            errors.append({"filename": fname, "error": "Empty file"})
+            continue
+
+        res = handlers.handle_upload(
+            user_id=user_id,
+            filename=fname,
+            data=data,
+            ai_client=ai_client,
+            storage=storage,
+            userstore=userstore,
+            auto_commit=auto_commit,
+            rag_service=rag_service,
+        )
+        results.append(res)
+        if res.get("status") == "FAILED" or res.get("error"):
+            errors.append({"filename": fname, "error": res.get("error") or res.get("error_message") or "Upload failed"})
+        else:
+            txns = res.get("all_transactions") or []
+            all_transactions.extend(txns)
+            needs_review.extend(res.get("needs_review") or [])
+            total_parsed += int(res.get("rows_parsed", len(txns)))
+            total_inserted += int(res.get("rows_inserted", 0))
+
+    if errors and not all_transactions:
+        batch_status = "FAILED"
+    elif errors:
+        batch_status = "PARTIAL"
+    else:
+        batch_status = "COMPLETED"
+
+    return {
+        "status": batch_status,
+        "files_total": len(files),
+        "files_succeeded": len(files) - len(errors),
+        "files_failed": len(errors),
+        "rows_parsed": total_parsed,
+        "rows_inserted": total_inserted,
+        "all_transactions": all_transactions,
+        "needs_review": needs_review,
+        "errors": errors,
+        "results": results,
+    }
 
 
 @app.get("/upload/status/{job_id}")

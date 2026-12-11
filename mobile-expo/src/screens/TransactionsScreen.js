@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -849,7 +849,7 @@ const styles = StyleSheet.create({
     padding: 8,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(37, 99, 235, 0.2)',
+    borderColor: 'rgba(77, 124, 15, 0.2)',
   },
 
   centerBox: { paddingVertical: 30, alignItems: 'center' },
@@ -860,7 +860,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
-    backgroundColor: 'rgba(37, 99, 235, 0.1)',
+    backgroundColor: 'rgba(77, 124, 15, 0.1)',
   },
   clearFilterText: { color: COLORS.primary, fontSize: 12, fontWeight: '700' },
 
@@ -879,7 +879,7 @@ const styles = StyleSheet.create({
   txnMetaRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
   txnDate: { fontSize: 11, color: COLORS.textMuted },
   catBadge: {
-    backgroundColor: 'rgba(37, 99, 235, 0.1)',
+    backgroundColor: 'rgba(77, 124, 15, 0.1)',
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
@@ -941,7 +941,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 10,
   },
-  pickerOptionActive: { backgroundColor: 'rgba(37, 99, 235, 0.1)' },
+  pickerOptionActive: { backgroundColor: 'rgba(77, 124, 15, 0.1)' },
   pickerOptionText: { fontSize: 14, fontWeight: '600', color: COLORS.textMain },
 
   formModal: {

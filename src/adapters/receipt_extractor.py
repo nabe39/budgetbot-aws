@@ -1,0 +1,540 @@
+"""Receipt image and PDF statement extractor powered by OpenAI-compatible Vision/Text LLMs.
+
+Supports:
+- Receipt / bill / bank-transfer images (.png, .jpg, .jpeg, .webp) -> 1 consolidated transaction
+  using final grand total (VAT & service fee included, discount subtracted; ignores cash tendered/change).
+- Text-based bank statement PDFs (.pdf) -> text extraction via pypdf + LLM structuring.
+- Scanned/image PDFs (.pdf) -> page rasterization via PyMuPDF (fitz) + Vision LLM extraction.
+
+Compatible with any OpenAI-compatible endpoint: Unsloth Studio, Ollama (qwen2.5-vl, gemma3, etc.),
+OpenAI (gpt-4o-mini), OpenRouter, Groq, or Gemini OpenAI-compatible API.
+"""
+from __future__ import annotations
+
+import base64
+from datetime import datetime
+import io
+import json
+import logging
+from pathlib import Path
+import re
+from typing import Any, Optional
+
+from pydantic import BaseModel, Field
+
+from src.adapters.statement_parser import normalize_date, parse_vietnamese_amount
+from src.config import config
+
+logger = logging.getLogger(__name__)
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+PDF_EXTENSIONS = {".pdf"}
+SUPPORTED_MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | PDF_EXTENSIONS
+
+STANDARD_CATEGORIES = (
+    "Food",
+    "Transport",
+    "Shopping",
+    "Utilities",
+    "Entertainment",
+    "Health",
+    "Subscriptions",
+    "Income",
+    "Transfer",
+    "Other",
+)
+_CATEGORY_MAP = {c.lower(): c for c in STANDARD_CATEGORIES}
+_THINK_BLOCK_RE = re.compile(r"<(?:think|thought)>.*?</(?:think|thought)>", re.DOTALL | re.IGNORECASE)
+
+RECEIPT_SYSTEM_PROMPT = """You are a precise Vietnamese personal finance document parser for BudgetBot.
+Extract transaction(s) from the provided receipt image, bank transfer screenshot, or bank statement text/page.
+
+STRICT RULES:
+1. Determine `doc_type`:
+   - "receipt": restaurant/cafe/supermarket/retail/utility bill or invoice.
+   - "bank_transfer": mobile banking / e-wallet transfer confirmation screenshot (Vietcombank, Techcombank, Momo, ZaloPay, etc.).
+   - "bank_statement": multi-row bank statement listing multiple transactions.
+2. For "receipt" and "bank_transfer":
+   - Return EXACTLY ONE consolidated transaction representing the FINAL AMOUNT ACTUALLY PAID (grand total including VAT, service charge, shipping, and after subtracting any discounts/vouchers).
+   - NEVER use "Tiền khách đưa" (cash tendered) or "Tiền thối lại" (change) as the amount.
+   - Put the merchant/store name + brief summary of main items in `description` in Vietnamese (e.g. "Highlands Coffee - Phin Sữa Đá, Bánh Mì Que" or "Quán Phở ABC - Phở bò, Trà đá").
+3. For "bank_statement":
+   - Extract EVERY transaction row visible on the page/text as a separate item in `transactions`.
+4. Amounts (VND):
+   - Return numeric values WITHOUT currency symbols or separators (e.g. "108.000đ" -> -108000).
+   - Expenses / outgoing payments MUST be NEGATIVE (e.g. -108000).
+   - Income / incoming transfers / refunds MUST be POSITIVE (e.g. 5000000).
+5. Dates:
+   - Format as "YYYY-MM-DD" (Vietnamese receipts usually use DD/MM/YYYY).
+   - If the date is missing, cut off, or unreadable, set `date` to null and `has_explicit_date` to false.
+6. Confidence flags:
+   - Set `has_clear_total` to false if the total amount is blurry, cut off, or ambiguous.
+7. Categories:
+   - Choose `suggested_category` from ONLY: Food, Transport, Shopping, Utilities, Entertainment, Health, Subscriptions, Income, Transfer, Other.
+
+Respond STRICTLY with raw valid JSON (no markdown fences, no commentary) matching this schema:
+{
+  "doc_type": "receipt",
+  "merchant": "Highlands Coffee",
+  "transactions": [
+    {
+      "date": "2026-12-11",
+      "description": "Highlands Coffee - Phin Sữa Đá, Bánh Mì Que",
+      "amount": -108000,
+      "suggested_category": "Food",
+      "has_explicit_date": true,
+      "has_clear_total": true
+    }
+  ]
+}"""
+
+
+class ReceiptExtractionError(RuntimeError):
+    """Raised when an image or PDF cannot be read or Vision LLM extraction fails."""
+
+
+class ExtractedTransactionItem(BaseModel):
+    date: Optional[str] = None
+    description: str = ""
+    amount: Any = 0.0
+    suggested_category: Optional[str] = None
+    has_explicit_date: bool = True
+    has_clear_total: bool = True
+    is_income: Optional[bool] = None
+
+
+class ExtractionPayload(BaseModel):
+    doc_type: str = "receipt"
+    merchant: Optional[str] = None
+    transactions: list[ExtractedTransactionItem] = Field(default_factory=list)
+
+
+def is_media_file(filename: str) -> bool:
+    return Path(filename or "").suffix.lower() in SUPPORTED_MEDIA_EXTENSIONS
+
+
+def is_image_file(filename: str) -> bool:
+    return Path(filename or "").suffix.lower() in IMAGE_EXTENSIONS
+
+
+def is_pdf_file(filename: str) -> bool:
+    return Path(filename or "").suffix.lower() in PDF_EXTENSIONS
+
+
+def _pick_active_model_id(models_data: Any) -> Optional[str]:
+    """Select the first loaded model ID from GET /v1/models (Unsloth Studio / Ollama / LM Studio)."""
+    if not models_data:
+        return None
+    fallback_id: Optional[str] = None
+    for item in models_data:
+        if isinstance(item, dict):
+            model_id = item.get("id")
+            loaded = item.get("loaded")
+            status = item.get("status")
+            status_val = status.get("value") if isinstance(status, dict) else getattr(status, "value", None)
+        else:
+            model_id = getattr(item, "id", None)
+            loaded = getattr(item, "loaded", None)
+            status = getattr(item, "status", None)
+            status_val = status.get("value") if isinstance(status, dict) else getattr(status, "value", None)
+        if not model_id:
+            continue
+        model_id_str = str(model_id)
+        if fallback_id is None:
+            fallback_id = model_id_str
+        if loaded is True or status_val == "loaded":
+            return model_id_str
+    return fallback_id
+
+
+def preprocess_image_to_data_uri(
+    data: bytes,
+    max_dim: Optional[int] = None,
+    jpeg_quality: int = 85,
+) -> str:
+    """Validate, auto-rotate (EXIF), resize, and JPEG-encode raw image bytes to a data URI."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        raise ReceiptExtractionError(
+            "Thiếu thư viện Pillow để xử lý ảnh. Vui lòng cài đặt: pip install pillow"
+        ) from exc
+
+    resolved_max_dim = max_dim if max_dim is not None else config.vision_image_max_dim
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img = ImageOps.exif_transpose(img)
+            if img.mode in ("RGBA", "LA", "P"):
+                rgba = img.convert("RGBA")
+                background = Image.new("RGB", rgba.size, (255, 255, 255))
+                background.paste(rgba, mask=rgba.split()[-1])
+                img = background
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+
+            if resolved_max_dim and max(img.size) > resolved_max_dim:
+                img.thumbnail((resolved_max_dim, resolved_max_dim), Image.Resampling.LANCZOS)
+
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/jpeg;base64,{b64}"
+    except ReceiptExtractionError:
+        raise
+    except Exception as exc:
+        raise ReceiptExtractionError(f"Không thể đọc tệp ảnh (ảnh bị lỗi hoặc không đúng định dạng): {exc}") from exc
+
+
+def extract_pdf_text(data: bytes) -> str:
+    """Extract embedded text from a PDF using pypdf."""
+    try:
+        import pypdf
+    except ImportError:
+        return ""
+
+    text_parts: list[str] = []
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(data))
+        for page in reader.pages:
+            extracted = page.extract_text()
+            if extracted:
+                text_parts.append(extracted)
+    except Exception as exc:
+        logger.debug("pypdf text extraction failed: %s", exc)
+        return ""
+    return "\n".join(text_parts).strip()
+
+
+def render_pdf_pages_to_data_uris(
+    data: bytes,
+    max_pages: Optional[int] = None,
+    max_dim: Optional[int] = None,
+    dpi: int = 170,
+) -> list[str]:
+    """Render PDF pages to JPEG data URIs via PyMuPDF (fitz) for scanned/image PDFs."""
+    try:
+        import pymupdf
+    except ImportError as exc:
+        raise ReceiptExtractionError(
+            "PDF dạng scan cần thư viện PyMuPDF để chuyển sang ảnh. Vui lòng cài đặt: pip install pymupdf"
+        ) from exc
+
+    resolved_max_pages = max_pages if max_pages is not None else config.vision_max_pdf_pages
+    data_uris: list[str] = []
+    try:
+        doc = pymupdf.open(stream=data, filetype="pdf")
+    except Exception as exc:
+        raise ReceiptExtractionError(f"Không thể mở tệp PDF: {exc}") from exc
+
+    try:
+        page_count = min(len(doc), max(1, resolved_max_pages))
+        zoom = dpi / 72.0
+        matrix = pymupdf.Matrix(zoom, zoom)
+        for idx in range(page_count):
+            pix = doc[idx].get_pixmap(matrix=matrix, alpha=False)
+            png_bytes = pix.tobytes("png")
+            data_uris.append(preprocess_image_to_data_uri(png_bytes, max_dim=max_dim))
+    finally:
+        doc.close()
+
+    return data_uris
+
+
+def _clean_json_text(raw_text: str) -> str:
+    text = _THINK_BLOCK_RE.sub("", raw_text or "").strip()
+    if "```" in text:
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
+    return text
+
+
+def _parse_extraction_json(raw_text: str) -> ExtractionPayload:
+    cleaned = _clean_json_text(raw_text)
+    start_idx = cleaned.find("{")
+    end_idx = cleaned.rfind("}")
+    if start_idx == -1 or end_idx == -1 or end_idx <= start_idx:
+        raise ReceiptExtractionError(f"Vision model không trả về JSON hợp lệ: {cleaned[:160]}")
+    try:
+        obj = json.loads(cleaned[start_idx : end_idx + 1])
+    except json.JSONDecodeError as exc:
+        raise ReceiptExtractionError(f"Không thể phân tích JSON từ Vision model: {exc}") from exc
+
+    if isinstance(obj, list):
+        obj = {"doc_type": "bank_statement", "transactions": obj}
+    if not isinstance(obj, dict):
+        raise ReceiptExtractionError("Kết quả trích xuất không đúng định dạng JSON object.")
+
+    return ExtractionPayload.model_validate(obj)
+
+
+def _canonicalize_category(raw_cat: Optional[str]) -> Optional[str]:
+    if not raw_cat:
+        return None
+    key = str(raw_cat).strip().lower()
+    return _CATEGORY_MAP.get(key)
+
+
+def _coerce_amount(raw_amount: Any) -> Optional[float]:
+    if raw_amount is None:
+        return None
+    if isinstance(raw_amount, (int, float)):
+        val = float(raw_amount)
+        return val if val != 0 else None
+    parsed = parse_vietnamese_amount(raw_amount)
+    if parsed is None or parsed == 0:
+        return None
+    return parsed
+
+
+def normalize_extracted_payload(
+    payload: ExtractionPayload,
+    fallback_filename: str = "",
+) -> list[dict[str, Any]]:
+    """Convert raw ExtractionPayload into normalized transaction dicts ready for BudgetBot."""
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    doc_type = (payload.doc_type or "receipt").strip().lower()
+    merchant = (payload.merchant or "").strip()
+
+    normalized: list[dict[str, Any]] = []
+    for item in payload.transactions:
+        amount = _coerce_amount(item.amount)
+        if amount is None:
+            continue
+
+        desc = (item.description or "").strip()
+        if not desc:
+            desc = merchant or Path(fallback_filename).stem or "Hóa đơn chi tiêu"
+        elif merchant and merchant.lower() not in desc.lower() and doc_type in ("receipt", "bank_transfer"):
+            desc = f"{merchant} - {desc}"
+
+        norm_date = normalize_date(item.date) if item.date else None
+        has_explicit_date = bool(item.has_explicit_date and norm_date)
+        if not norm_date:
+            norm_date = today_str
+
+        suggested_cat = _canonicalize_category(item.suggested_category)
+        is_income = item.is_income is True or suggested_cat == "Income" or (doc_type == "bank_statement" and amount > 0)
+        if is_income:
+            amount = abs(amount)
+        else:
+            amount = -abs(amount)
+
+        normalized.append(
+            {
+                "date": norm_date,
+                "description": desc,
+                "amount": amount,
+                "suggested_category": suggested_cat,
+                "has_explicit_date": has_explicit_date,
+                "has_clear_total": bool(item.has_clear_total),
+                "doc_type": doc_type,
+            }
+        )
+
+    # For receipt / bank_transfer, guarantee at most 1 consolidated transaction if model returned extras
+    if doc_type in ("receipt", "bank_transfer") and len(normalized) > 1:
+        total_amount = sum(t["amount"] for t in normalized)
+        first = normalized[0]
+        names = [t["description"] for t in normalized[:3]]
+        summary_desc = ", ".join(names)
+        if len(normalized) > 3:
+            summary_desc += f" (+{len(normalized) - 3} mục)"
+        if merchant and merchant.lower() not in summary_desc.lower():
+            summary_desc = f"{merchant} - {summary_desc}"
+        normalized = [
+            {
+                "date": first["date"],
+                "description": summary_desc,
+                "amount": total_amount,
+                "suggested_category": first["suggested_category"],
+                "has_explicit_date": all(t["has_explicit_date"] for t in normalized),
+                "has_clear_total": all(t["has_clear_total"] for t in normalized),
+                "doc_type": doc_type,
+            }
+        ]
+
+    return normalized
+
+
+class VisionReceiptExtractor:
+    """OpenAI-compatible Vision & Text LLM extractor for receipts and PDF statements."""
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        timeout: Optional[float] = None,
+        max_retries: int = 1,
+        client: Optional[Any] = None,
+    ):
+        self.base_url: Optional[str] = (
+            (base_url if base_url is not None else config.vision_llm_base_url) or ""
+        ).strip() or None
+        self.api_key: str = (
+            (api_key if api_key is not None else config.vision_llm_api_key) or ""
+        ).strip()
+        raw_model = (model if model is not None else config.vision_llm_model) or ""
+        raw_model = raw_model.strip()
+
+        if raw_model:
+            self.model = raw_model
+        elif self.base_url:
+            self.model = "auto"
+        else:
+            self.model = "gpt-4o-mini"
+
+        self.timeout = timeout if timeout is not None else config.vision_timeout_seconds
+        self.max_retries = max_retries
+        self._cached_model: Optional[str] = None
+        self._client = client
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._client is not None or self.base_url or self.api_key)
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        if not self.base_url and not self.api_key:
+            raise ReceiptExtractionError(
+                "Chưa cấu hình Vision LLM để đọc ảnh/PDF. Hãy thiết lập VISION_LLM_BASE_URL "
+                "(hoặc PFM_RAG_LLM_BASE_URL / OPENAI_API_KEY) trong file .env."
+            )
+        from openai import OpenAI
+
+        resolved_key = self.api_key or "local-no-key"
+        kwargs: dict[str, Any] = {
+            "api_key": resolved_key,
+            "timeout": self.timeout,
+            "max_retries": self.max_retries,
+        }
+        if self.base_url:
+            kwargs["base_url"] = self.base_url
+        self._client = OpenAI(**kwargs)
+        return self._client
+
+    def _resolve_model(self) -> str:
+        if self.model and self.model.lower() != "auto":
+            return self.model
+        if self._cached_model:
+            return self._cached_model
+        try:
+            client = self._get_client()
+            models_resp = client.models.list()
+            data = getattr(models_resp, "data", None) or []
+            picked = _pick_active_model_id(data)
+            if picked:
+                self._cached_model = picked
+                return picked
+        except Exception as exc:
+            logger.debug("Could not auto-detect active Vision model from %s/models: %s", self.base_url, exc)
+        return "default"
+
+    def _call_vision_llm(self, image_data_uri: str, user_prompt: str) -> str:
+        client = self._get_client()
+        target_model = self._resolve_model()
+        try:
+            res = client.chat.completions.create(
+                model=target_model,
+                temperature=0.1,
+                messages=[
+                    {"role": "system", "content": RECEIPT_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": user_prompt},
+                            {"type": "image_url", "image_url": {"url": image_data_uri}},
+                        ],
+                    },
+                ],
+            )
+            return (res.choices[0].message.content or "").strip()
+        except ReceiptExtractionError:
+            raise
+        except Exception as exc:
+            logger.exception("Vision LLM call failed (model=%s, base_url=%s)", target_model, self.base_url)
+            raise ReceiptExtractionError(f"Lỗi khi gọi Vision LLM ({target_model}): {exc}") from exc
+
+    def _call_text_llm(self, text: str, filename: str) -> str:
+        client = self._get_client()
+        target_model = self._resolve_model()
+        prompt = (
+            f"Filename: {filename}\n"
+            "Extract all transactions from the following Vietnamese receipt or bank statement text "
+            "and return ONLY valid JSON matching the schema.\n\n"
+            f"--- DOCUMENT TEXT ---\n{text[:24000]}"
+        )
+        try:
+            res = client.chat.completions.create(
+                model=target_model,
+                temperature=0.1,
+                messages=[
+                    {"role": "system", "content": RECEIPT_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            return (res.choices[0].message.content or "").strip()
+        except ReceiptExtractionError:
+            raise
+        except Exception as exc:
+            logger.exception("Text LLM call failed (model=%s, base_url=%s)", target_model, self.base_url)
+            raise ReceiptExtractionError(f"Lỗi khi gọi LLM trích xuất PDF ({target_model}): {exc}") from exc
+
+    def extract_from_image(self, data: bytes, filename: str = "receipt.jpg") -> dict[str, Any]:
+        data_uri = preprocess_image_to_data_uri(data)
+        user_prompt = (
+            f"Filename: {filename}. Read this Vietnamese receipt, bill, or transfer screenshot. "
+            "For a receipt/bill, return 1 consolidated transaction using the final grand total (including VAT/fees, minus discounts). "
+            "Return ONLY valid JSON."
+        )
+        raw_reply = self._call_vision_llm(data_uri, user_prompt)
+        payload = _parse_extraction_json(raw_reply)
+        txns = normalize_extracted_payload(payload, fallback_filename=filename)
+        return {
+            "doc_type": payload.doc_type,
+            "source_mode": "vision_image",
+            "transactions": txns,
+        }
+
+    def extract_from_pdf(self, data: bytes, filename: str = "statement.pdf") -> dict[str, Any]:
+        extracted_text = extract_pdf_text(data)
+        if len(extracted_text) >= 80:
+            raw_reply = self._call_text_llm(extracted_text, filename=filename)
+            payload = _parse_extraction_json(raw_reply)
+            txns = normalize_extracted_payload(payload, fallback_filename=filename)
+            return {
+                "doc_type": payload.doc_type,
+                "source_mode": "pdf_text",
+                "transactions": txns,
+            }
+
+        page_uris = render_pdf_pages_to_data_uris(data)
+        all_txns: list[dict[str, Any]] = []
+        detected_doc_type = "bank_statement"
+        for idx, page_uri in enumerate(page_uris, start=1):
+            user_prompt = (
+                f"Filename: {filename} (page {idx}/{len(page_uris)}). "
+                "Extract the transaction(s) on this PDF page and return ONLY valid JSON."
+            )
+            raw_reply = self._call_vision_llm(page_uri, user_prompt)
+            payload = _parse_extraction_json(raw_reply)
+            if idx == 1 and payload.doc_type:
+                detected_doc_type = payload.doc_type
+            all_txns.extend(normalize_extracted_payload(payload, fallback_filename=filename))
+
+        return {
+            "doc_type": detected_doc_type,
+            "source_mode": "pdf_scan_vision",
+            "transactions": all_txns,
+        }
+
+    def extract_from_file(self, filename: str, data: bytes) -> dict[str, Any]:
+        if is_image_file(filename):
+            return self.extract_from_image(data, filename=filename)
+        if is_pdf_file(filename):
+            return self.extract_from_pdf(data, filename=filename)
+        raise ReceiptExtractionError(f"Định dạng tệp không được hỗ trợ bởi Vision extractor: {filename}")
+
+
+def get_default_receipt_extractor() -> VisionReceiptExtractor:
+    return VisionReceiptExtractor()

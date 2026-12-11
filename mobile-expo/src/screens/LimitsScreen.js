@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -826,7 +826,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
-    backgroundColor: 'rgba(37, 99, 235, 0.08)',
+    backgroundColor: 'rgba(77, 124, 15, 0.08)',
   },
   quickAmtText: { fontSize: 12, fontWeight: '700', color: COLORS.primaryDark },
   modalActions: { flexDirection: 'row', gap: 10 },

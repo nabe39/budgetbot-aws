@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 import { BarChart, PieChart } from 'react-native-gifted-charts';
@@ -21,30 +22,14 @@ import { useUpload } from '../context/UploadContext';
 import { formatCurrency, formatShortVND } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import CalendarPickerModal from '../components/CalendarPickerModal';
-import { COLORS } from '../theme';
+import BudgetJars503020 from '../components/BudgetJars503020';
+import { COLORS, SYNEX_CHART_COLORS } from '../theme';
 
-const PIE_COLORS = [
-  '#2563eb',
-  '#059669',
-  '#d97706',
-  '#dc2626',
-  '#7c3aed',
-  '#0891b2',
-  '#db2777',
-  '#65a30d',
-  '#64748b',
-];
-
-export default function OverviewScreen() {
+export default function OverviewScreen({ navigation }) {
   const { user, logout } = useAuth();
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
   const { submitUpload, uploading, refreshTrigger } = useUpload();
   const [summaryData, setSummaryData] = useState(null);
-  const [periodMode, setPeriodMode] = useState('all'); // 'all' | 'month' | 'year'
-  const [month, setMonth] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [isCalendarOpen, setIsCalendarOpen] = useState(false);
-  const [selectedTrend, setSelectedTrend] = useState(null);
 
   const currentMonthStr = useMemo(() => {
     const d = new Date();
@@ -57,12 +42,23 @@ export default function OverviewScreen() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }, []);
 
+  // Default to current month, matching Web Overview.jsx
+  const [periodMode, setPeriodMode] = useState('month'); // 'month' | 'all' | 'year'
+  const [month, setMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [loading, setLoading] = useState(false);
+  const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  const [selectedTrend, setSelectedTrend] = useState(null);
+
+  const isCustomPeriod = Boolean(month) && month !== currentMonthStr && month !== previousMonthStr;
+
   const availableMonthsSet = useMemo(() => {
     if (!summaryData?.monthly_trends) return new Set();
     return new Set(summaryData.monthly_trends.map((item) => item.month));
   }, [summaryData]);
 
-  // Build all 12 months (01..12) of the target calendar year matching web Overview.jsx
   const last12MonthsTrends = useMemo(() => {
     const trends = summaryData?.monthly_trends || [];
     const trendMap = new Map(trends.map((item) => [item.month, item]));
@@ -151,34 +147,35 @@ export default function OverviewScreen() {
 
   let savingsBadge = {
     text: t('savings.outstanding'),
-    bg: 'rgba(5, 150, 105, 0.15)',
+    bg: '#e4f0c5',
     color: COLORS.success,
   };
   if (savingsRate < 0) {
     savingsBadge = {
       text: t('savings.deficit'),
-      bg: 'rgba(220, 38, 38, 0.15)',
+      bg: '#fee2e2',
       color: COLORS.error,
     };
   } else if (savingsRate < 20) {
     savingsBadge = {
       text: t('savings.low'),
-      bg: 'rgba(217, 119, 6, 0.15)',
+      bg: '#fef3c7',
       color: COLORS.warn,
     };
   } else if (savingsRate < 50) {
     savingsBadge = {
       text: t('savings.healthy'),
-      bg: 'rgba(37, 99, 235, 0.15)',
-      color: COLORS.primary,
+      bg: '#e4f0c5',
+      color: COLORS.success,
     };
   }
 
   const pieData = Object.entries(byCat)
     .filter(([cat, val]) => cat !== 'Income' && (val?.total ?? 0) < 0)
+    .sort((a, b) => Math.abs(b[1].total) - Math.abs(a[1].total))
     .map(([cat, val], idx) => ({
       value: Math.abs(val.total),
-      color: PIE_COLORS[idx % PIE_COLORS.length],
+      color: SYNEX_CHART_COLORS[idx % SYNEX_CHART_COLORS.length],
       label: getCategoryName(cat),
     }));
 
@@ -193,12 +190,12 @@ export default function OverviewScreen() {
         label: shortLabel,
         spacing: 4,
         labelWidth: 36,
-        frontColor: isSelected ? '#059669' : '#10b981',
+        frontColor: isSelected ? '#4d7c0f' : '#65a30d',
         onPress: () => setSelectedTrend(mItem),
       });
       items.push({
         value: mItem.expense || 0,
-        frontColor: isSelected ? '#e11d48' : '#f43f5e',
+        frontColor: isSelected ? '#000000' : '#18191b',
         onPress: () => setSelectedTrend(mItem),
       });
     });
@@ -207,66 +204,78 @@ export default function OverviewScreen() {
 
   return (
     <LinearGradient colors={COLORS.bgGradient} style={styles.container}>
+      <StatusBar style="dark" />
       <SafeAreaView style={styles.safe} edges={['top']}>
         <ScrollView
           contentContainerStyle={styles.scroll}
           refreshControl={<RefreshControl refreshing={loading} onRefresh={fetchSummary} />}
         >
-          {/* Header */}
+          {/* Editorial Header */}
           <View style={styles.header}>
             <View>
+              <Text style={styles.headerEyebrow}>
+                {language === 'vi' ? 'TỔNG QUAN TÀI CHÍNH' : 'WEALTH OVERVIEW'}
+              </Text>
               <Text style={styles.title}>{t('overview.title')}</Text>
               <Text style={styles.welcome}>
                 {user?.full_name || user?.username || 'BudgetBot'}
               </Text>
             </View>
             <View style={styles.headerActions}>
-              <TouchableOpacity style={styles.iconBtn} onPress={toggleLanguage}>
+              <TouchableOpacity style={styles.langPill} onPress={toggleLanguage}>
                 <Text style={styles.langLabel}>{language.toUpperCase()}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={styles.iconBtn} onPress={logout}>
-                <Ionicons name="log-out-outline" size={20} color={COLORS.error} />
+                <Ionicons name="log-out-outline" size={18} color={COLORS.textSecondary} />
               </TouchableOpacity>
             </View>
           </View>
 
-          {/* Card 1: Upload sao kê */}
-          <GlassCard>
+          {/* Card 1: Compact Synex Upload Bar */}
+          <GlassCard style={styles.uploadCard}>
             <TouchableOpacity
-              style={styles.uploadBox}
+              style={styles.uploadRow}
               onPress={handleUpload}
               disabled={uploading}
-              activeOpacity={0.75}
+              activeOpacity={0.78}
             >
-              {uploading ? (
-                <ActivityIndicator color={COLORS.primary} />
-              ) : (
-                <>
-                  <Ionicons name="cloud-upload" size={38} color={COLORS.primary} />
-                  <Text style={styles.uploadTitle}>{t('overview.upload_title')}</Text>
-                  <Text style={styles.uploadSub}>{t('overview.upload_sub')}</Text>
-                </>
-              )}
+              <View style={styles.uploadIconBadge}>
+                {uploading ? (
+                  <ActivityIndicator size="small" color={COLORS.accentLimeBright} />
+                ) : (
+                  <Ionicons name="cloud-upload-outline" size={20} color={COLORS.accentLimeBright} />
+                )}
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.uploadTitle} numberOfLines={1}>
+                  {t('overview.upload_title')}
+                </Text>
+                <Text style={styles.uploadSub} numberOfLines={1}>
+                  .csv, .xlsx, .pdf, .png, .jpg, .webp
+                </Text>
+              </View>
+              <View style={styles.uploadBtnPill}>
+                <Text style={styles.uploadBtnText}>
+                  {language === 'vi' ? 'Chọn tệp' : 'Upload'}
+                </Text>
+              </View>
             </TouchableOpacity>
           </GlassCard>
 
-          {/* Card 2: Tổng quan Chi tiêu */}
+          {/* Card 2: Spending Summary */}
           <GlassCard>
             <View style={styles.summaryHeader}>
-              <View style={styles.summaryTitleRow}>
-                <Ionicons name="bar-chart" size={18} color={COLORS.primary} />
-                <Text style={styles.summaryTitle}>{t('overview.spending_summary')}</Text>
-              </View>
+              <Text style={styles.summaryTitle}>{t('overview.spending_summary')}</Text>
               <View style={styles.activeFilterRow}>
                 <Ionicons
-                  name={month ? 'calendar' : 'globe-outline'}
+                  name={month ? 'calendar-outline' : 'globe-outline'}
                   size={13}
-                  color={month ? COLORS.primary : COLORS.textMuted}
+                  color={month ? COLORS.accentMoss : COLORS.textMuted}
                 />
                 <Text
                   style={[
                     styles.activeFilterText,
-                    month && { color: COLORS.primary, fontWeight: '600' },
+                    month && { color: COLORS.accentMoss, fontWeight: '600' },
                   ]}
                 >
                   {month
@@ -278,26 +287,9 @@ export default function OverviewScreen() {
               </View>
             </View>
 
-            {/* Quick filter tabs + CalendarPicker */}
+            {/* Quick filter tabs (Current Month -> Previous Month -> All Time) + Calendar */}
             <View style={styles.filterControls}>
               <View style={styles.pillGroup}>
-                <TouchableOpacity
-                  style={[styles.pillTab, month === '' && styles.pillTabActive]}
-                  onPress={() => {
-                    setPeriodMode('all');
-                    setMonth('');
-                  }}
-                >
-                  <Ionicons
-                    name="layers-outline"
-                    size={13}
-                    color={month === '' ? COLORS.primary : COLORS.textMuted}
-                  />
-                  <Text style={[styles.pillText, month === '' && styles.pillTextActive]}>
-                    {t('overview.all_time')}
-                  </Text>
-                </TouchableOpacity>
-
                 <TouchableOpacity
                   style={[styles.pillTab, month === currentMonthStr && styles.pillTabActive]}
                   onPress={() => {
@@ -331,40 +323,55 @@ export default function OverviewScreen() {
                     {t('overview.previous_month')}
                   </Text>
                 </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.pillTab, month === '' && styles.pillTabActive]}
+                  onPress={() => {
+                    setPeriodMode('all');
+                    setMonth('');
+                  }}
+                >
+                  <Text style={[styles.pillText, month === '' && styles.pillTextActive]}>
+                    {t('overview.all_time')}
+                  </Text>
+                </TouchableOpacity>
               </View>
 
               <View style={styles.calendarBtnRow}>
                 <TouchableOpacity
-                  style={[styles.calendarBtn, month && styles.calendarBtnActive]}
+                  style={[styles.calendarBtn, isCustomPeriod && styles.calendarBtnActive]}
                   onPress={() => setIsCalendarOpen(true)}
                 >
-                  <Ionicons name="calendar-outline" size={15} color={COLORS.primary} />
+                  <Ionicons
+                    name="calendar-outline"
+                    size={14}
+                    color={isCustomPeriod ? COLORS.textMain : COLORS.textSecondary}
+                  />
                   <Text
                     style={[
                       styles.calendarBtnText,
-                      month && { color: COLORS.primary },
+                      isCustomPeriod && { color: COLORS.textMain, fontWeight: '700' },
                     ]}
                   >
-                    {formatPeriodLabel(month)}
+                    {isCustomPeriod ? formatPeriodLabel(month) : t('overview.pick_month')}
                   </Text>
                   <Ionicons name="chevron-down" size={13} color={COLORS.textMuted} />
                 </TouchableOpacity>
 
-                {month ? (
+                {isCustomPeriod ? (
                   <TouchableOpacity
                     style={styles.clearMonthBtn}
                     onPress={() => {
-                      setPeriodMode('all');
-                      setMonth('');
+                      setPeriodMode('month');
+                      setMonth(currentMonthStr);
                     }}
                   >
-                    <Ionicons name="close" size={16} color={COLORS.error} />
+                    <Ionicons name="close" size={15} color={COLORS.error} />
                   </TouchableOpacity>
                 ) : null}
               </View>
             </View>
 
-            {/* Nội dung Tổng quan Chi tiêu */}
             {loading && !summaryData ? (
               <View style={styles.centerBox}>
                 <ActivityIndicator color={COLORS.primary} />
@@ -373,42 +380,57 @@ export default function OverviewScreen() {
               <Text style={styles.emptyText}>{t('overview.no_data')}</Text>
             ) : (
               <View style={styles.dataSection}>
-                {/* 4 KPI Tiles (2x2) */}
+                {/* 4 Synex KPI Tiles (2x2) */}
                 <View style={styles.kpiGrid}>
-                  <View style={styles.kpiTile}>
-                    <Text style={styles.kpiLabel}>{t('overview.total_income')}</Text>
-                    <Text style={[styles.kpiVal, { color: COLORS.success }]}>
-                      {formatCurrency(totalIncome)}
-                    </Text>
-                  </View>
-
-                  <View style={styles.kpiTile}>
-                    <Text style={styles.kpiLabel}>{t('overview.total_expenses')}</Text>
-                    <Text style={[styles.kpiVal, { color: COLORS.error }]}>
-                      {formatCurrency(totalExpense)}
-                    </Text>
-                  </View>
-
-                  <View style={styles.kpiTile}>
-                    <Text style={styles.kpiLabel}>{t('overview.net_savings')}</Text>
+                  {/* Hero Net Savings — Dark Moss */}
+                  <LinearGradient
+                    colors={COLORS.darkMossGradient}
+                    style={[styles.kpiTile, styles.kpiHeroTile]}
+                  >
+                    <View style={styles.kpiEyebrowRow}>
+                      <Ionicons name="wallet-outline" size={12} color={COLORS.accentLimeBright} />
+                      <Text style={[styles.kpiLabel, { color: '#b7c7a8' }]} numberOfLines={1}>
+                        {t('overview.net_savings')}
+                      </Text>
+                    </View>
                     <Text
                       style={[
                         styles.kpiVal,
-                        { color: net >= 0 ? COLORS.success : COLORS.error },
+                        { color: net >= 0 ? '#ffffff' : '#fca5a5' },
                       ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
                     >
                       {net >= 0 ? '' : '-'}
                       {formatCurrency(Math.abs(net))}
                     </Text>
-                  </View>
+                  </LinearGradient>
 
+                  {/* Total Income */}
                   <View style={styles.kpiTile}>
                     <Text style={styles.kpiLabel} numberOfLines={1}>
-                      {t('overview.savings_rate')}
+                      {t('overview.total_income')}
                     </Text>
-                    <View style={styles.rateValueRow}>
-                      <Text style={[styles.kpiVal, { color: savingsBadge.color, marginTop: 0 }]}>
-                        {savingsRate}%
+                    <Text style={styles.kpiVal} numberOfLines={1} adjustsFontSizeToFit>
+                      {formatCurrency(totalIncome)}
+                    </Text>
+                  </View>
+
+                  {/* Total Expenses */}
+                  <View style={styles.kpiTile}>
+                    <Text style={styles.kpiLabel} numberOfLines={1}>
+                      {t('overview.total_expenses')}
+                    </Text>
+                    <Text style={styles.kpiVal} numberOfLines={1} adjustsFontSizeToFit>
+                      {formatCurrency(totalExpense)}
+                    </Text>
+                  </View>
+
+                  {/* Savings Rate — Soft Cream-Olive */}
+                  <View style={[styles.kpiTile, styles.kpiOliveTile]}>
+                    <View style={styles.rateHeaderRow}>
+                      <Text style={[styles.kpiLabel, { color: COLORS.success }]} numberOfLines={1}>
+                        {t('overview.savings_rate')}
                       </Text>
                       <View style={[styles.rateBadge, { backgroundColor: savingsBadge.bg }]}>
                         <Text style={[styles.rateBadgeText, { color: savingsBadge.color }]}>
@@ -416,6 +438,7 @@ export default function OverviewScreen() {
                         </Text>
                       </View>
                     </View>
+                    <Text style={[styles.kpiVal, { marginTop: 4 }]}>{savingsRate}%</Text>
                     <View style={styles.progressTrack}>
                       <View
                         style={[
@@ -430,128 +453,79 @@ export default function OverviewScreen() {
                   </View>
                 </View>
 
-                {/* Top 3 Drivers — Podium Chart (2 - 1 - 3) */}
+                {/* Top 3 Drivers — Synex Ranked Spotlight Cards */}
                 {summaryData.top_3_drivers?.length > 0 && (() => {
                   const drivers = summaryData.top_3_drivers.slice(0, 3);
-                  const podiumOrder =
-                    drivers.length === 3 ? [1, 0, 2] : drivers.length === 2 ? [1, 0] : [0];
-                  const maxAmount = Math.max(...drivers.map((d) => Math.abs(d.total || 0)), 1);
+                  const top3Sum = drivers.reduce((s, d) => s + Math.abs(d.total || 0), 0);
+                  const top3Share = totalExpense > 0 ? Math.round((top3Sum / totalExpense) * 100) : 0;
 
-                  const rankThemes = {
-                    0: {
-                      rank: 1,
-                      gradient: ['#86efac', '#5eead4'],
-                      textColor: '#065f46',
-                      pctBg: '#bbf7d0',
-                      pctColor: '#047857',
-                      minHeight: 155,
-                    },
-                    1: {
-                      rank: 2,
-                      gradient: ['#dbeafe', '#bfdbfe'],
-                      textColor: '#0f172a',
-                      pctBg: 'transparent',
-                      pctColor: '#475569',
-                      minHeight: 118,
-                    },
-                    2: {
-                      rank: 3,
-                      gradient: ['#fee2e2', '#fecaca'],
-                      textColor: '#991b1b',
-                      pctBg: 'transparent',
-                      pctColor: '#475569',
-                      minHeight: 96,
-                    },
-                  };
-
-                  const periodBadge = month
-                    ? month.length === 4
-                      ? `${language === 'vi' ? 'NĂM' : 'YEAR'} ${month}`
-                      : language === 'vi'
-                      ? `THÁNG ${parseInt(month.split('-')[1], 10)}`
-                      : month
-                    : t('overview.all_time').toUpperCase();
+                  const rankStyles = [
+                    { badgeBg: '#111214', badgeColor: '#a3e635', cardBg: '#ffffff', cardBorder: '#111214' },
+                    { badgeBg: '#4d7c0f', badgeColor: '#ffffff', cardBg: '#f9fbf4', cardBorder: '#d9e8b8' },
+                    { badgeBg: '#e6e6e2', badgeColor: '#111214', cardBg: '#fafaf8', cardBorder: '#e6e6e2' },
+                  ];
 
                   return (
-                    <View style={styles.podiumSection}>
-                      <View style={styles.podiumHeader}>
-                        <View style={styles.podiumTitleRow}>
-                          <Ionicons name="ribbon-outline" size={18} color={COLORS.success} />
-                          <Text style={styles.podiumTitle}>{t('overview.top_drivers')}</Text>
+                    <View style={styles.top3Box}>
+                      <View style={styles.top3Header}>
+                        <View style={styles.top3TitleRow}>
+                          <View style={styles.mossDot} />
+                          <Text style={styles.top3Title}>{t('overview.top_drivers')}</Text>
                         </View>
-                        <View style={styles.podiumPeriodBadge}>
-                          <Text style={styles.podiumPeriodText}>{periodBadge}</Text>
-                        </View>
+                        {totalExpense > 0 && (
+                          <View style={styles.top3SharePill}>
+                            <Text style={styles.top3ShareText}>
+                              {language === 'vi'
+                                ? `Chiếm ${top3Share}%`
+                                : `${top3Share}% total`}
+                            </Text>
+                          </View>
+                        )}
                       </View>
 
-                      <View style={styles.podiumCard}>
-                        <View style={styles.podiumColumns}>
-                          {podiumOrder.map((idx) => {
-                            const d = drivers[idx];
-                            const theme = rankThemes[idx];
-                            const absVal = Math.abs(d.total || 0);
-                            const pct =
-                              totalExpense > 0
-                                ? ((absVal / totalExpense) * 100).toFixed(1)
-                                : '0.0';
-                            const barHeight = Math.max(
-                              theme.minHeight,
-                              Math.round((absVal / maxAmount) * 165)
-                            );
-
-                            return (
-                              <View key={d.category} style={styles.podiumCol}>
-                                <View
-                                  style={[
-                                    styles.pctBadge,
-                                    theme.rank === 1 && {
-                                      backgroundColor: theme.pctBg,
-                                      paddingHorizontal: 10,
-                                      paddingVertical: 3,
-                                      borderRadius: 999,
-                                    },
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.pctText,
-                                      {
-                                        color: theme.pctColor,
-                                        fontWeight: theme.rank === 1 ? '800' : '600',
-                                      },
-                                    ]}
-                                  >
-                                    {pct}%
-                                  </Text>
-                                </View>
-
-                                <LinearGradient
-                                  colors={theme.gradient}
-                                  style={[styles.podiumBar, { height: barHeight }]}
-                                >
-                                  <Text style={[styles.podiumRank, { color: theme.textColor }]}>
-                                    {theme.rank}
-                                  </Text>
-                                  <Text
-                                    style={[styles.podiumCat, { color: theme.textColor }]}
-                                    numberOfLines={2}
-                                  >
+                      <View style={styles.top3List}>
+                        {drivers.map((d, i) => {
+                          const st = rankStyles[i] || rankStyles[2];
+                          const amt = Math.abs(d.total || 0);
+                          const pct = totalExpense > 0 ? Math.round((amt / totalExpense) * 100) : 0;
+                          return (
+                            <View
+                              key={d.category}
+                              style={[
+                                styles.top3Card,
+                                { backgroundColor: st.cardBg, borderColor: st.cardBorder },
+                              ]}
+                            >
+                              <View style={styles.top3CardTop}>
+                                <View style={styles.top3CardLeft}>
+                                  <View style={[styles.rankBadge, { backgroundColor: st.badgeBg }]}>
+                                    <Text style={[styles.rankBadgeText, { color: st.badgeColor }]}>
+                                      #0{i + 1}
+                                    </Text>
+                                  </View>
+                                  <Text style={styles.top3Cat} numberOfLines={1}>
                                     {getCategoryName(d.category)}
                                   </Text>
-                                  <Text style={[styles.podiumAmount, { color: theme.textColor }]}>
-                                    {formatShortVND(absVal)}
-                                  </Text>
-                                </LinearGradient>
+                                </View>
+                                <Text
+                                  style={[
+                                    styles.top3Pct,
+                                    { color: i === 0 ? COLORS.accentMoss : COLORS.textSecondary },
+                                  ]}
+                                >
+                                  {pct}%
+                                </Text>
                               </View>
-                            );
-                          })}
-                        </View>
+                              <Text style={styles.top3Amt}>{formatCurrency(amt)}</Text>
+                            </View>
+                          );
+                        })}
                       </View>
                     </View>
                   );
                 })()}
 
-                {/* Biểu đồ cột Thu / Chi đủ 12 tháng trong năm */}
+                {/* 12-Month Bar Chart */}
                 {barData.length > 0 && (
                   <View style={styles.chartBlock}>
                     <Text style={styles.subSectionTitle}>
@@ -559,28 +533,28 @@ export default function OverviewScreen() {
                     </Text>
                     <View style={styles.barLegend}>
                       <View style={styles.barLegendItem}>
-                        <View style={[styles.dot, { backgroundColor: '#10b981' }]} />
+                        <View style={[styles.dot, { backgroundColor: '#65a30d' }]} />
                         <Text style={styles.barLegendText}>{t('overview.income_bar')}</Text>
                       </View>
                       <View style={styles.barLegendItem}>
-                        <View style={[styles.dot, { backgroundColor: '#f43f5e' }]} />
+                        <View style={[styles.dot, { backgroundColor: '#18191b' }]} />
                         <Text style={styles.barLegendText}>{t('overview.expense_bar')}</Text>
                       </View>
                     </View>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                       <BarChart
                         data={barData}
-                        barWidth={14}
+                        barWidth={13}
                         spacing={18}
                         roundedTop
                         noOfSections={4}
                         yAxisThickness={0}
                         xAxisThickness={1}
-                        xAxisColor="rgba(0,0,0,0.08)"
+                        xAxisColor="#e6e6e2"
                         yAxisTextStyle={{ color: COLORS.textMuted, fontSize: 10 }}
                         xAxisLabelTextStyle={{ color: COLORS.textMuted, fontSize: 10 }}
                         formatYLabel={(val) => formatShortVND(Number(val))}
-                        height={180}
+                        height={176}
                       />
                     </ScrollView>
 
@@ -600,46 +574,29 @@ export default function OverviewScreen() {
                         return (
                           <View style={styles.trendDetailCard}>
                             <View style={styles.trendDetailHeader}>
-                              <View style={styles.trendDetailTitleRow}>
-                                <Ionicons name="calendar" size={15} color={COLORS.primary} />
-                                <Text style={styles.trendDetailTitle}>{monthTitle}</Text>
-                              </View>
+                              <Text style={styles.trendDetailTitle}>{monthTitle}</Text>
                               <TouchableOpacity onPress={() => setSelectedTrend(null)}>
                                 <Ionicons name="close-circle" size={18} color={COLORS.textMuted} />
                               </TouchableOpacity>
                             </View>
-
                             <View style={styles.trendDetailRow}>
-                              <Text style={[styles.trendLabel, { color: '#10b981' }]}>
-                                {t('overview.income_bar')}:
-                              </Text>
-                              <Text style={[styles.trendValue, { color: '#10b981' }]}>
+                              <Text style={styles.trendLabel}>{t('overview.income_bar')}</Text>
+                              <Text style={[styles.trendValue, { color: COLORS.success }]}>
                                 +{formatCurrency(incVal)}
                               </Text>
                             </View>
-
                             <View style={styles.trendDetailRow}>
-                              <Text style={[styles.trendLabel, { color: '#f43f5e' }]}>
-                                {t('overview.expense_bar')}:
-                              </Text>
-                              <Text style={[styles.trendValue, { color: '#f43f5e' }]}>
+                              <Text style={styles.trendLabel}>{t('overview.expense_bar')}</Text>
+                              <Text style={[styles.trendValue, { color: COLORS.textMain }]}>
                                 -{formatCurrency(expVal)}
                               </Text>
                             </View>
-
                             <View style={[styles.trendDetailRow, styles.trendNetRow]}>
-                              <Text
-                                style={[
-                                  styles.trendLabel,
-                                  { color: netVal >= 0 ? '#10b981' : '#f43f5e' },
-                                ]}
-                              >
-                                {t('overview.net_savings')}:
-                              </Text>
+                              <Text style={styles.trendLabel}>{t('overview.net_savings')}</Text>
                               <Text
                                 style={[
                                   styles.trendValue,
-                                  { color: netVal >= 0 ? '#10b981' : '#f43f5e' },
+                                  { color: netVal >= 0 ? COLORS.success : COLORS.error },
                                 ]}
                               >
                                 {netVal >= 0 ? '+' : '-'}
@@ -659,18 +616,18 @@ export default function OverviewScreen() {
                   </View>
                 )}
 
-                {/* Biểu đồ tròn Chi tiêu theo danh mục */}
+                {/* Spending Allocation Donut */}
                 {pieData.length > 0 && (
                   <View style={styles.chartBlock}>
                     <Text style={styles.subSectionTitle}>
                       {t('overview.spending_by_category')}
                     </Text>
                     <View style={styles.pieWrap}>
-                      <PieChart data={pieData} donut radius={82} innerRadius={48} />
+                      <PieChart data={pieData} donut radius={78} innerRadius={48} />
                       <View style={styles.legend}>
                         {pieData.map((item) => (
                           <View key={item.label} style={styles.legendRow}>
-                            <View style={[styles.dot, { backgroundColor: item.color }]} />
+                            <View style={[styles.squareDot, { backgroundColor: item.color }]} />
                             <Text style={styles.legendLabel} numberOfLines={1}>
                               {item.label}
                             </Text>
@@ -684,12 +641,25 @@ export default function OverviewScreen() {
               </View>
             )}
           </GlassCard>
+
+          {/* 50 / 30 / 20 Money Jars — ONLY on Current Month tab */}
+          {!loading && month === currentMonthStr && (
+            <BudgetJars503020
+              summaryData={summaryData}
+              currentMonthLabel={
+                language === 'vi'
+                  ? `THÁNG ${currentMonthStr.split('-')[1]}/${currentMonthStr.split('-')[0]}`
+                  : currentMonthStr
+              }
+              onNavigateTransactions={() => navigation?.navigate?.('Transactions')}
+            />
+          )}
         </ScrollView>
 
         <CalendarPickerModal
           visible={isCalendarOpen}
-          mode={periodMode}
-          value={month}
+          mode={isCustomPeriod ? periodMode : 'all'}
+          value={isCustomPeriod ? month : ''}
           modes={['all', 'month', 'year']}
           availableMonths={availableMonthsSet}
           language={language}
@@ -707,236 +677,263 @@ export default function OverviewScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   safe: { flex: 1 },
-  scroll: { padding: 16, paddingBottom: 110 },
+  scroll: { padding: 16, paddingBottom: 112 },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 16,
+    marginBottom: 14,
   },
-  title: { fontSize: 22, fontWeight: '800', color: COLORS.textMain },
-  welcome: { fontSize: 13, color: COLORS.textMuted, marginTop: 2 },
+  headerEyebrow: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: COLORS.textMuted,
+    marginBottom: 2,
+  },
+  title: { fontSize: 22, fontWeight: '800', color: COLORS.textMain, letterSpacing: -0.4 },
+  welcome: { fontSize: 13, color: COLORS.textMuted, marginTop: 1 },
   headerActions: { flexDirection: 'row', gap: 8 },
+  langPill: {
+    backgroundColor: '#111214',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  langLabel: { fontSize: 11.5, fontWeight: '800', color: '#ffffff', letterSpacing: 0.4 },
   iconBtn: {
-    backgroundColor: COLORS.glassCard,
+    backgroundColor: '#ffffff',
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  uploadCard: { padding: 12 },
+  uploadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1.2,
+    borderStyle: 'dashed',
+    borderColor: COLORS.borderStrong,
     borderRadius: 12,
+    padding: 11,
+    backgroundColor: COLORS.bgCanvas,
+  },
+  uploadIconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: '#141517',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  uploadTitle: { fontSize: 13.5, fontWeight: '700', color: COLORS.textMain },
+  uploadSub: { fontSize: 11, color: COLORS.textMuted, marginTop: 1 },
+  uploadBtnPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: COLORS.primary,
+  },
+  uploadBtnText: { fontSize: 11.5, fontWeight: '700', color: '#ffffff' },
+  summaryHeader: { marginBottom: 12 },
+  summaryTitle: { fontSize: 16.5, fontWeight: '800', color: COLORS.textMain },
+  activeFilterRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 },
+  activeFilterText: { fontSize: 12, color: COLORS.textMuted },
+  filterControls: { gap: 10, marginBottom: 14 },
+  pillGroup: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f1ee',
+    borderRadius: 999,
+    padding: 3,
     borderWidth: 1,
     borderColor: COLORS.glassBorder,
   },
-  langLabel: { fontWeight: '700', fontSize: 12, color: COLORS.primaryDark },
-
-  uploadBox: {
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: 'rgba(37, 99, 235, 0.35)',
-    borderRadius: 16,
-    paddingVertical: 22,
-    paddingHorizontal: 12,
-    alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.4)',
-    gap: 6,
-  },
-  uploadTitle: { color: COLORS.textMain, fontWeight: '700', fontSize: 14, textAlign: 'center' },
-  uploadSub: { color: COLORS.textMuted, fontSize: 12, textAlign: 'center' },
-
-  summaryHeader: { marginBottom: 12 },
-  summaryTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  summaryTitle: { fontSize: 17, fontWeight: '800', color: COLORS.textMain },
-  activeFilterRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 },
-  activeFilterText: { fontSize: 12, color: COLORS.textMuted },
-
-  filterControls: { gap: 10, marginBottom: 16 },
-  pillGroup: {
-    flexDirection: 'row',
-    backgroundColor: 'rgba(255, 255, 255, 0.6)',
-    borderRadius: 12,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.9)',
-  },
   pillTab: {
     flex: 1,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    paddingVertical: 8,
-    borderRadius: 9,
+    paddingVertical: 7,
+    borderRadius: 999,
   },
   pillTabActive: {
-    backgroundColor: '#ffffff',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 3,
-    elevation: 2,
+    backgroundColor: COLORS.primary,
   },
-  pillText: { fontSize: 13, fontWeight: '500', color: COLORS.textMuted },
-  pillTextActive: { color: COLORS.primary, fontWeight: '700' },
-
-  calendarBtnRow: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start' },
+  pillText: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary },
+  pillTextActive: { color: '#ffffff', fontWeight: '700' },
+  calendarBtnRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   calendarBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.7)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
-  },
-  calendarBtnActive: {
-    borderColor: COLORS.primary,
-    backgroundColor: 'rgba(37, 99, 235, 0.08)',
-  },
-  calendarBtnText: { fontSize: 13, fontWeight: '600', color: COLORS.textMain },
-  clearMonthBtn: {
-    marginLeft: 6,
-    padding: 6,
-    borderRadius: 8,
-    backgroundColor: 'rgba(220, 38, 38, 0.1)',
-  },
-
-  centerBox: { paddingVertical: 28, alignItems: 'center' },
-  emptyText: { color: COLORS.textMuted, fontSize: 14, textAlign: 'center', paddingVertical: 22 },
-
-  dataSection: { gap: 18 },
-  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  kpiTile: {
-    width: '48%',
-    backgroundColor: 'rgba(255,255,255,0.55)',
-    borderRadius: 16,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.85)',
-  },
-  kpiLabel: { fontSize: 11, fontWeight: '700', color: COLORS.textMuted, textTransform: 'uppercase' },
-  kpiVal: { fontSize: 16, fontWeight: '800', marginTop: 4 },
-  rateValueRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: 4,
-  },
-  rateBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8 },
-  rateBadgeText: { fontSize: 10, fontWeight: '700' },
-  progressTrack: {
-    height: 5,
-    backgroundColor: 'rgba(0,0,0,0.08)',
-    borderRadius: 3,
-    marginTop: 6,
-    overflow: 'hidden',
-  },
-  progressFill: { height: '100%', borderRadius: 3 },
-
-  podiumSection: { gap: 10 },
-  podiumHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  podiumTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  podiumTitle: { fontSize: 15, fontWeight: '800', color: COLORS.textMain },
-  podiumPeriodBadge: {
-    backgroundColor: 'rgba(37, 99, 235, 0.1)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  podiumPeriodText: { fontSize: 11, fontWeight: '700', color: COLORS.textMuted },
-  podiumCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 18,
-    paddingTop: 14,
-    paddingHorizontal: 12,
-    paddingBottom: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(226, 232, 240, 0.8)',
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
-    elevation: 2,
-  },
-  podiumColumns: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  podiumCol: {
     flex: 1,
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-  },
-  pctBadge: { marginBottom: 6 },
-  pctText: { fontSize: 12 },
-  podiumBar: {
-    width: '100%',
-    borderTopLeftRadius: 14,
-    borderTopRightRadius: 14,
-    paddingHorizontal: 6,
-    paddingVertical: 10,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#fafaf8',
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 999,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  calendarBtnActive: {
+    borderColor: COLORS.textMain,
+    backgroundColor: '#ffffff',
+  },
+  calendarBtnText: { fontSize: 12.5, fontWeight: '600', color: COLORS.textSecondary },
+  clearMonthBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 999,
+    backgroundColor: COLORS.errorBg,
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  centerBox: { paddingVertical: 28, alignItems: 'center' },
+  emptyText: { textAlign: 'center', color: COLORS.textMuted, paddingVertical: 24, fontSize: 13.5 },
+  dataSection: { gap: 16 },
+  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  kpiTile: {
+    width: '48.2%',
+    backgroundColor: '#fafaf8',
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 14,
+    padding: 12,
+  },
+  kpiHeroTile: {
+    borderColor: '#2b3c22',
+  },
+  kpiOliveTile: {
+    backgroundColor: COLORS.accentMossSoft,
+    borderColor: COLORS.accentMossBorder,
+  },
+  kpiEyebrowRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  kpiLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    color: COLORS.textMuted,
+  },
+  kpiVal: { fontSize: 16.5, fontWeight: '800', color: COLORS.textMain, marginTop: 6 },
+  rateHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 4,
   },
-  podiumRank: { fontSize: 28, fontWeight: '800', lineHeight: 32 },
-  podiumCat: { fontSize: 12, fontWeight: '700', textAlign: 'center' },
-  podiumAmount: { fontSize: 15, fontWeight: '800' },
-  subSectionTitle: { fontSize: 14, fontWeight: '700', color: COLORS.textMain, marginBottom: 8 },
-
-  chartBlock: { marginTop: 4 },
-  barLegend: { flexDirection: 'row', gap: 16, marginBottom: 8 },
-  barLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  barLegendText: { fontSize: 12, color: COLORS.textMain, fontWeight: '600' },
-  trendHint: {
+  rateBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999 },
+  rateBadgeText: { fontSize: 9.5, fontWeight: '700' },
+  progressTrack: {
+    height: 4,
+    backgroundColor: 'rgba(17, 18, 20, 0.08)',
+    borderRadius: 999,
+    marginTop: 7,
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', borderRadius: 999 },
+  top3Box: {
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: '#f7f7f5',
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+  },
+  top3Header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  top3TitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  mossDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#65a30d' },
+  top3Title: {
     fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    color: COLORS.textMain,
+  },
+  top3SharePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#e2e2dd',
+  },
+  top3ShareText: { fontSize: 10.5, fontWeight: '700', color: COLORS.success },
+  top3List: { gap: 8 },
+  top3Card: {
+    padding: 11,
+    borderRadius: 12,
+    borderWidth: 1.2,
+  },
+  top3CardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  top3CardLeft: { flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 },
+  rankBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
+  rankBadgeText: { fontSize: 10, fontWeight: '800' },
+  top3Cat: { fontSize: 13.5, fontWeight: '700', color: COLORS.textMain, flex: 1 },
+  top3Pct: { fontSize: 12, fontWeight: '700' },
+  top3Amt: { fontSize: 16, fontWeight: '800', color: COLORS.textMain },
+  chartBlock: {
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#ecece8',
+  },
+  subSectionTitle: { fontSize: 14.5, fontWeight: '800', color: COLORS.textMain, marginBottom: 8 },
+  barLegend: { flexDirection: 'row', gap: 14, marginBottom: 8 },
+  barLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  barLegendText: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  squareDot: { width: 8, height: 8, borderRadius: 2 },
+  trendHint: {
+    fontSize: 11.5,
     color: COLORS.textMuted,
     textAlign: 'center',
     marginTop: 8,
   },
   trendDetailCard: {
-    marginTop: 12,
-    backgroundColor: '#ffffff',
-    borderRadius: 14,
+    marginTop: 10,
     padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#fafaf8',
     borderWidth: 1,
-    borderColor: 'rgba(226, 232, 240, 0.9)',
-    shadowColor: '#0f172a',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.06,
-    shadowRadius: 10,
-    elevation: 2,
-    gap: 6,
+    borderColor: COLORS.glassBorder,
+    gap: 5,
   },
   trendDetailHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 2,
+    justifyContent: 'space-between',
+    marginBottom: 4,
   },
-  trendDetailTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  trendDetailTitle: { fontSize: 14, fontWeight: '800', color: COLORS.textMain },
-  trendDetailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  trendDetailTitle: { fontSize: 13.5, fontWeight: '700', color: COLORS.textMain },
+  trendDetailRow: { flexDirection: 'row', justifyContent: 'space-between' },
   trendNetRow: {
-    marginTop: 2,
+    marginTop: 4,
     paddingTop: 6,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(0,0,0,0.06)',
+    borderTopColor: '#ecece8',
   },
-  trendLabel: { fontSize: 13, fontWeight: '600' },
-  trendValue: { fontSize: 13, fontWeight: '800' },
-
+  trendLabel: { fontSize: 12.5, color: COLORS.textSecondary, fontWeight: '600' },
+  trendValue: { fontSize: 12.5, fontWeight: '800' },
   pieWrap: { alignItems: 'center', gap: 14, marginTop: 4 },
-  legend: { width: '100%', gap: 8 },
+  legend: { width: '100%', gap: 7 },
   legendRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  legendLabel: { flex: 1, fontSize: 13, color: COLORS.textMain },
+  legendLabel: { flex: 1, fontSize: 13, fontWeight: '600', color: COLORS.textMain },
   legendVal: { fontSize: 13, fontWeight: '700', color: COLORS.textMain },
 });

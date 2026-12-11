@@ -71,9 +71,24 @@ def handle_upload(
     userstore,
     auto_commit: bool = True,
     rag_service=None,
+    receipt_extractor=None,
 ) -> dict:
     import uuid
     from datetime import datetime, timezone
+    from src.adapters.receipt_extractor import (
+        ReceiptExtractionError,
+        get_default_receipt_extractor,
+        is_media_file,
+    )
+
+    max_bytes = max(1, config.upload_max_file_mb) * 1024 * 1024
+    if len(data) > max_bytes:
+        return {
+            "filename": filename,
+            "status": "FAILED",
+            "error": f"Tệp vượt quá dung lượng tối đa {config.upload_max_file_mb}MB.",
+            "error_message": f"Tệp vượt quá dung lượng tối đa {config.upload_max_file_mb}MB.",
+        }
 
     key = f"{user_id}/{filename}"
     
@@ -90,34 +105,99 @@ def handle_upload(
     all_transactions = []
     inserted_txns = []
     parsed_count = 0
+    doc_type = None
+    source_mode = None
 
-    if filename.lower().endswith((".pdf", ".png", ".jpg", ".jpeg")):
-        import pypdf
-
-        text = ""
+    if is_media_file(filename):
+        extractor = receipt_extractor or get_default_receipt_extractor()
         try:
-            reader = pypdf.PdfReader(io.BytesIO(data))
-            for page in reader.pages:
-                extracted = page.extract_text()
-                if extracted:
-                    text += extracted + "\n"
-        except Exception:
-            pass
-
-        if len(text.strip()) < 50:
+            extracted = extractor.extract_from_file(filename, data)
+        except ReceiptExtractionError as exc:
+            err_msg = str(exc)
+            _local_jobs[job_id] = {
+                "job_id": job_id,
+                "status": "FAILED",
+                "filename": filename,
+                "created_at": now,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "error": err_msg,
+                "error_message": err_msg,
+            }
             return {
+                "job_id": job_id,
                 "filename": filename,
                 "stored_at": location,
-                "error": "Could not extract enough text from PDF/image (OCR requires text-based PDF or CSV/Excel)."
+                "status": "FAILED",
+                "error": err_msg,
+                "error_message": err_msg,
             }
 
-        txns = ai_client.extract_transactions_from_text(text)
-        parsed_count = len(txns)
-        for txn in txns:
-            if txn.get("category", "").lower() == "income":
+        doc_type = extracted.get("doc_type")
+        source_mode = extracted.get("source_mode")
+        rows = extracted.get("transactions") or []
+        if not rows:
+            err_msg = "Không tìm thấy giao dịch nào trong tệp ảnh/PDF này. Vui lòng thử ảnh rõ nét hơn."
+            _local_jobs[job_id] = {
+                "job_id": job_id,
+                "status": "FAILED",
+                "filename": filename,
+                "created_at": now,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "error": err_msg,
+                "error_message": err_msg,
+            }
+            return {
+                "job_id": job_id,
+                "filename": filename,
+                "stored_at": location,
+                "status": "FAILED",
+                "error": err_msg,
+                "error_message": err_msg,
+            }
+
+        parsed_count = len(rows)
+        for row in rows:
+            cat_result = categorize_for_user(
+                user_id=user_id,
+                description=row["description"],
+                amount=row["amount"],
+                date=row["date"],
+                ai_client=ai_client,
+                userstore=userstore,
+            )
+            nlp_cat = cat_result["category"]
+            conf = cat_result.get("confidence_level", cat_result.get("confidence", "high"))
+            engine = cat_result.get("engine", "nlp_ml")
+
+            vision_cat = row.get("suggested_category")
+            if (conf == "low" or nlp_cat == "Other") and vision_cat and vision_cat != "Other":
+                nlp_cat = vision_cat
+                conf = "medium"
+                engine = f"{source_mode or 'vision'}_fallback"
+
+            # Flag for human review if date or total was unclear on the receipt
+            if not row.get("has_explicit_date", True) or not row.get("has_clear_total", True):
+                conf = "low"
+
+            txn = {
+                "date": row["date"],
+                "description": row["description"],
+                "amount": row["amount"],
+                "category": nlp_cat,
+                "confidence": conf,
+                "engine": engine,
+                "source_file": filename,
+            }
+            if "confidence_score" in cat_result:
+                txn["confidence_score"] = cat_result["confidence_score"]
+
+            cat_lower = txn["category"].lower()
+            if cat_lower == "income":
                 txn["amount"] = abs(txn["amount"])
-            else:
+            elif cat_lower in {"food", "transport", "shopping", "utilities", "entertainment", "health", "subscriptions"}:
                 txn["amount"] = -abs(txn["amount"])
+            else:
+                txn["amount"] = -abs(txn["amount"]) if row["amount"] < 0 else abs(txn["amount"])
 
             all_transactions.append(txn)
 
@@ -209,6 +289,8 @@ def handle_upload(
         "stored_at": location,
         "status": "COMPLETED",
         "message": "File processed successfully.",
+        "doc_type": doc_type,
+        "source_mode": source_mode,
         "rows_parsed": parsed_count,
         "rows_inserted": inserted,
         "needs_review": needs_review,
