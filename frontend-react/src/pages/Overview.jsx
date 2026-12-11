@@ -24,7 +24,7 @@ function Overview() {
   const [summaryData, setSummaryData] = useState(null);
   const [periodMode, setPeriodMode] = useState('all'); // 'all' | 'month' | 'year'
   const [month, setMonth] = useState('');
-  const { submitUpload, refreshTrigger } = useUpload();
+  const { submitUploadBatch, refreshTrigger } = useUpload();
   const { t, getCategoryName, language } = useLanguage();
 
   // Helper strings for current and previous month (e.g. 2026-05)
@@ -87,12 +87,15 @@ function Overview() {
     fetchData();
   }, [month, refreshTrigger]);
 
-  const handleUpload = async (file) => {
-    if (!file) return;
+  const handleUpload = async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (files.length === 0) return;
     setUploadMsg('');
-    const res = await submitUpload(file);
+    const res = await submitUploadBatch(files);
     if (!res || !res.success) {
-      alert(res?.error || 'Upload failed');
+      if (files.length === 1 && res?.error) {
+        setUploadMsg('');
+      }
     }
   };
 
@@ -101,8 +104,8 @@ function Overview() {
   const handleDrop = (e) => {
     e.preventDefault();
     e.currentTarget.classList.remove('dragover');
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      handleUpload(e.dataTransfer.files[0]);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      handleUpload(e.dataTransfer.files);
     }
   };
 
@@ -182,7 +185,16 @@ function Overview() {
           <i className="fa-solid fa-cloud-arrow-up" style={{ fontSize: '2.5rem', color: 'var(--primary)', marginBottom: '1rem' }}></i>
           <p><strong>{t('overview.upload_title')}</strong></p>
           <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t('overview.upload_sub')}</p>
-          <input type="file" accept=".csv,.txt,.xlsx,.xls,.pdf,.png,.jpg,.jpeg" style={{ display: 'none' }} onChange={(e) => handleUpload(e.target.files[0])} />
+          <input
+            type="file"
+            multiple
+            accept=".csv,.txt,.xlsx,.xls,.pdf,.png,.jpg,.jpeg,.webp"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              handleUpload(e.target.files);
+              e.target.value = '';
+            }}
+          />
         </label>
         {uploadMsg && (
           <div style={{ marginTop: '1rem', padding: '1rem', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', color: '#166534' }}>

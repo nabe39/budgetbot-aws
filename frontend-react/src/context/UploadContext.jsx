@@ -10,6 +10,8 @@ export function useUpload() {
 export function UploadProvider({ children }) {
   // Active jobs: { [jobId]: { status, filename, ... } }
   const [jobs, setJobs] = useState({});
+  // Batch upload live progress: { current, total, filename } | null
+  const [batchProgress, setBatchProgress] = useState(null);
   // Toast notification queue
   const [toasts, setToasts] = useState([]);
   const [reviewTransactions, setReviewTransactions] = useState([]);
@@ -93,58 +95,164 @@ export function UploadProvider({ children }) {
     pollRefs.current[jobId] = interval;
   }, [addToast]);
 
-  const submitUpload = useCallback(async (file) => {
+  const submitUpload = useCallback(async (file, { silent = false } = {}) => {
     const fd = new FormData();
     fd.append('file', file);
 
-    // Call upload with auto_commit=false so user can review all parsed transactions before saving
-    const res = await apiClient.post('/upload?auto_commit=false', fd, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    });
-
-    const { job_id, filename, status } = res.data;
-
-    // Register the job
+    const tempId = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     setJobs(prev => ({
       ...prev,
-      [job_id]: { status, filename, job_id },
+      [tempId]: { status: 'PROCESSING', filename: file.name, job_id: tempId },
     }));
 
-    // If already completed synchronously (local dev mode or immediate processing)
-    if (status === 'COMPLETED') {
-      const data = res.data;
-      const txnsToReview = data.all_transactions && data.all_transactions.length > 0
-        ? data.all_transactions
-        : (data.needs_review || []);
-
-      const reviewCount = txnsToReview.length;
-      let msg = `${data.filename}: ${data.rows_parsed || reviewCount} transactions parsed. Please review and confirm.`;
-      let title = 'Review Statement Transactions';
-
-      if (reviewCount > 0) {
-        const txnsWithJobId = txnsToReview.map(t => ({ ...t, jobId: job_id }));
-        setReviewTransactions(prev => {
-          const filtered = prev.filter(t => t.jobId !== job_id);
-          return [...filtered, ...txnsWithJobId];
-        });
-      }
-
-      addToast({
-        type: 'success',
-        title: title,
-        message: msg,
-        jobId: job_id,
-        needsReview: txnsToReview,
+    try {
+      // Call upload with auto_commit=false so user can review all parsed transactions before saving
+      const res = await apiClient.post('/upload?auto_commit=false', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 120000,
       });
 
-      return { success: true, ...res.data };
+      const data = res.data || {};
+      const { job_id = tempId, filename = file.name, status } = data;
+
+      setJobs(prev => {
+        const next = { ...prev };
+        delete next[tempId];
+        next[job_id] = { status: status || 'COMPLETED', filename, job_id };
+        return next;
+      });
+
+      if (status === 'FAILED' || data.error) {
+        const errMsg = data.error || data.error_message || 'Upload failed';
+        if (!silent) {
+          addToast({
+            type: 'error',
+            title: 'Upload Failed',
+            message: `${filename}: ${errMsg}`,
+            jobId: job_id,
+          });
+        }
+        return { success: false, filename, error: errMsg, ...data };
+      }
+
+      // If already completed synchronously (local dev mode or immediate processing)
+      if (status === 'COMPLETED') {
+        const txnsToReview = data.all_transactions && data.all_transactions.length > 0
+          ? data.all_transactions
+          : (data.needs_review || []);
+
+        const reviewCount = txnsToReview.length;
+        const msg = `${filename}: ${data.rows_parsed || reviewCount} transactions parsed. Please review and confirm.`;
+        const title = 'Review Statement Transactions';
+
+        if (!silent && reviewCount > 0) {
+          const txnsWithJobId = txnsToReview.map(t => ({ ...t, jobId: job_id }));
+          setReviewTransactions(prev => {
+            const filtered = prev.filter(t => t.jobId !== job_id);
+            return [...filtered, ...txnsWithJobId];
+          });
+        }
+
+        if (!silent) {
+          addToast({
+            type: 'success',
+            title,
+            message: msg,
+            jobId: job_id,
+            needsReview: txnsToReview,
+          });
+        }
+
+        return { success: true, job_id, filename, txnsToReview, ...data };
+      }
+
+      // Start polling for this job
+      startPolling(job_id);
+      return { success: true, job_id, filename, ...data };
+    } catch (err) {
+      setJobs(prev => {
+        const next = { ...prev };
+        delete next[tempId];
+        return next;
+      });
+      const errMsg = err?.response?.data?.detail || err?.message || 'Upload failed';
+      if (!silent) {
+        addToast({
+          type: 'error',
+          title: 'Upload Failed',
+          message: `${file.name}: ${errMsg}`,
+        });
+      }
+      return { success: false, filename: file.name, error: errMsg };
+    }
+  }, [addToast, startPolling]);
+
+  const submitUploadBatch = useCallback(async (fileList) => {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (files.length === 0) return { success: false, error: 'No files selected' };
+    if (files.length === 1) {
+      return submitUpload(files[0]);
     }
 
-    // Start polling for this job
-    startPolling(job_id);
+    const batchId = `batch_${Date.now()}`;
+    const aggregatedTxns = [];
+    const failedFiles = [];
+    let succeededCount = 0;
 
-    return { success: true, ...res.data };
-  }, [addToast, startPolling]);
+    try {
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        setBatchProgress({ current: i + 1, total: files.length, filename: file.name });
+        const res = await submitUpload(file, { silent: true });
+        if (res && res.success) {
+          succeededCount += 1;
+          const txns = res.txnsToReview || res.all_transactions || res.needs_review || [];
+          txns.forEach(t => {
+            aggregatedTxns.push({ ...t, jobId: res.job_id || batchId });
+          });
+        } else {
+          failedFiles.push({
+            filename: file.name,
+            error: res?.error || 'Upload failed',
+          });
+        }
+      }
+    } finally {
+      setBatchProgress(null);
+    }
+
+    if (aggregatedTxns.length > 0) {
+      setReviewTransactions(prev => [...prev, ...aggregatedTxns]);
+      addToast({
+        type: 'success',
+        title: `Đã đọc ${succeededCount}/${files.length} tệp`,
+        message: `Tìm thấy ${aggregatedTxns.length} giao dịch. Vui lòng kiểm tra và xác nhận.`,
+        jobId: batchId,
+        needsReview: aggregatedTxns,
+      });
+    }
+
+    if (failedFiles.length > 0) {
+      const failedSummary = failedFiles
+        .slice(0, 3)
+        .map(f => `${f.filename} (${f.error})`)
+        .join('; ');
+      addToast({
+        type: 'error',
+        title: `${failedFiles.length} tệp không thể xử lý`,
+        message: failedSummary,
+      });
+    }
+
+    return {
+      success: succeededCount > 0,
+      files_total: files.length,
+      files_succeeded: succeededCount,
+      files_failed: failedFiles.length,
+      all_transactions: aggregatedTxns,
+      errors: failedFiles,
+    };
+  }, [addToast, submitUpload]);
 
   // Count active (processing) jobs
   const activeJobCount = Object.values(jobs).filter(
@@ -155,9 +263,11 @@ export function UploadProvider({ children }) {
     jobs,
     toasts,
     activeJobCount,
+    batchProgress,
     reviewTransactions,
     setReviewTransactions,
     submitUpload,
+    submitUploadBatch,
     removeToast,
     refreshTrigger,
     triggerRefresh,
