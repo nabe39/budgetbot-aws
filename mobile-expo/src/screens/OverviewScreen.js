@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActionSheetIOS,
   ActivityIndicator,
   Alert,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -13,6 +15,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import { BarChart, PieChart } from 'react-native-gifted-charts';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../api/client';
@@ -28,7 +31,7 @@ import { COLORS, SYNEX_CHART_COLORS } from '../theme';
 export default function OverviewScreen({ navigation }) {
   const { user, logout } = useAuth();
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
-  const { submitUpload, uploading, refreshTrigger } = useUpload();
+  const { submitUploadBatch, uploading, batchProgress, refreshTrigger } = useUpload();
   const [summaryData, setSummaryData] = useState(null);
 
   const currentMonthStr = useMemo(() => {
@@ -99,20 +102,127 @@ export default function OverviewScreen({ navigation }) {
     fetchSummary();
   }, [fetchSummary, refreshTrigger]);
 
-  const handleUpload = async () => {
+  const normalizeImageAssets = (assets = []) =>
+    assets.map((asset, idx) => {
+      const uriParts = (asset.uri || '').split('/');
+      let name = asset.fileName || uriParts[uriParts.length - 1] || `receipt_${Date.now()}_${idx + 1}.jpg`;
+      // Convert .heic/.heif filenames to .jpg since quality < 1 re-encodes to JPEG on iOS
+      if (/\.(heic|heif)$/i.test(name)) {
+        name = name.replace(/\.(heic|heif)$/i, '.jpg');
+      }
+      const ext = name.split('.').pop()?.toLowerCase();
+      const mimeType =
+        ext === 'png'
+          ? 'image/png'
+          : ext === 'webp'
+          ? 'image/webp'
+          : 'image/jpeg';
+      return {
+        uri: asset.uri,
+        name,
+        mimeType: asset.mimeType && !/heic|heif/i.test(asset.mimeType) ? asset.mimeType : mimeType,
+      };
+    });
+
+  const pickFromFiles = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
+        multiple: true,
         type: [
           'text/csv',
           'application/pdf',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/vnd.ms-excel',
           'image/*',
         ],
       });
-      if (result.canceled) return;
-      await submitUpload(result.assets[0]);
+      if (result.canceled || !result.assets?.length) return;
+      await submitUploadBatch(result.assets);
     } catch (err) {
-      Alert.alert('Lỗi upload', err.message);
+      Alert.alert(language === 'vi' ? 'Lỗi upload' : 'Upload Error', err.message);
+    }
+  };
+
+  const pickFromPhotoLibrary = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert(
+          language === 'vi' ? 'Cần quyền truy cập ảnh' : 'Photo Access Required',
+          language === 'vi'
+            ? 'Vui lòng cấp quyền truy cập Thư viện ảnh trong Cài đặt để chọn ảnh hóa đơn.'
+            : 'Please allow Photo Library access in Settings to select receipt photos.'
+        );
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsMultipleSelection: true,
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      await submitUploadBatch(normalizeImageAssets(result.assets));
+    } catch (err) {
+      Alert.alert(language === 'vi' ? 'Lỗi chọn ảnh' : 'Image Picker Error', err.message);
+    }
+  };
+
+  const takeReceiptPhoto = async () => {
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert(
+          language === 'vi' ? 'Cần quyền camera' : 'Camera Access Required',
+          language === 'vi'
+            ? 'Vui lòng cấp quyền Camera trong Cài đặt để chụp ảnh hóa đơn.'
+            : 'Please allow Camera access in Settings to take receipt photos.'
+        );
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      await submitUploadBatch(normalizeImageAssets(result.assets));
+    } catch (err) {
+      Alert.alert(language === 'vi' ? 'Lỗi chụp ảnh' : 'Camera Error', err.message);
+    }
+  };
+
+  const handleUpload = () => {
+    const title = language === 'vi' ? 'Chọn nguồn tải lên' : 'Choose Upload Source';
+    const optPhotos = language === 'vi' ? 'Chọn ảnh từ thư viện' : 'Choose from Photo Library';
+    const optCamera = language === 'vi' ? 'Chụp ảnh hóa đơn' : 'Take Receipt Photo';
+    const optFiles = language === 'vi' ? 'Chọn tệp (.csv, .xlsx, .pdf)' : 'Choose Files (.csv, .xlsx, .pdf)';
+    const optCancel = language === 'vi' ? 'Hủy' : 'Cancel';
+
+    if (Platform.OS === 'ios') {
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          title,
+          options: [optPhotos, optCamera, optFiles, optCancel],
+          cancelButtonIndex: 3,
+        },
+        (buttonIndex) => {
+          if (buttonIndex === 0) pickFromPhotoLibrary();
+          else if (buttonIndex === 1) takeReceiptPhoto();
+          else if (buttonIndex === 2) pickFromFiles();
+        }
+      );
+    } else {
+      Alert.alert(
+        title,
+        language === 'vi'
+          ? 'Bạn muốn chọn ảnh hóa đơn hay tệp sao kê?'
+          : 'Select receipt photos or statement files:',
+        [
+          { text: optPhotos, onPress: pickFromPhotoLibrary },
+          { text: optCamera, onPress: takeReceiptPhoto },
+          { text: optFiles, onPress: pickFromFiles },
+        ],
+        { cancelable: true }
+      );
     }
   };
 
@@ -248,7 +358,11 @@ export default function OverviewScreen({ navigation }) {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.uploadTitle} numberOfLines={1}>
-                  {t('overview.upload_title')}
+                  {batchProgress
+                    ? language === 'vi'
+                      ? `Đang đọc ${batchProgress.current}/${batchProgress.total}: ${batchProgress.filename}`
+                      : `Parsing ${batchProgress.current}/${batchProgress.total}: ${batchProgress.filename}`
+                    : t('overview.upload_title')}
                 </Text>
                 <Text style={styles.uploadSub} numberOfLines={1}>
                   .csv, .xlsx, .pdf, .png, .jpg, .webp
@@ -256,7 +370,11 @@ export default function OverviewScreen({ navigation }) {
               </View>
               <View style={styles.uploadBtnPill}>
                 <Text style={styles.uploadBtnText}>
-                  {language === 'vi' ? 'Chọn tệp' : 'Upload'}
+                  {uploading
+                    ? '...'
+                    : language === 'vi'
+                    ? 'Tải lên'
+                    : 'Upload'}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -453,17 +571,44 @@ export default function OverviewScreen({ navigation }) {
                   </View>
                 </View>
 
-                {/* Top 3 Drivers — Synex Ranked Spotlight Cards */}
+                {/* Top 3 Drivers — Podium Chart (2 - 1 - 3) */}
                 {summaryData.top_3_drivers?.length > 0 && (() => {
                   const drivers = summaryData.top_3_drivers.slice(0, 3);
                   const top3Sum = drivers.reduce((s, d) => s + Math.abs(d.total || 0), 0);
                   const top3Share = totalExpense > 0 ? Math.round((top3Sum / totalExpense) * 100) : 0;
+                  const podiumOrder =
+                    drivers.length === 3 ? [1, 0, 2] : drivers.length === 2 ? [1, 0] : [0];
+                  const maxAmount = Math.max(...drivers.map((d) => Math.abs(d.total || 0)), 1);
 
-                  const rankStyles = [
-                    { badgeBg: '#111214', badgeColor: '#a3e635', cardBg: '#ffffff', cardBorder: '#111214' },
-                    { badgeBg: '#4d7c0f', badgeColor: '#ffffff', cardBg: '#f9fbf4', cardBorder: '#d9e8b8' },
-                    { badgeBg: '#e6e6e2', badgeColor: '#111214', cardBg: '#fafaf8', cardBorder: '#e6e6e2' },
-                  ];
+                  const rankThemes = {
+                    0: {
+                      rank: 1,
+                      gradient: ['#86efac', '#5eead4'],
+                      dotColor: '#4ade80',
+                      textColor: '#065f46',
+                      pctBg: '#bbf7d0',
+                      pctColor: '#047857',
+                      minHeight: 132,
+                    },
+                    1: {
+                      rank: 2,
+                      gradient: ['#dbeafe', '#bfdbfe'],
+                      dotColor: '#93c5fd',
+                      textColor: '#0f172a',
+                      pctBg: 'transparent',
+                      pctColor: '#475569',
+                      minHeight: 100,
+                    },
+                    2: {
+                      rank: 3,
+                      gradient: ['#fee2e2', '#fecaca'],
+                      dotColor: '#fca5a5',
+                      textColor: '#991b1b',
+                      pctBg: 'transparent',
+                      pctColor: '#475569',
+                      minHeight: 76,
+                    },
+                  };
 
                   return (
                     <View style={styles.top3Box}>
@@ -483,40 +628,76 @@ export default function OverviewScreen({ navigation }) {
                         )}
                       </View>
 
-                      <View style={styles.top3List}>
-                        {drivers.map((d, i) => {
-                          const st = rankStyles[i] || rankStyles[2];
-                          const amt = Math.abs(d.total || 0);
-                          const pct = totalExpense > 0 ? Math.round((amt / totalExpense) * 100) : 0;
-                          return (
-                            <View
-                              key={d.category}
-                              style={[
-                                styles.top3Card,
-                                { backgroundColor: st.cardBg, borderColor: st.cardBorder },
-                              ]}
-                            >
-                              <View style={styles.top3CardTop}>
-                                <View style={styles.top3CardLeft}>
-                                  <View style={[styles.rankBadge, { backgroundColor: st.badgeBg }]}>
-                                    <Text style={[styles.rankBadgeText, { color: st.badgeColor }]}>
-                                      #0{i + 1}
-                                    </Text>
-                                  </View>
-                                  <Text style={styles.top3Cat} numberOfLines={1}>
-                                    {getCategoryName(d.category)}
-                                  </Text>
-                                </View>
-                                <Text
+                      <View style={styles.podiumCard}>
+                        <View style={styles.podiumColumns}>
+                          {podiumOrder.map((idx) => {
+                            const d = drivers[idx];
+                            const theme = rankThemes[idx];
+                            const absVal = Math.abs(d.total || 0);
+                            const pct =
+                              totalExpense > 0
+                                ? ((absVal / totalExpense) * 100).toFixed(1)
+                                : '0.0';
+                            const barHeight = Math.max(
+                              theme.minHeight,
+                              Math.round((absVal / maxAmount) * 145)
+                            );
+
+                            return (
+                              <View key={d.category} style={styles.podiumCol}>
+                                <View
                                   style={[
-                                    styles.top3Pct,
-                                    { color: i === 0 ? COLORS.accentMoss : COLORS.textSecondary },
+                                    styles.pctBadge,
+                                    theme.rank === 1 && {
+                                      backgroundColor: theme.pctBg,
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 3,
+                                      borderRadius: 999,
+                                    },
                                   ]}
                                 >
-                                  {pct}%
-                                </Text>
+                                  <Text
+                                    style={[
+                                      styles.pctText,
+                                      {
+                                        color: theme.pctColor,
+                                        fontWeight: theme.rank === 1 ? '800' : '600',
+                                      },
+                                    ]}
+                                  >
+                                    {pct}%
+                                  </Text>
+                                </View>
+
+                                <LinearGradient
+                                  colors={theme.gradient}
+                                  style={[styles.podiumBar, { height: barHeight }]}
+                                >
+                                  <Text style={[styles.podiumAmount, { color: theme.textColor }]}>
+                                    {formatShortVND(absVal)}
+                                  </Text>
+                                </LinearGradient>
                               </View>
-                              <Text style={styles.top3Amt}>{formatCurrency(amt)}</Text>
+                            );
+                          })}
+                        </View>
+                      </View>
+
+                      {/* Panel chú thích danh mục tương ứng với màu 3 cột */}
+                      <View style={styles.podiumLegendPanel}>
+                        {drivers.map((d, idx) => {
+                          const theme = rankThemes[idx];
+                          return (
+                            <View key={d.category} style={styles.podiumLegendItem}>
+                              <View
+                                style={[
+                                  styles.podiumLegendDot,
+                                  { backgroundColor: theme.dotColor },
+                                ]}
+                              />
+                              <Text style={styles.podiumLegendText} numberOfLines={1}>
+                                #{theme.rank} {getCategoryName(d.category)}
+                              </Text>
                             </View>
                           );
                         })}
@@ -871,6 +1052,67 @@ const styles = StyleSheet.create({
     borderColor: '#e2e2dd',
   },
   top3ShareText: { fontSize: 10.5, fontWeight: '700', color: COLORS.success },
+  podiumCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
+    paddingTop: 14,
+    paddingHorizontal: 10,
+    paddingBottom: 10,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+  },
+  podiumColumns: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  podiumCol: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+  },
+  pctBadge: { marginBottom: 6 },
+  pctText: { fontSize: 12 },
+  podiumBar: {
+    width: '100%',
+    borderTopLeftRadius: 14,
+    borderTopRightRadius: 14,
+    paddingHorizontal: 6,
+    paddingVertical: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  podiumRank: { fontSize: 28, fontWeight: '800', lineHeight: 32 },
+  podiumCat: { fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  podiumAmount: { fontSize: 16, fontWeight: '800' },
+  podiumLegendPanel: {
+    marginTop: 8,
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    gap: 7,
+  },
+  podiumLegendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  podiumLegendDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  podiumLegendText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: COLORS.textMain,
+  },
   top3List: { gap: 8 },
   top3Card: {
     padding: 11,

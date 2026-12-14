@@ -10,7 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../api/client';
 import { useUpload } from '../context/UploadContext';
@@ -42,6 +42,7 @@ const EXPENSE_CATEGORIES = [
 ];
 
 export default function ReviewModal() {
+  const insets = useSafeAreaInsets();
   const { reviewTransactions, setReviewTransactions, triggerRefresh } = useUpload();
   const { t, getCategoryName, getConfidenceLabel } = useLanguage();
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'attention' | 'high'
@@ -145,7 +146,7 @@ export default function ReviewModal() {
         };
       });
 
-      await api.post('/transactions/batch', { transactions: cleanTxns });
+      await api.post('/transactions/batch', { transactions: cleanTxns }, { timeout: 120000 });
       setReviewTransactions([]);
       triggerRefresh();
       Alert.alert('Thành công', t('review.saved_success').replace('{count}', String(cleanTxns.length)));
@@ -167,9 +168,9 @@ export default function ReviewModal() {
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={handleDiscard}>
-      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <View style={styles.container}>
         {/* Header */}
-        <View style={styles.header}>
+        <View style={[styles.header, { paddingTop: Math.max(insets.top, 16) + 10 }]}>
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>{t('review.title')}</Text>
             <Text style={styles.subtitle}>
@@ -295,7 +296,7 @@ export default function ReviewModal() {
         </ScrollView>
 
         {/* Footer */}
-        <View style={styles.footer}>
+        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 14) + 6 }]}>
           <TouchableOpacity style={styles.discardBtn} onPress={handleDiscard} disabled={saving}>
             <Text style={styles.discardText}>{t('review.discard_btn')}</Text>
           </TouchableOpacity>
@@ -344,7 +345,7 @@ export default function ReviewModal() {
             </Pressable>
           </Pressable>
         </Modal>
-      </SafeAreaView>
+      </View>
     </Modal>
   );
 }
@@ -355,8 +356,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingBottom: 14,
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(15, 23, 42, 0.08)',
     backgroundColor: '#fff',
