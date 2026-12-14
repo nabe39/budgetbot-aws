@@ -195,3 +195,43 @@ class AggregationEngine:
             all_chunks.extend(cls.aggregate_month(user_id, period, period_txs))
 
         return all_chunks
+
+    @staticmethod
+    def generate_transaction_chunk(user_id: str, tx: Transaction) -> AggregatedChunk:
+        """
+        Creates a transaction/merchant-level semantic chunk for fuzzy vector search
+        (e.g. matching 'cà phê / trà sữa' to 'Highlands', 'Phúc Long', 'Katinat', 'Starbucks').
+        Mathematical totals are NEVER taken from this chunk alone; its transaction ID feeds
+        back into deterministic SQL re-aggregation.
+        """
+        period = tx.date.strftime("%Y-%m")
+        day_label = "cuối tuần" if tx.date.weekday() >= 5 else "ngày thường"
+        kind_label = "Thu nhập" if tx.is_income else "Chi tiêu"
+        desc = (tx.description or tx.category).strip()
+        text = (
+            f"{kind_label} {desc} | Danh mục: {tx.category} | "
+            f"Ngày {tx.date.strftime('%d/%m/%Y')} ({day_label}) | "
+            f"Số tiền: {format_currency_vn(tx.amount)}"
+        )
+        return AggregatedChunk(
+            id=f"{user_id}:tx:{tx.id}",
+            user_id=user_id,
+            chunk_type="transaction",
+            period=period,
+            category=tx.category,
+            text_content=text,
+            metrics={
+                "amount": float(tx.amount),
+                "is_income": bool(tx.is_income),
+                "weekday": int(tx.date.weekday()),
+            },
+            transaction_ids=[tx.id],
+        )
+
+    @classmethod
+    def generate_transaction_chunks(
+        cls,
+        user_id: str,
+        transactions: List[Transaction],
+    ) -> List[AggregatedChunk]:
+        return [cls.generate_transaction_chunk(user_id, tx) for tx in transactions]

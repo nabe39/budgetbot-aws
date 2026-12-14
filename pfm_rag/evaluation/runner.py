@@ -137,12 +137,13 @@ class EvaluationRunner:
         for item in self.dataset:
             qid = item["id"]
             question = item["question"]
+            history = item.get("history")
             exp_period = item.get("expected_period")
             exp_category = item.get("expected_category")
             gt_metric = item.get("ground_truth_metric")
             gt_answer = item.get("ground_truth_answer", "")
 
-            resp = engine.ask(user_id, question)
+            resp = engine.ask(user_id, question, history=history)
 
             # 1. Faithfulness score directly from verification gate
             faithfulness = resp.faithfulness_score

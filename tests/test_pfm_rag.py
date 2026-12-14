@@ -581,7 +581,7 @@ def test_adr0011_evaluation_dataset_size_and_exporters():
     from pfm_rag.evaluation.runner import EvaluationRunner, load_benchmark_transactions
 
     runner = EvaluationRunner()
-    assert 25 <= len(runner.dataset) <= 30
+    assert len(runner.dataset) >= 25
 
     engine = _make_isolated_engine(reference_time=datetime(2026, 5, 31), collection_suffix="eval28")
     engine.sync_transactions("eval_user_01", load_benchmark_transactions("eval_user_01"))
@@ -1118,6 +1118,201 @@ def test_langchain_gemini_and_ollama_provider_factories():
         for k, v in saved_env.items():
             if v is not None:
                 os.environ[k] = v
+
+
+def test_upgraded_investigative_rag_groups_a_b_c_d():
+    """End-to-end verification of all 4 investigative query groups (A, B, C, D) + What-if + structured UI."""
+    norm = VietnameseNormalizer(reference_time=datetime(2026, 5, 31, 23, 59, 59), taxonomy="budgetbot")
+    emb = MockEmbeddingProvider()
+    vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_investigate_{id(emb)}")
+
+    fake_advisor_ctx = {
+        "forecast": {
+            "month": "2026-05",
+            "daily_burn_rate": 300000.0,
+            "current_expense": 5000000.0,
+            "projected_expense": 9000000.0,
+            "projected_net": 5000000.0,
+            "days_elapsed": 20,
+            "days_remaining": 11,
+            "baseline": {"avg_income": 15000000.0, "avg_expense": 10000000.0, "avg_net": 5000000.0},
+            "cap_forecasts": [],
+            "recurring_leaks": [
+                {"pattern": "Highlands Coffee", "category": "Food", "count": 4, "total_amount": 300000.0, "annualized_impact": 3600000.0},
+                {"pattern": "Grab", "category": "Transport", "count": 5, "total_amount": 500000.0, "annualized_impact": 6000000.0},
+            ],
+        },
+        "goals": [
+            {
+                "id": "g1",
+                "name": "Mua Laptop",
+                "target_amount": 20000000.0,
+                "target_months": 4,
+                "monthly_required": 5000000.0,
+            }
+        ],
+    }
+
+    engine = BudgetRAGEngine(
+        db_adapter=SQLiteDatabaseAdapter(":memory:"),
+        vector_adapter=vec,
+        llm_provider=MockLLMProvider(),
+        embedding_provider=emb,
+        normalizer=norm,
+        advisor_context_provider=lambda _u, _m: fake_advisor_ctx,
+    )
+    uid = "u_inv"
+    engine.sync_transactions(
+        uid,
+        [
+            # April 2026 (last month): Shopee, Lazada, Tiki + Food baseline
+            Transaction(id="a1", user_id=uid, date=datetime(2026, 4, 5), amount=450000.0, category="Shopping", description="Shopee quan ao"),
+            Transaction(id="a2", user_id=uid, date=datetime(2026, 4, 10), amount=300000.0, category="Shopping", description="Lazada tai nghe"),
+            Transaction(id="a3", user_id=uid, date=datetime(2026, 4, 15), amount=750000.0, category="Shopping", description="Tiki ban phim co"),
+            Transaction(id="a4", user_id=uid, date=datetime(2026, 4, 18), amount=120000.0, category="Shopping", description="Lazada op lung"),
+            Transaction(id="a5", user_id=uid, date=datetime(2026, 4, 20), amount=200000.0, category="Food", description="Com van phong"),
+            Transaction(id="a6", user_id=uid, date=datetime(2026, 4, 22), amount=65000.0, category="Food", description="Highlands"),
+            # May 2026 (this month): coffee/milk tea brands WITHOUT word 'cà phê', Grab, Minh transfer, weekend/weekday, Food > 500k
+            Transaction(id="m1", user_id=uid, date=datetime(2026, 5, 2), amount=65000.0, category="Food", description="Highlands Q1"),       # Sat
+            Transaction(id="m2", user_id=uid, date=datetime(2026, 5, 3), amount=55000.0, category="Food", description="Phuc Long tra dao"),  # Sun
+            Transaction(id="m3", user_id=uid, date=datetime(2026, 5, 6), amount=70000.0, category="Food", description="Katinat"),            # Wed
+            Transaction(id="m4", user_id=uid, date=datetime(2026, 5, 9), amount=90000.0, category="Food", description="Starbucks"),          # Sat
+            Transaction(id="m5", user_id=uid, date=datetime(2026, 5, 10), amount=120000.0, category="Transport", description="GrabBike di lam"),  # Sun
+            Transaction(id="m6", user_id=uid, date=datetime(2026, 5, 12), amount=180000.0, category="Transport", description="GrabCar san bay"),  # Tue
+            Transaction(id="m7", user_id=uid, date=datetime(2026, 5, 13), amount=300000.0, category="Transport", description="Do xang Petrolimex"), # Wed
+            Transaction(id="m8", user_id=uid, date=datetime(2026, 5, 15), amount=850000.0, category="Transfer", description="Chuyen khoan cho Minh"),
+            Transaction(id="m9", user_id=uid, date=datetime(2026, 5, 22), amount=720000.0, category="Food", description="Nha hang Hai san"),   # Fri (last week of May 2026: May 18-24)
+            Transaction(id="m10", user_id=uid, date=datetime(2026, 5, 28), amount=15000000.0, category="Income", description="Luong T5", is_income=True),
+        ],
+    )
+
+    # Group A1: Exact merchant lookup (Grab only, NOT Petrolimex!)
+    r_grab = engine.ask(uid, "Tháng này tôi đi Grab hết bao nhiêu tiền, mấy chuyến?")
+    assert r_grab.metrics["total_expense"] == 300000.0
+    assert r_grab.metrics["transaction_count"] == 2
+    assert r_grab.summary_cards and r_grab.suggested_actions and r_grab.follow_up_suggestions
+
+    # Group A2: Fuzzy semantic coffee/milk tea across 3 months (Highlands, Phuc Long, Katinat, Starbucks)
+    r_coffee = engine.ask(uid, "3 tháng gần đây tôi tốn bao nhiêu cho cà phê / trà sữa?")
+    assert r_coffee.metrics["total_expense"] == (65000.0 + 65000.0 + 55000.0 + 70000.0 + 90000.0)
+    assert r_coffee.metrics["transaction_count"] == 5
+
+    # Group A3: Transfer related to proper name 'Minh' in current quarter
+    r_minh = engine.ask(uid, "Tìm các khoản chuyển khoản liên quan đến Minh trong quý này.")
+    assert r_minh.metrics["total_expense"] == 850000.0
+    assert r_minh.metrics["transaction_count"] == 1
+    assert r_minh.evidence_transactions[0].id == "m8"
+
+    # Group B1: Top 5 largest expenses this quarter (m7 and a2 tie at 300k; newer m7 ranks first)
+    r_top5 = engine.ask(uid, "Top 5 khoản chi lớn nhất quý này là gì?")
+    assert r_top5.metrics["top_n"] == 5
+    assert [it["id"] for it in r_top5.metrics["top_n_items"]] == ["m8", "a3", "m9", "a1", "m7"]
+    assert r_top5.metrics["top_n_total"] == (850000.0 + 750000.0 + 720000.0 + 450000.0 + 300000.0)
+
+    # Group B2: Amount range > 500k in Food (last week: May 18-24)
+    r_gt500 = engine.ask(uid, "Tuần rồi có khoản Ăn uống nào trên 500k không?")
+    assert r_gt500.metrics["total_expense"] == 720000.0
+    assert r_gt500.metrics["transaction_count"] == 1
+    assert r_gt500.evidence_transactions[0].id == "m9"
+
+    # Group B3: Weekend vs Weekday habit comparison
+    r_wk = engine.ask(uid, "Tháng này cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?")
+    dtc = r_wk.metrics["day_type_comparison"]
+    assert dtc["weekend_total"] == (65000.0 + 55000.0 + 90000.0 + 120000.0)  # 330k
+    assert dtc["weekday_total"] == (70000.0 + 180000.0 + 300000.0 + 850000.0 + 720000.0)  # 2,120k
+    assert dtc["higher_side"] == "weekday"
+
+    # Group C1: Root-cause 'Why?' comparison
+    r_why = engine.ask(uid, "Tại sao tháng này tiền Ăn uống tăng mạnh so với tháng trước?")
+    assert r_why.execution_trace["is_why_query"] is True
+    assert r_why.metrics["difference_amount"] == ((65000 + 55000 + 70000 + 90000 + 720000) - (200000 + 65000))
+    assert r_why.metrics.get("root_cause_drivers")
+    assert r_why.metrics["root_cause_drivers"][0]["merchant"] == "Nha hang Hai san"
+
+    # Group C2: Goal pace & What-if simulation with live-style verified numbers
+    r_goal = engine.ask(uid, "Với tốc độ chi hiện tại, tôi có kịp đạt mục tiêu Mua Laptop 20 triệu không?")
+    assert r_goal.execution_trace["advisor_intent"] == "goal"
+    assert r_goal.metrics["goals"][0]["target_amount"] == 20000000.0
+    assert r_goal.metrics["goals"][0]["months_at_current_pace"] == 4
+
+    r_whatif = engine.ask(
+        uid,
+        "Nếu cắt 50% khoản rò rỉ cà phê và Grab thì mỗi tháng dư thêm bao nhiêu, rút ngắn Goal được mấy tháng?",
+    )
+    assert r_whatif.execution_trace["advisor_intent"] == "what_if"
+    wi = r_whatif.metrics["what_if"]
+    assert wi["cut_pct"] == 50.0
+    # Matched coffee (280k) + Grab (300k) = 580k -> 50% = 290k/month
+    assert wi["monthly_target_spend"] == 580000.0
+    assert wi["monthly_savings_gain"] == 290000.0
+    assert wi["new_monthly_surplus"] == 5290000.0
+    assert wi["goal_name"] == "Mua Laptop"
+    # Verify FaithfulnessVerifier accepts exact What-if numbers
+    passed, score, disc = FaithfulnessVerifier.verify(
+        "Nếu cắt 50% nhóm cà phê và Grab (580.000 VNĐ/tháng), bạn dư thêm 290.000 VNĐ/tháng, "
+        "nâng thặng dư lên 5.290.000 VNĐ/tháng cho mục tiêu 20.000.000 VNĐ.",
+        r_whatif.metrics,
+        r_whatif.evidence_transactions,
+    )
+    assert passed is True and score == 1.0, f"Unexpected discrepancies: {disc}"
+
+    # Group D: 3-turn conversational drill-down chain!
+    h1 = [{"role": "user", "content": "Tháng trước tôi chi Shopee hết bao nhiêu?"}, {"role": "assistant", "content": "450.000 VNĐ"}]
+    r_t2 = engine.ask(uid, "Còn Lazada hay Tiki thì sao?", history=h1)
+    assert r_t2.execution_trace["temporal_scopes"][0]["period_key"] == "2026-04"
+    assert r_t2.metrics["total_expense"] == (300000.0 + 750000.0 + 120000.0)
+    assert r_t2.metrics["transaction_count"] == 3
+
+    h2 = h1 + [
+        {"role": "user", "content": "Còn Lazada hay Tiki thì sao?"},
+        {"role": "assistant", "content": "Tổng 1.170.000 VNĐ"},
+    ]
+    r_t3 = engine.ask(uid, "Liệt kê 2 đơn đắt nhất trong đó.", history=h2)
+    assert r_t3.execution_trace["temporal_scopes"][0]["period_key"] == "2026-04"
+    assert r_t3.metrics["top_n"] == 2
+    assert [it["id"] for it in r_t3.metrics["top_n_items"]] == ["a3", "a2"]
+    assert r_t3.metrics["top_n_total"] == (750000.0 + 300000.0)
+
+
+def test_dual_level_tx_vector_search_feeds_sql_reaggregation():
+    """Verify Path B (transaction-level ChromaDB vector search) unions candidate IDs into deterministic SQL."""
+    from pfm_rag.adapters.providers import EmbeddingProvider
+
+    class _SemanticFakeEmbedding(EmbeddingProvider):
+        # Assigns near-identical vectors to 'cà phê' and 'bạc xỉu' (NOT in keyword dictionary!)
+        def embed_text(self, text: str) -> list[float]:
+            low = text.lower()
+            if any(k in low for k in ("cà phê", "ca phe", "bạc xỉu", "bac xiu")):
+                return [0.99, 0.05, 0.0, 0.0]
+            return [0.0, 0.0, 0.99, 0.05]
+
+        def embed_batch(self, texts: list[str]) -> list[list[float]]:
+            return [self.embed_text(t) for t in texts]
+
+    emb = _SemanticFakeEmbedding()
+    vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_semtx_{id(emb)}")
+    engine = BudgetRAGEngine(
+        db_adapter=SQLiteDatabaseAdapter(":memory:"),
+        vector_adapter=vec,
+        llm_provider=MockLLMProvider(),
+        embedding_provider=emb,
+        normalizer=VietnameseNormalizer(reference_time=datetime(2026, 5, 31), taxonomy="budgetbot"),
+    )
+    uid = "u_sem"
+    engine.sync_transactions(
+        uid,
+        [
+            Transaction(id="s1", user_id=uid, date=datetime(2026, 5, 5), amount=45000.0, category="Food", description="Bac xiu da"),
+            Transaction(id="s2", user_id=uid, date=datetime(2026, 5, 8), amount=55000.0, category="Food", description="Highlands"),
+            Transaction(id="s3", user_id=uid, date=datetime(2026, 5, 9), amount=300000.0, category="Utilities", description="Tien dien EVN"),
+        ],
+    )
+
+    # 'cà phê' finds BOTH 'Highlands' (SQL concept) AND 'Bac xiu da' (Path B Vector Search) -> exact SQL sum = 100k!
+    resp = engine.ask(uid, "Tháng 05/2026 tôi tốn bao nhiêu cho cà phê?")
+    assert resp.metrics["total_expense"] == 100000.0
+    assert resp.metrics["transaction_count"] == 2
+    assert {t.id for t in resp.evidence_transactions} == {"s1", "s2"}
 
 
 if __name__ == "__main__":

@@ -158,5 +158,77 @@
     "expected_category": "Food",
     "ground_truth_answer": "In April 2026, you spent 3,600,000 VND on Food.",
     "ground_truth_metric": 3600000.0
+  },
+  {
+    "id": "q21",
+    "question": "Tháng 05/2026 tôi đi Grab hết bao nhiêu tiền, mấy chuyến?",
+    "expected_period": "2026-05",
+    "expected_category": "Transport",
+    "ground_truth_answer": "Trong tháng 05/2026, bạn đi Grab 1 chuyến hết 450.000 VNĐ.",
+    "ground_truth_metric": 450000.0
+  },
+  {
+    "id": "q22",
+    "question": "Tháng 05/2026 có khoản Ăn uống nào trên 500k không?",
+    "expected_period": "2026-05",
+    "expected_category": "Food",
+    "ground_truth_answer": "Trong tháng 05/2026 có 1 khoản Ăn uống trên 500.000 VNĐ là Nhà hàng Hải sản Bé Mặn với 850.000 VNĐ.",
+    "ground_truth_metric": 850000.0
+  },
+  {
+    "id": "q23",
+    "question": "Top 5 khoản chi lớn nhất tháng 05/2026 là gì?",
+    "expected_period": "2026-05",
+    "expected_category": null,
+    "ground_truth_answer": "Top 5 khoản chi lớn nhất tháng 05/2026 có tổng 7.450.000 VNĐ.",
+    "ground_truth_metric": 7450000.0
+  },
+  {
+    "id": "q24",
+    "question": "Tháng 05/2026 cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?",
+    "expected_period": "2026-05",
+    "expected_category": null,
+    "ground_truth_answer": "Tháng 05/2026 bạn chi cuối tuần 6.650.000 VNĐ nhiều hơn ngày thường 4.860.000 VNĐ.",
+    "ground_truth_metric": 6650000.0
+  },
+  {
+    "id": "q25",
+    "question": "Tại sao chi tiêu tháng 05/2026 tăng so với tháng 04/2026?",
+    "expected_period": "2026-05",
+    "expected_category": null,
+    "ground_truth_answer": "Tổng chi tháng 05/2026 tăng 1.750.000 VNĐ so với tháng 04/2026.",
+    "ground_truth_metric": 1750000.0
+  },
+  {
+    "id": "q26",
+    "question": "Nếu cắt 50% tiền Grab tháng 05/2026 thì mỗi tháng dư thêm bao nhiêu?",
+    "expected_period": "2026-05",
+    "expected_category": "Transport",
+    "ground_truth_answer": "Nếu cắt 50% chi phí Grab tháng 05/2026 (450.000 VNĐ), bạn dư thêm 225.000 VNĐ mỗi tháng.",
+    "ground_truth_metric": 225000.0
+  },
+  {
+    "id": "q27",
+    "question": "Còn Shopee thì sao?",
+    "history": [
+      {"role": "user", "content": "Tháng 04/2026 tôi chi tiêu thế nào?"},
+      {"role": "assistant", "content": "Tổng chi tiêu tháng 04/2026 là 9.760.000 VNĐ."}
+    ],
+    "expected_period": "2026-04",
+    "expected_category": "Shopping",
+    "ground_truth_answer": "Trong tháng 04/2026, bạn chi 1.200.000 VNĐ cho Shopee.",
+    "ground_truth_metric": 1200000.0
+  },
+  {
+    "id": "q28",
+    "question": "Liệt kê 3 đơn đắt nhất trong đó.",
+    "history": [
+      {"role": "user", "content": "Tháng 05/2026 tôi đã chi bao nhiêu tiền cho ăn uống?"},
+      {"role": "assistant", "content": "Trong tháng 05/2026, bạn đã chi 2.850.000 VNĐ cho Food."}
+    ],
+    "expected_period": "2026-05",
+    "expected_category": "Food",
+    "ground_truth_answer": "3 khoản ăn uống đắt nhất tháng 05/2026 có tổng 1.250.000 VNĐ.",
+    "ground_truth_metric": 1250000.0
   }
 ]

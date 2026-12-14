@@ -8,9 +8,17 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import re
+import unicodedata
 from typing import Dict, List, Optional, Tuple
 
 from pfm_rag.schema import NormalizedQuery, TemporalScope
+
+
+def strip_vietnamese_diacritics(text: str) -> str:
+    """Lowercases and removes Vietnamese diacritics for accent-insensitive matching."""
+    s = str(text or "").strip().lower().replace("đ", "d")
+    nfd = unicodedata.normalize("NFD", s)
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
 
 # Standardized canonical expense categories
 CANONICAL_CATEGORIES = [
@@ -333,10 +341,13 @@ _METRIC_KEYWORDS = [
     "mất",
     "chi bao nhiêu",
     "tốn bao nhiêu",
+    "mấy chuyến",
+    "bao nhiêu lần",
     "thống kê",
     "hạn mức",
     "ngân sách",
     "how much",
+    "how many",
     "total",
     "summary",
     "spending",
@@ -345,7 +356,320 @@ _METRIC_KEYWORDS = [
     "budget",
     "cap",
     "limit",
+    "top ",
 ]
+
+# Known merchant / brand tokens for exact + diacritic-insensitive SQL lookup.
+# Mapped to canonical lookup keyword (normalized lowercase).
+_KNOWN_MERCHANT_ALIASES: Dict[str, str] = {
+    "grabfood": "grabfood",
+    "grabcar": "grabcar",
+    "grabbike": "grabbike",
+    "grab": "grab",
+    "shopeefood": "shopeefood",
+    "shopee": "shopee",
+    "lazada": "lazada",
+    "tiki": "tiki",
+    "tiktok shop": "tiktok shop",
+    "sendo": "sendo",
+    "highlands": "highland",
+    "highland": "highland",
+    "phúc long": "phuc long",
+    "phuc long": "phuc long",
+    "katinat": "katinat",
+    "starbucks": "starbucks",
+    "the coffee house": "coffee house",
+    "trung nguyên": "trung nguyen",
+    "trung nguyen": "trung nguyen",
+    "gong cha": "gong cha",
+    "koi the": "koi",
+    "tocotoco": "tocotoco",
+    "mixue": "mixue",
+    "cộng cà phê": "cong ca phe",
+    "phê la": "phe la",
+    "phe la": "phe la",
+    "cgv": "cgv",
+    "lotte cinema": "lotte",
+    "galaxy cinema": "galaxy",
+    "netflix": "netflix",
+    "spotify": "spotify",
+    "youtube premium": "youtube",
+    "icloud": "icloud",
+    "chatgpt": "chatgpt",
+    "github": "github",
+    "uniqlo": "uniqlo",
+    "zara": "zara",
+    "winmart": "winmart",
+    "vinmart": "vinmart",
+    "bách hóa xanh": "bach hoa xanh",
+    "bach hoa xanh": "bach hoa xanh",
+    "coopmart": "coopmart",
+    "aeon": "aeon",
+    "circle k": "circle k",
+    "gs25": "gs25",
+    "familymart": "familymart",
+    "petrolimex": "petrolimex",
+    "pvoil": "pvoil",
+    "xanh sm": "xanh sm",
+    "bebike": "be",
+    "be bike": "be",
+    "be car": "be",
+    "đi be": "be",
+    "đặt be": "be",
+    "mai linh": "mai linh",
+    "vinasun": "vinasun",
+    "fpt": "fpt",
+    "viettel": "viettel",
+    "vnpt": "vnpt",
+    "evn": "evn",
+    "sawaco": "sawaco",
+    "long châu": "long chau",
+    "long chau": "long chau",
+    "pharmacity": "pharmacity",
+    "an khang": "an khang",
+    "đổ xăng": "xang",
+    "do xang": "xang",
+    "xăng xe": "xang",
+    "xang xe": "xang",
+    "xem phim": "phim",
+    "nhà thuốc": "thuoc",
+    "tiền điện": "dien",
+    "tiền nước": "nuoc",
+    "internet": "internet",
+    "wifi": "wifi",
+}
+
+# Semantic concept groups: trigger phrases -> expanded brand/keyword terms for hybrid vector + SQL recall.
+SEMANTIC_CONCEPTS: Dict[str, Dict[str, List[str]]] = {
+    "coffee_tea": {
+        "triggers": [
+            "cà phê",
+            "ca phe",
+            "cafe",
+            "coffee",
+            "cf",
+            "trà sữa",
+            "tra sua",
+            "milk tea",
+            "trà đào",
+            "tra dao",
+            "đồ uống",
+            "do uong",
+            "nước uống",
+        ],
+        "expansions": [
+            "ca phe",
+            "cafe",
+            "coffee",
+            "cf",
+            "tra sua",
+            "milk tea",
+            "highland",
+            "phuc long",
+            "katinat",
+            "starbucks",
+            "coffee house",
+            "trung nguyen",
+            "gong cha",
+            "koi",
+            "tocotoco",
+            "mixue",
+            "phe la",
+            "cong",
+            "tra dao",
+            "matcha",
+            "latte",
+            "espresso",
+            "tra chanh",
+        ],
+    },
+    "ride_hailing": {
+        "triggers": ["xe công nghệ", "xe cong nghe", "gọi xe", "goi xe", "xe ôm", "xe om", "taxi"],
+        "expansions": ["grab", "grabbike", "grabcar", "xanh sm", "bebike", "becar", "taxi", "mai linh", "vinasun"],
+    },
+    "ecommerce": {
+        "triggers": ["sàn tmđt", "thương mại điện tử", "mua online", "đặt hàng online", "mua hàng mạng"],
+        "expansions": ["shopee", "lazada", "tiki", "tiktok shop", "sendo"],
+    },
+    "drinking_party": {
+        "triggers": ["ăn nhậu", "an nhau", "nhậu", "bia rượu", "liên hoan", "tiệc tùng", "party"],
+        "expansions": ["nhau", "bia", "ruou", "tiec", "lien hoan", "hai san", "lau", "nuong", "pub", "bar", "party"],
+    },
+    "gift_event": {
+        "triggers": ["quà sinh nhật", "qua sinh nhat", "quà tặng", "qua tang", "đám cưới", "dam cuoi", "mừng cưới", "hiếu hỉ"],
+        "expansions": ["qua", "sinh nhat", "dam cuoi", "mung cuoi", "tien mung", "tang qua", "hoa"],
+    },
+    "streaming_subs": {
+        "triggers": ["gói đăng ký", "goi dang ky", "dịch vụ số", "streaming", "phim nhạc"],
+        "expansions": ["netflix", "spotify", "youtube", "icloud", "chatgpt", "vieon", "fpt play", "apple"],
+    },
+}
+
+# Explicit broad category words (when user asks for the whole category rather than one merchant)
+_BROAD_CATEGORY_TERMS = {
+    "ăn uống",
+    "an uong",
+    "tiền ăn",
+    "tien an",
+    "food",
+    "di chuyển",
+    "di chuyen",
+    "đi lại",
+    "di lai",
+    "transport",
+    "transportation",
+    "mua sắm",
+    "mua sam",
+    "shopping",
+    "hóa đơn",
+    "hoa don",
+    "tiện ích",
+    "tien ich",
+    "utilities",
+    "utility",
+    "điện nước",
+    "tiền nhà",
+    "tiền trọ",
+    "tiền phòng",
+    "giải trí",
+    "giai tri",
+    "entertainment",
+    "y tế",
+    "y te",
+    "sức khỏe",
+    "suc khoe",
+    "health",
+    "dịch vụ định kỳ",
+    "subscriptions",
+    "subscription",
+    "chuyển khoản",
+    "chuyen khoan",
+    "chuyển tiền",
+    "transfer",
+    "thu nhập",
+    "thu nhap",
+    "lương",
+    "salary",
+    "income",
+    "danh mục khác",
+    "other category",
+}
+
+_WHY_KEYWORDS = [
+    "tại sao",
+    "tai sao",
+    "vì sao",
+    "vi sao",
+    "nguyên nhân",
+    "nguyen nhan",
+    "do đâu",
+    "do dau",
+    "lý do",
+    "ly do",
+    "why",
+    "what caused",
+    "reason for",
+]
+
+_WHAT_IF_KEYWORDS = [
+    "nếu cắt",
+    "neu cat",
+    "nếu giảm",
+    "neu giam",
+    "cắt giảm",
+    "cat giam",
+    "giảm bớt",
+    "giam bot",
+    "rút ngắn",
+    "rut ngan",
+    "dư thêm bao nhiêu",
+    "du them bao nhieu",
+    "tiết kiệm thêm bao nhiêu",
+    "what if",
+    "if i cut",
+    "if i reduce",
+]
+
+_GOAL_KEYWORDS = [
+    "mục tiêu",
+    "muc tieu",
+    "goal",
+    "goals",
+    "kịp đạt",
+    "kip dat",
+    "đạt được mục tiêu",
+    "bao lâu thì đủ",
+    "mấy tháng thì đủ",
+    "save for",
+    "savings target",
+]
+
+_LEAK_KEYWORDS = [
+    "rò rỉ",
+    "ro ri",
+    "lặp lại",
+    "lap lai",
+    "chi nhỏ lẻ",
+    "lãng phí",
+    "recurring",
+    "leak",
+    "leaks",
+]
+
+_FORECAST_KEYWORDS = [
+    "tốc độ chi",
+    "toc do chi",
+    "dự báo",
+    "du bao",
+    "dự kiến cuối tháng",
+    "cuối tháng sẽ",
+    "vỡ hạn mức",
+    "nguy cơ vượt",
+    "burn rate",
+    "run rate",
+    "forecast",
+    "projected",
+]
+
+_WEEKEND_KEYWORDS = ["cuối tuần", "cuoi tuan", "thứ 7", "chủ nhật", "weekend", "weekends"]
+_WEEKDAY_KEYWORDS = ["ngày thường", "ngay thuong", "trong tuần", "ngày làm việc", "weekday", "weekdays"]
+
+# Stopwords excluded from proper-name entity extraction
+_PROPER_NAME_STOPWORDS = {
+    "tháng", "thang", "quý", "quy", "năm", "nam", "tuần", "tuan", "ngày", "ngay",
+    "hôm", "hom", "tôi", "toi", "mình", "minh", "bạn", "ban", "ăn", "an", "uống",
+    "uong", "mua", "chi", "tiêu", "tieu", "tiền", "tien", "khoản", "khoan", "đồng",
+    "vnđ", "vnd", "top", "goal", "goals", "food", "transport", "shopping", "utilities",
+    "entertainment", "health", "subscriptions", "income", "transfer", "other",
+    "laptop", "iphone", "macbook", "xe", "nhà", "nha", "điện", "nước", "phòng",
+    "grab", "shopee", "lazada", "tiki", "highlands", "starbucks", "netflix", "spotify",
+}
+
+
+def _parse_vn_amount(raw_num: str, unit: Optional[str]) -> Optional[float]:
+    """Parses Vietnamese/English monetary shorthand like '500k', '1.5tr', '20 triệu', '500.000'."""
+    s = raw_num.strip()
+    if not s:
+        return None
+    u = (unit or "").strip().lower()
+    if u in ("k", "nghìn", "nghin", "ngàn", "ngan"):
+        val = float(s.replace(",", "."))
+        return val * 1_000.0
+    if u in ("tr", "triệu", "trieu", "m", "million"):
+        val = float(s.replace(",", "."))
+        return val * 1_000_000.0
+    if u in ("tỷ", "ty", "tỉ", "ti", "b", "billion"):
+        val = float(s.replace(",", "."))
+        return val * 1_000_000_000.0
+    # Plain number with dot or comma thousand separators
+    if re.match(r"^\d{1,3}(?:\.\d{3})+$", s):
+        return float(s.replace(".", ""))
+    if re.match(r"^\d{1,3}(?:,\d{3})+$", s):
+        return float(s.replace(",", ""))
+    try:
+        return float(s.replace(",", "."))
+    except ValueError:
+        return None
 
 _ENGLISH_MONTH_MAP: Dict[str, int] = {
     "january": 1,
@@ -436,11 +760,11 @@ class VietnameseNormalizer:
         """Returns the fixed reference time if configured, otherwise the live current time."""
         return self._fixed_reference_time or datetime.now()
 
-    def parse_temporal_scopes(
+    def parse_temporal_scopes_with_meta(
         self,
         query: str,
         now: Optional[datetime] = None,
-    ) -> List[TemporalScope]:
+    ) -> Tuple[List[TemporalScope], bool]:
         q = query.lower()
         ref = now or self.reference_time
         scopes: List[TemporalScope] = []
@@ -763,6 +1087,8 @@ class VietnameseNormalizer:
                 )
             )
 
+        has_explicit = bool(scopes)
+
         # Default fallback to current month if no temporal scope mentioned
         if not scopes:
             s, e = get_month_range(ref.year, ref.month)
@@ -775,6 +1101,14 @@ class VietnameseNormalizer:
                 )
             )
 
+        return scopes, has_explicit
+
+    def parse_temporal_scopes(
+        self,
+        query: str,
+        now: Optional[datetime] = None,
+    ) -> List[TemporalScope]:
+        scopes, _ = self.parse_temporal_scopes_with_meta(query, now=now)
         return scopes
 
     def extract_categories(self, query: str) -> List[str]:
@@ -797,23 +1131,238 @@ class VietnameseNormalizer:
                     return True
         return False
 
-    def detect_intent(self, query: str, scopes: List[TemporalScope]) -> Tuple[str, bool]:
+    def extract_amount_range(self, query: str) -> Tuple[Optional[float], Optional[float]]:
+        """Extracts optional (min_amount, max_amount) transaction filters from Vietnamese/English text."""
+        q = query.lower()
+        num_unit = r"(\d+(?:[.,]\d{3})*(?:[.,]\d+)?)\s*(k|nghìn|nghin|ngàn|ngan|tr|triệu|trieu|tỷ|ty|tỉ|ti|vnđ|vnd|đồng|đ|m)?"
+
+        # 1. Range: "từ 100k đến 500k", "between 100k and 500k", "from 200k to 1tr"
+        range_pat = (
+            rf"(?:từ|tu|khoảng|khoang|between|from)\s+{num_unit}\s*(?:đến|den|tới|toi|and|to|-)\s*{num_unit}"
+        )
+        m_range = re.search(range_pat, q)
+        if m_range:
+            v1 = _parse_vn_amount(m_range.group(1), m_range.group(2))
+            v2 = _parse_vn_amount(m_range.group(3), m_range.group(4))
+            if v1 is not None and v2 is not None and max(v1, v2) >= 1000:
+                return min(v1, v2), max(v1, v2)
+
+        min_amt: Optional[float] = None
+        max_amt: Optional[float] = None
+
+        # 2. Lower bound: "trên 500k", "lớn hơn 500.000", "> 500k", ">= 1 triệu", "over 500k"
+        min_pat = rf"(?:trên|tren|lớn hơn|lon hon|nhiều hơn|nhieu hon|từ|tu|>=|>|over|above|more than|at least)\s*{num_unit}(?:\s*trở lên|\s*tro len)?"
+        for m in re.finditer(min_pat, q):
+            prefix = m.group(0)
+            # Avoid matching bare "từ" unless followed by "trở lên" or a unit
+            if re.match(r"^(?:từ|tu)\b", prefix) and "trở lên" not in prefix and "tro len" not in prefix:
+                continue
+            val = _parse_vn_amount(m.group(1), m.group(2))
+            if val is not None and val >= 1000:
+                min_amt = val
+                break
+
+        # 3. Upper bound: "dưới 200k", "nhỏ hơn 200k", "< 200k", "<= 500k", "under 200k", "below 200k"
+        max_pat = rf"(?:dưới|duoi|nhỏ hơn|nho hon|ít hơn|it hon|tối đa|toi da|<=|<|under|below|less than|at most)\s*{num_unit}"
+        for m in re.finditer(max_pat, q):
+            val = _parse_vn_amount(m.group(1), m.group(2))
+            if val is not None and val >= 1000:
+                max_amt = val
+                break
+
+        return min_amt, max_amt
+
+    def extract_top_n(self, query: str) -> Optional[int]:
+        """Extracts Top-N ranking limit (e.g. 'Top 5 khoản chi lớn nhất', '5 đơn đắt nhất')."""
+        q = query.lower()
+        patterns = [
+            r"\btop\s*(\d{1,2})\b",
+            r"\b(\d{1,2})\s*(?:khoản chi|khoan chi|giao dịch|giao dich|đơn hàng|don hang|đơn|don|hóa đơn|hoa don|khoản|khoan|chuyến|chuyen|mục|muc|items?|transactions?|expenses?|orders?)\s*(?:lớn nhất|lon nhat|đắt nhất|dat nhat|cao nhất|cao nhat|nhiều tiền nhất|nhiều nhất|nhieu nhat|largest|biggest|highest|most expensive)\b",
+            r"\b(\d{1,2})\s*(?:largest|biggest|highest|most expensive)\s*(?:expenses?|transactions?|purchases?|orders?)\b",
+        ]
+        for pat in patterns:
+            m = re.search(pat, q)
+            if m:
+                n = int(m.group(1))
+                if 1 <= n <= 20:
+                    return n
+        return None
+
+    def extract_day_type(self, query: str) -> Optional[str]:
+        """Detects weekend/weekday filter or weekend-vs-weekday comparison."""
+        q = query.lower()
+        has_weekend = self._has_keyword(q, _WEEKEND_KEYWORDS)
+        has_weekday = self._has_keyword(q, _WEEKDAY_KEYWORDS)
+        if has_weekend and has_weekday:
+            return "compare"
+        if has_weekend:
+            return "weekend"
+        if has_weekday:
+            return "weekday"
+        return None
+
+    def extract_advisor_signals(self, query: str) -> Tuple[Optional[str], Optional[float], bool]:
+        """Detects advisor/what-if/goal/leak/forecast intents, cut percentage, and root-cause 'Why' flag."""
+        q = query.lower()
+        is_why = self._has_keyword(q, _WHY_KEYWORDS)
+
+        cut_pct: Optional[float] = None
+        m_pct = re.search(r"(\d+(?:[.,]\d+)?)\s*%", q)
+        if m_pct:
+            pct_val = float(m_pct.group(1).replace(",", "."))
+            if 1.0 <= pct_val <= 100.0:
+                cut_pct = pct_val
+        elif "một nửa" in q or "mot nua" in q or "giảm nửa" in q or "cắt nửa" in q or "half" in q:
+            cut_pct = 50.0
+
+        advisor_intent: Optional[str] = None
+        if self._has_keyword(q, _WHAT_IF_KEYWORDS):
+            advisor_intent = "what_if"
+            if cut_pct is None:
+                cut_pct = 50.0
+        elif self._has_keyword(q, _GOAL_KEYWORDS):
+            advisor_intent = "goal"
+        elif self._has_keyword(q, _LEAK_KEYWORDS):
+            advisor_intent = "leak"
+        elif self._has_keyword(q, _FORECAST_KEYWORDS):
+            advisor_intent = "forecast"
+
+        return advisor_intent, cut_pct, is_why
+
+    def extract_keywords_and_concepts(
+        self,
+        query: str,
+        target_categories: List[str],
+    ) -> Tuple[List[str], List[str], bool]:
+        """
+        Extracts merchant/brand keywords, proper-name search entities, and fuzzy semantic concepts.
+        Returns (search_keywords, semantic_concepts, use_keyword_filter).
+        """
+        q = query.lower()
+        q_no_examples = re.split(r"\b(?:như|ví dụ|chẳng hạn|for example|such as)\b", q, maxsplit=1)[0]
+
+        keywords: List[str] = []
+        concepts: List[str] = []
+        non_category_entities: List[str] = []
+
+        def _add_kw(term: str) -> None:
+            t = term.strip().lower()
+            if t and t not in keywords:
+                keywords.append(t)
+
+        # 1. Explicit quoted terms ("..." or '...')
+        for quoted in re.findall(r'["\']([^"\']{2,40})["\']', query):
+            cleaned = quoted.strip()
+            if cleaned:
+                _add_kw(cleaned)
+                non_category_entities.append(cleaned.lower())
+
+        # 2. Proper-name / person entity patterns (e.g. "liên quan đến Minh", "chuyển cho Lan")
+        person_patterns = [
+            r"(?:liên quan đến|lien quan den|liên quan tới|gửi cho|gui cho|chuyển cho|chuyen cho|nhận từ|nhan tu|trả cho|tra cho|với bạn|cho bạn|cho anh|cho chị)\s+([A-ZÀ-ỸĐ][a-zà-ỹđ]+(?:\s+[A-ZÀ-ỸĐ][a-zà-ỹđ]+){0,2})",
+            r"(?:related to|from|to)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,1})",
+        ]
+        for pat in person_patterns:
+            for m in re.finditer(pat, query):
+                candidate = m.group(1).strip()
+                cand_low = candidate.lower()
+                # Skip if it's a stopword, temporal phrase, or already a category/merchant
+                first_tok = cand_low.split()[0]
+                if (
+                    cand_low not in _PROPER_NAME_STOPWORDS
+                    and first_tok not in _PROPER_NAME_STOPWORDS
+                    and len(candidate) >= 2
+                ):
+                    _add_kw(candidate)
+                    non_category_entities.append(cand_low)
+
+        # 3. Semantic concepts (e.g., "cà phê / trà sữa" -> coffee_tea)
+        for concept_key, cfg in SEMANTIC_CONCEPTS.items():
+            for trig in cfg["triggers"]:
+                if self._has_keyword(q_no_examples, [trig]):
+                    if concept_key not in concepts:
+                        concepts.append(concept_key)
+                    _add_kw(trig)
+                    break
+
+        # 4. Known merchants / brands (sort longest first so "grabfood" beats "grab")
+        sorted_merchants = sorted(_KNOWN_MERCHANT_ALIASES.items(), key=lambda kv: len(kv[0]), reverse=True)
+        matched_spans: List[Tuple[int, int]] = []
+        for alias, canonical_kw in sorted_merchants:
+            pat = r"\b" + re.escape(alias) + r"\b" if not any(ord(c) > 127 for c in alias) else re.escape(alias)
+            for m in re.finditer(pat, q_no_examples):
+                s_idx, e_idx = m.start(), m.end()
+                if any(not (e_idx <= ms or s_idx >= me) for ms, me in matched_spans):
+                    continue
+                matched_spans.append((s_idx, e_idx))
+                _add_kw(canonical_kw)
+
+        # Decide whether SQL filtering should narrow down by keywords/concepts or keep full category totals.
+        has_broad_category = self._has_keyword(q_no_examples, list(_BROAD_CATEGORY_TERMS))
+
+        # Check if multiple categories are requested and at least one is a broad category without a merchant/concept
+        # Example: "Tháng 05/2026 tôi đi grab và ăn uống hết tổng cộng bao nhiêu tiền?"
+        use_keyword_filter = False
+        if non_category_entities:
+            # Explicit person/entity (e.g. "Minh") ALWAYS filters
+            use_keyword_filter = True
+        elif keywords or concepts:
+            # If query mentions specific merchant(s)/concept(s):
+            # - If NO broad category term was mentioned -> filter strictly (e.g. "đi Grab", "chi Shopee", "cà phê / trà sữa")
+            # - If a single category + merchant was mentioned like "mua sắm trên Shopee" -> filter by Shopee
+            # - If multiple categories AND a broad category term was mentioned (e.g. "đi grab và ăn uống") -> do NOT narrow away the broad category
+            if not has_broad_category:
+                use_keyword_filter = True
+            elif len(target_categories) <= 1 and any(
+                kw in _KNOWN_MERCHANT_ALIASES.values() for kw in keywords
+            ) and not any(
+                broad in q_no_examples
+                for broad in ("tiền nhà", "tiền trọ", "hóa đơn", "điện nước", "y tế", "giải trí")
+            ):
+                # e.g., "mua sắm trên Shopee" or "mua sắm Shopee và Uniqlo"
+                use_keyword_filter = True
+
+        return keywords, concepts, use_keyword_filter
+
+    def detect_intent(
+        self,
+        query: str,
+        scopes: List[TemporalScope],
+        *,
+        day_type: Optional[str] = None,
+        advisor_intent: Optional[str] = None,
+        top_n: Optional[int] = None,
+    ) -> Tuple[str, bool]:
         """
         Intent precedence (first match wins):
         1. Two or more explicit periods, or an explicit comparison marker -> comparison
         2. Strong anomaly vocabulary ("bất thường", "đột biến", ...)       -> anomaly_check
         3. Any other comparative word ("tăng", "giảm", "hơn", ...)         -> comparison
-        4. Superlatives ("lớn nhất", "cao nhất", ...)                      -> anomaly_check
+        4. Superlatives ("lớn nhất", "cao nhất", ...)                      -> anomaly_check (or metric_lookup for Top-N)
         5. Metric vocabulary ("bao nhiêu", "tổng", ...)                    -> metric_lookup
         6. Otherwise                                                       -> semantic_search
         """
         q = query.lower()
-        # Do not treat budget-cap comparisons ("so với hạn mức", "vs budget") as multi-period comparisons
+        # Do not treat budget-cap comparisons, amount-range comparisons ("lớn hơn 500k"),
+        # weekend-vs-weekday comparisons, or what-if cutbacks ("cắt giảm 50%") as multi-period MoM comparisons.
         q_cmp = re.sub(
             r"\b(?:so\s+với|so|với|hơn|compared?\s+to|vs\.?|versus)\s+(?:hạn\s+mức|ngân\s+sách|cap|budget|limit)\b",
             " ",
             q,
         )
+        q_cmp = re.sub(
+            r"\b(?:lớn\s+hơn|nhỏ\s+hơn|nhiều\s+hơn|ít\s+hơn|cao\s+hơn|thấp\s+hơn)\s+\d+(?:[.,]\d+)*\s*(?:k|nghìn|tr|triệu|vnđ|vnd|đ)?\b",
+            " ",
+            q_cmp,
+        )
+        q_cmp = re.sub(r"\b(?:cắt\s+giảm|nếu\s+giảm|giảm\s+bớt)\b", " ", q_cmp)
+
+        if day_type == "compare" and len(scopes) <= 1:
+            return "metric_lookup", False
+
+        if advisor_intent in ("what_if", "goal", "forecast", "leak") and len(scopes) <= 1:
+            if not self._has_keyword(q_cmp, _EXPLICIT_COMPARISON_KEYWORDS):
+                return "general_advice", False
 
         if len(scopes) > 1 or self._has_keyword(q_cmp, _EXPLICIT_COMPARISON_KEYWORDS) or re.search(r"\bvs\.?\b", q_cmp):
             return "comparison", True
@@ -823,6 +1372,9 @@ class VietnameseNormalizer:
 
         if self._has_keyword(q_cmp, _COMPARATIVE_KEYWORDS):
             return "comparison", True
+
+        if top_n is not None:
+            return "metric_lookup", False
 
         if self._has_keyword(q, _SUPERLATIVE_KEYWORDS):
             return "anomaly_check", False
@@ -834,9 +1386,23 @@ class VietnameseNormalizer:
 
     def normalize(self, query: str) -> NormalizedQuery:
         now = self.reference_time
-        scopes = self.parse_temporal_scopes(query, now=now)
+        scopes, has_explicit = self.parse_temporal_scopes_with_meta(query, now=now)
         categories = self.extract_categories(query)
-        intent, is_comparative = self.detect_intent(query, scopes)
+        min_amount, max_amount = self.extract_amount_range(query)
+        top_n = self.extract_top_n(query)
+        day_type = self.extract_day_type(query)
+        advisor_intent, what_if_cut_pct, is_why_query = self.extract_advisor_signals(query)
+        search_keywords, semantic_concepts, use_keyword_filter = self.extract_keywords_and_concepts(
+            query, categories
+        )
+
+        intent, is_comparative = self.detect_intent(
+            query,
+            scopes,
+            day_type=day_type,
+            advisor_intent=advisor_intent,
+            top_n=top_n,
+        )
 
         # If comparative but only 1 scope parsed (e.g. "so với tháng trước" when current month is implied)
         if is_comparative and len(scopes) == 1:
@@ -866,5 +1432,16 @@ class VietnameseNormalizer:
             intent=intent,  # type: ignore
             is_comparative=is_comparative,
             temporal_scopes=scopes,
+            has_explicit_temporal_scope=has_explicit,
             target_categories=categories,
+            search_keywords=search_keywords,
+            semantic_concepts=semantic_concepts,
+            min_amount=min_amount,
+            max_amount=max_amount,
+            top_n=top_n,
+            day_type=day_type,  # type: ignore
+            advisor_intent=advisor_intent,  # type: ignore
+            is_why_query=is_why_query,
+            what_if_cut_pct=what_if_cut_pct,
+            use_keyword_filter=use_keyword_filter,
         )

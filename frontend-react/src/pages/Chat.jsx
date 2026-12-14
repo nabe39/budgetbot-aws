@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import apiClient from '../api/client';
@@ -39,7 +40,10 @@ const getCategoryIcon = (category) => {
 function Chat() {
   const { user } = useAuth();
   const { t, getCategoryName, language } = useLanguage();
-  const [activeTab, setActiveTab] = useState('transaction'); // 'transaction' or 'chat'
+  const location = useLocation();
+  const navigate = useNavigate();
+  const initialNavTab = location.state?.activeTab === 'chat' || location.state?.initialPrompt ? 'chat' : 'transaction';
+  const [activeTab, setActiveTab] = useState(initialNavTab); // 'transaction' or 'chat'
 
   // Ask AI states
   const [chatInput, setChatInput] = useState('');
@@ -47,6 +51,12 @@ function Chat() {
     { sender: 'bot', text: t('chat.welcome_chat') }
   ]);
   const [chatLoading, setChatLoading] = useState(false);
+  const [dynamicSuggestions, setDynamicSuggestions] = useState([]);
+  const [appliedActions, setAppliedActions] = useState({});
+  const [applyingActionKey, setApplyingActionKey] = useState(null);
+  const handledPromptRef = useRef(null);
+  const chatHistoryRef = useRef(chatHistory);
+  chatHistoryRef.current = chatHistory;
 
   // Add Transaction states
   const [txnInput, setTxnInput] = useState('');
@@ -114,17 +124,38 @@ function Chat() {
     }
   }, [txnHistory, user]);
 
-  const sendMessage = async (overrideMsg = null) => {
-    if (activeTab === 'chat') {
+  // Fetch dynamic investigative prompt chips derived from the user's real financial data
+  useEffect(() => {
+    if (!user?.user_id) return;
+    let active = true;
+    apiClient
+      .get('/chat/suggestions', { params: { lang: language } })
+      .then((res) => {
+        if (active && Array.isArray(res.data?.suggestions)) {
+          setDynamicSuggestions(res.data.suggestions);
+        }
+      })
+      .catch(() => {
+        if (active) setDynamicSuggestions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, language]);
+
+  const sendMessage = async (overrideMsg = null, forceTab = null) => {
+    const targetTab = forceTab || activeTab;
+    if (targetTab === 'chat') {
       const msg = (typeof overrideMsg === 'string' ? overrideMsg : chatInput).trim();
       if (!msg) return;
+      const snapshotHistory = chatHistoryRef.current || [];
       setChatHistory(prev => [...prev, { sender: 'user', text: msg }]);
       if (typeof overrideMsg !== 'string') setChatInput('');
       setChatLoading(true);
       
       try {
         const historyPayload = [];
-        for (const h of chatHistory) {
+        for (const h of snapshotHistory) {
           if (h.status === 'error') {
             continue;
           }
@@ -151,6 +182,9 @@ function Chat() {
             metrics: res.data.metrics || null,
             verificationStatus: res.data.verification_status || null,
             faithfulnessScore: res.data.faithfulness_score ?? null,
+            summaryCards: res.data.summary_cards || [],
+            suggestedActions: res.data.suggested_actions || [],
+            followUpSuggestions: res.data.follow_up_suggestions || [],
           }
         ]);
       } catch (err) {
@@ -218,6 +252,56 @@ function Chat() {
       } finally {
         setTxnLoading(false);
       }
+    }
+  };
+
+  // Handle incoming "Ask AI Deeper" prompt routed from Coach.jsx
+  useEffect(() => {
+    const incomingPrompt = location.state?.initialPrompt;
+    if (!incomingPrompt || !user?.user_id) return;
+    if (handledPromptRef.current === incomingPrompt) return;
+    handledPromptRef.current = incomingPrompt;
+
+    setActiveTab('chat');
+    navigate(location.pathname, { replace: true, state: null });
+    if (location.state?.autoSend !== false) {
+      setTimeout(() => {
+        void sendMessage(incomingPrompt, 'chat');
+      }, 60);
+    } else {
+      setChatInput(incomingPrompt);
+    }
+  }, [location.state, user, navigate, location.pathname]);
+
+  const handleSuggestedAction = async (msgIndex, actionIdx, action) => {
+    if (!action || !action.type) return;
+    const actionKey = `${msgIndex}_${actionIdx}`;
+    const payload = action.payload || {};
+
+    if (action.type === 'set_cap' && payload.category && payload.amount) {
+      setApplyingActionKey(actionKey);
+      try {
+        await apiClient.post('/caps', {
+          category: payload.category,
+          amount: Number(payload.amount),
+        });
+        setAppliedActions((prev) => ({ ...prev, [actionKey]: true }));
+      } catch (err) {
+        window.alert(t('chat.action_cap_failed') + (err.response?.data?.detail || err.message));
+      } finally {
+        setApplyingActionKey(null);
+      }
+    } else if (action.type === 'filter_transactions') {
+      const qs = new URLSearchParams();
+      if (payload.category) qs.set('category', payload.category);
+      if (payload.search) qs.set('search', payload.search);
+      if (payload.month) qs.set('month', payload.month);
+      const queryStr = qs.toString();
+      navigate(queryStr ? `/transactions?${queryStr}` : '/transactions', {
+        state: { prefilter: payload },
+      });
+    } else if (action.type === 'open_goal_planner') {
+      navigate('/coach');
     }
   };
 
@@ -574,6 +658,127 @@ function Chat() {
                     >
                       {msg.text}
                     </ReactMarkdown>
+
+                    {/* Structured Summary KPI Cards */}
+                    {Array.isArray(msg.summaryCards) && msg.summaryCards.length > 0 && (
+                      <div style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                        gap: '0.55rem',
+                        marginTop: '0.45rem'
+                      }}>
+                        {msg.summaryCards.map((card, cIdx) => {
+                          const toneColors = card.tone === 'positive'
+                            ? { border: 'rgba(16, 185, 129, 0.3)', bg: 'rgba(16, 185, 129, 0.06)', val: '#047857' }
+                            : card.tone === 'danger'
+                            ? { border: 'rgba(239, 68, 68, 0.3)', bg: 'rgba(239, 68, 68, 0.06)', val: '#dc2626' }
+                            : card.tone === 'warning'
+                            ? { border: 'rgba(245, 158, 11, 0.32)', bg: 'rgba(245, 158, 11, 0.07)', val: '#b45309' }
+                            : { border: 'rgba(15, 23, 42, 0.09)', bg: 'rgba(248, 250, 252, 0.9)', val: 'var(--text-main)' };
+                          return (
+                            <div
+                              key={cIdx}
+                              style={{
+                                padding: '0.55rem 0.75rem',
+                                borderRadius: '11px',
+                                background: toneColors.bg,
+                                border: `1px solid ${toneColors.border}`,
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '2px'
+                              }}
+                            >
+                              <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+                                {card.label}
+                              </span>
+                              <strong style={{ fontSize: '0.96rem', color: toneColors.val }}>
+                                {card.value}
+                              </strong>
+                              {card.subtext && (
+                                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                  {card.subtext}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Suggested Executable Action Buttons */}
+                    {Array.isArray(msg.suggestedActions) && msg.suggestedActions.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginTop: '0.45rem' }}>
+                        {msg.suggestedActions.map((act, aIdx) => {
+                          const actionKey = `${i}_${aIdx}`;
+                          const isDone = Boolean(appliedActions[actionKey]);
+                          const isBusy = applyingActionKey === actionKey;
+                          const icon = act.type === 'set_cap'
+                            ? (isDone ? 'fa-circle-check' : 'fa-shield-halved')
+                            : act.type === 'filter_transactions'
+                            ? 'fa-filter'
+                            : 'fa-bullseye';
+                          return (
+                            <button
+                              key={aIdx}
+                              type="button"
+                              disabled={isBusy || isDone}
+                              onClick={() => handleSuggestedAction(i, aIdx, act)}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.38rem',
+                                padding: '0.36rem 0.72rem',
+                                borderRadius: '9px',
+                                border: isDone
+                                  ? '1px solid rgba(16, 185, 129, 0.35)'
+                                  : '1px solid rgba(37, 99, 235, 0.28)',
+                                background: isDone
+                                  ? 'rgba(16, 185, 129, 0.12)'
+                                  : 'rgba(37, 99, 235, 0.08)',
+                                color: isDone ? '#047857' : 'var(--primary-dark)',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                cursor: isDone ? 'default' : 'pointer',
+                                transition: 'all 0.15s ease'
+                              }}
+                            >
+                              <i className={`fa-solid ${icon}`}></i>
+                              <span>{isDone ? t('chat.action_cap_applied') : act.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Contextual Follow-up Chips */}
+                    {Array.isArray(msg.followUpSuggestions) && msg.followUpSuggestions.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem', marginTop: '0.45rem' }}>
+                        <span style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                          {t('chat.follow_up_title')}
+                        </span>
+                        {msg.followUpSuggestions.map((fq, fIdx) => (
+                          <button
+                            key={fIdx}
+                            type="button"
+                            disabled={currentLoading}
+                            onClick={() => sendMessage(fq, 'chat')}
+                            style={{
+                              padding: '0.26rem 0.65rem',
+                              borderRadius: '999px',
+                              border: '1px solid rgba(15, 23, 42, 0.12)',
+                              background: 'rgba(255, 255, 255, 0.9)',
+                              color: 'var(--text-main)',
+                              fontSize: '0.76rem',
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <i className="fa-solid fa-turn-up" style={{ marginRight: '5px', fontSize: '0.68rem', color: 'var(--primary)', transform: 'rotate(90deg)' }}></i>
+                            {fq}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
                     {(msg.verificationStatus || (msg.evidence && msg.evidence.length > 0)) && (() => {
                       const status = msg.verificationStatus || 'passed';
@@ -1105,32 +1310,43 @@ function Chat() {
         )}
       </div>
 
-      {activeTab === 'chat' && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.75rem' }}>
-          {[t('chat.quick_q1'), t('chat.quick_q2'), t('chat.quick_q3'), t('chat.quick_q4')].map((q) => (
-            <button
-              key={q}
-              type="button"
-              disabled={currentLoading}
-              onClick={() => sendMessage(q)}
-              style={{
-                padding: '0.35rem 0.75rem',
-                borderRadius: '999px',
-                border: '1px solid rgba(37, 99, 235, 0.22)',
-                background: 'rgba(255, 255, 255, 0.75)',
-                color: 'var(--primary-dark)',
-                fontSize: '0.8rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <i className="fa-solid fa-sparkles" style={{ marginRight: '5px', fontSize: '0.72rem', color: 'var(--primary)' }}></i>
-              {q}
-            </button>
-          ))}
-        </div>
-      )}
+      {activeTab === 'chat' && (() => {
+        const chips = dynamicSuggestions.length > 0
+          ? dynamicSuggestions.map((s) => s.text)
+          : [t('chat.quick_q1'), t('chat.quick_q2'), t('chat.quick_q3'), t('chat.quick_q4')];
+        return (
+          <div style={{ marginBottom: '0.75rem' }}>
+            <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '0.4rem' }}>
+              <i className="fa-solid fa-wand-magic-sparkles" style={{ marginRight: '5px', color: 'var(--primary)' }}></i>
+              {t('chat.suggestions_label')}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+              {chips.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  disabled={currentLoading}
+                  onClick={() => sendMessage(q, 'chat')}
+                  style={{
+                    padding: '0.35rem 0.75rem',
+                    borderRadius: '999px',
+                    border: '1px solid rgba(37, 99, 235, 0.22)',
+                    background: 'rgba(255, 255, 255, 0.75)',
+                    color: 'var(--primary-dark)',
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  <i className="fa-solid fa-sparkles" style={{ marginRight: '5px', fontSize: '0.72rem', color: 'var(--primary)' }}></i>
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
       
       <div className="chat-input" style={{display: 'flex', gap: '0.5rem', alignItems: 'flex-end'}}>
         <textarea

@@ -501,6 +501,33 @@ def chat(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/chat/suggestions")
+def chat_suggestions(
+    lang: str = "vi",
+    user_id: str = Depends(get_current_user),
+) -> dict:
+    """Return personalized investigative prompt chips derived from the user's real financial signals."""
+    if rag_service is not None:
+        return {"suggestions": rag_service.get_dynamic_suggestions(user_id, lang=lang)}
+    is_en = str(lang or "vi").strip().lower().startswith("en")
+    defaults = (
+        [
+            {"text": "What are my top 5 largest expenses this quarter?", "tag": "top_n"},
+            {"text": "Do I spend more on weekends or weekdays?", "tag": "habit"},
+            {"text": "How much did I spend on coffee / milk tea in the last 3 months?", "tag": "semantic"},
+            {"text": "Were there any Food expenses over 500k last week?", "tag": "filter"},
+        ]
+        if is_en
+        else [
+            {"text": "Top 5 khoản chi lớn nhất quý này là gì?", "tag": "top_n"},
+            {"text": "Cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?", "tag": "habit"},
+            {"text": "3 tháng gần đây tôi tốn bao nhiêu cho cà phê / trà sữa?", "tag": "semantic"},
+            {"text": "Tuần rồi có khoản Ăn uống nào trên 500k không?", "tag": "filter"},
+        ]
+    )
+    return {"suggestions": defaults}
+
+
 @app.post("/chat/transaction")
 def chat_transaction(
     request: ChatRequest,

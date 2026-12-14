@@ -9,7 +9,9 @@ from collections import defaultdict
 from datetime import datetime
 import inspect
 import logging
+import math
 import os
+import re
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from pfm_rag.adapters.db import DatabaseAdapter, SQLiteDatabaseAdapter
@@ -31,7 +33,14 @@ from pfm_rag.adapters.vector import (
 )
 from pfm_rag.aggregator import AggregationEngine, format_currency_vn
 from pfm_rag.anomaly import AnomalyDetector
-from pfm_rag.normalizer import VietnameseNormalizer, get_month_range
+from pfm_rag.normalizer import (
+    SEMANTIC_CONCEPTS,
+    VietnameseNormalizer,
+    _parse_vn_amount,
+    get_month_range,
+    strip_vietnamese_diacritics,
+)
+from pfm_rag.rewriter import MultiTurnQueryRewriter
 from pfm_rag.schema import (
     AggregatedChunk,
     AnomalyReport,
@@ -62,6 +71,62 @@ def _is_monthly_period_key(period_key: str) -> bool:
     return len(period_key) == 7 and period_key[4] == "-" and period_key[:4].isdigit() and period_key[5:].isdigit()
 
 
+def _months_in_range(start_date: datetime, end_date: datetime) -> List[str]:
+    """Lists YYYY-MM keys spanned by [start_date, end_date], capped at 24 months."""
+    y, m = start_date.year, start_date.month
+    end_y, end_m = end_date.year, end_date.month
+    keys: List[str] = []
+    while (y, m) <= (end_y, end_m) and len(keys) < 24:
+        keys.append(f"{y:04d}-{m:02d}")
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+    return keys
+
+
+def _merchant_label(tx: Transaction) -> str:
+    raw = (tx.description or tx.category or "Khác").strip()
+    return raw[:60] if len(raw) > 60 else raw
+
+
+def _merchant_group_key(tx: Transaction) -> str:
+    norm = strip_vietnamese_diacritics(tx.description or tx.category or "khac")
+    # Strip trailing dates/numbers so "Grab di lam 10/05" & "Grab di lam 12/05" group together
+    norm = re.sub(r"\b\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?\b", " ", norm)
+    norm = re.sub(r"\b(?:ngay|thang)\s*\d+\b", " ", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    return norm or strip_vietnamese_diacritics(tx.category)
+
+
+def _is_english_query(text: str) -> bool:
+    q = text.lower()
+    vi_markers = (
+        "tôi", "tháng", "tuần", "quý", "năm", "bao nhiêu", "chi tiêu", "thu nhập",
+        "ăn uống", "di chuyển", "mua sắm", "cuối tuần", "ngày thường", "tại sao",
+        "mục tiêu", "nếu cắt", "liệt kê", "còn ", "thì sao",
+    )
+    if any(m in q for m in vi_markers):
+        return False
+    en_markers = ("how much", "what ", "which ", "compare", "weekend", "weekday", "top ", "spend", "spent", "budget", "goal")
+    return any(m in q for m in en_markers)
+
+
+def _extract_adhoc_goal_amount(text: str) -> Optional[float]:
+    """Extracts an ad-hoc target amount from goal questions like 'mục tiêu Mua Laptop 20 triệu'."""
+    q = text.lower()
+    m = re.search(
+        r"(\d+(?:[.,]\d{3})*(?:[.,]\d+)?)\s*(k|nghìn|nghin|tr|triệu|trieu|tỷ|ty|vnđ|vnd|đồng|m)\b",
+        q,
+    )
+    if not m:
+        return None
+    val = _parse_vn_amount(m.group(1), m.group(2))
+    if val is not None and val >= 100_000:
+        return val
+    return None
+
+
 class BudgetRAGEngine:
     """
     Unified entrypoint for personal expense RAG, anomaly detection, and verification.
@@ -78,11 +143,13 @@ class BudgetRAGEngine:
         reference_time: Optional[datetime] = None,
         allow_mock_fallback: Optional[bool] = None,
         budget_caps_provider: Optional[Callable[[str], Dict[str, float]]] = None,
+        advisor_context_provider: Optional[Callable[[str, Optional[str]], Dict[str, Any]]] = None,
     ):
         self.normalizer = normalizer or VietnameseNormalizer(reference_time=reference_time)
         self.anomaly_detector = anomaly_detector or AnomalyDetector()
         self.db = db_adapter or SQLiteDatabaseAdapter()
         self.budget_caps_provider = budget_caps_provider
+        self.advisor_context_provider = advisor_context_provider
 
         if allow_mock_fallback is None:
             allow_mock_fallback = os.getenv("PFM_RAG_ALLOW_MOCK", "true").strip().lower() not in (
@@ -193,9 +260,12 @@ class BudgetRAGEngine:
             return
 
         if touched_categories is None:
-            # Full month aggregation (e.g., unknown touched set)
+            # Full month aggregation (e.g., unknown touched set / host app sync)
             month_chunks = AggregationEngine.aggregate_month(user_id, period, month_txs)
             self.vector_store.upsert_chunks(user_id, month_chunks)
+            tx_chunks = AggregationEngine.generate_transaction_chunks(user_id, month_txs)
+            if tx_chunks:
+                self.vector_store.upsert_transaction_chunks(user_id, tx_chunks)
             return
 
         # Targeted update: Overview chunk + ONLY touched expense categories
@@ -242,6 +312,9 @@ class BudgetRAGEngine:
         if not chunks:
             return 0
         self.vector_store.upsert_chunks(user_id, chunks)
+        tx_chunks = AggregationEngine.generate_transaction_chunks(user_id, txs)
+        if tx_chunks:
+            self.vector_store.upsert_transaction_chunks(user_id, tx_chunks)
         return len(chunks)
 
     def sync_transactions(self, user_id: str, transactions: List[Transaction]) -> int:
@@ -290,6 +363,11 @@ class BudgetRAGEngine:
                 touched_categories=touched_by_period[period],
             )
 
+        # 3. Upsert transaction/merchant-level semantic chunks for fuzzy retrieval
+        tx_chunks = AggregationEngine.generate_transaction_chunks(user_id, transactions)
+        if tx_chunks:
+            self.vector_store.upsert_transaction_chunks(user_id, tx_chunks)
+
         return len(transactions)
 
     def handle_category_correction(
@@ -324,6 +402,7 @@ class BudgetRAGEngine:
                 touched.add(old_category)
 
         self._reindex_period(user_id, period, touched_categories=touched)
+        self.vector_store.update_transaction_chunk_category(user_id, transaction_id, new_category)
         return True
 
     def delete_transaction(self, user_id: str, transaction_id: str) -> bool:
@@ -342,6 +421,7 @@ class BudgetRAGEngine:
         period = target.date.strftime("%Y-%m")
         touched = {target.category} if not target.is_income else set()
         self._reindex_period(user_id, period, touched_categories=touched)
+        self.vector_store.delete_transaction_chunk(user_id, transaction_id)
         return True
 
     def detect_anomalies(self, user_id: str, period: Optional[str] = None) -> List[AnomalyReport]:
@@ -424,6 +504,736 @@ class BudgetRAGEngine:
             )
             return []
 
+    def _expand_keywords(self, norm_query: NormalizedQuery) -> List[str]:
+        """Combines explicit merchant/entity keywords with semantic concept expansion terms."""
+        terms: List[str] = []
+        for kw in norm_query.search_keywords:
+            if kw and kw not in terms:
+                terms.append(kw)
+        for concept in norm_query.semantic_concepts:
+            cfg = SEMANTIC_CONCEPTS.get(concept) or {}
+            for exp in cfg.get("expansions", []):
+                if exp and exp not in terms:
+                    terms.append(exp)
+        return terms
+
+    def _safe_tx_vector_query(
+        self,
+        user_id: str,
+        query_text: str,
+        *,
+        top_k: int = 30,
+        categories: Optional[List[str]] = None,
+        periods: Optional[List[str]] = None,
+        max_distance: float = 0.48,
+        query_embedding: Optional[List[float]] = None,
+    ) -> List[str]:
+        """
+        Path B (Transaction-level Vector Search): finds fuzzy semantic candidate IDs
+        from ChromaDB `tx_collection` ONLY when real embeddings are active.
+        """
+        if self.is_using_mock_embeddings:
+            return []
+        try:
+            matches = self.vector_store.query_transactions(
+                user_id,
+                query_text,
+                top_k=top_k,
+                categories=categories,
+                periods=periods,
+                max_distance=max_distance,
+                query_embedding=query_embedding,
+            )
+            return [tx_id for tx_id, _dist in matches if tx_id]
+        except VectorDimensionMismatchError:
+            raise
+        except ProviderError as exc:
+            logger.warning("Non-fatal tx vector query failure (using SQL keyword filter): %s", exc)
+            return []
+        except Exception as exc:
+            logger.debug("Non-fatal tx vector query error: %s", exc)
+            return []
+
+    def _resolve_hybrid_scope(
+        self,
+        user_id: str,
+        scope: Any,
+        norm_query: NormalizedQuery,
+        target_cats: Optional[List[str]],
+        query_embedding: Optional[List[float]] = None,
+    ) -> Tuple[Dict[str, Any], List[Transaction], Dict[str, Dict[str, Any]]]:
+        """
+        Executes Dual-Level Hybrid Retrieval (Path A SQL filter + Path B Transaction Vector Search)
+        and deterministic SQL re-aggregation for a single TemporalScope.
+        """
+        day_filter = norm_query.day_type if norm_query.day_type in ("weekend", "weekday") else None
+        effective_query_text = norm_query.rewritten_query or norm_query.original_query
+
+        # When filtering by semantic concept (e.g., coffee_tea) without an explicit Transfer/etc. category,
+        # search across ALL categories so 'Cafe Highland' under Entertainment/Giải trí AND 'Highlands' under Food both match.
+        kw_cat_filter: Optional[List[str]] = target_cats
+        if norm_query.use_keyword_filter and norm_query.semantic_concepts:
+            kw_cat_filter = None
+
+        matched_ids: Optional[List[str]] = None
+        expanded_keywords = self._expand_keywords(norm_query) if norm_query.use_keyword_filter else []
+
+        if norm_query.use_keyword_filter and expanded_keywords:
+            # Path A: Exact/diacritic-insensitive SQL keyword & concept match
+            sql_matches = self.db.get_transactions(
+                user_id,
+                start_date=scope.start_date,
+                end_date=scope.end_date,
+                categories=kw_cat_filter,
+                keywords=expanded_keywords,
+                min_amount=norm_query.min_amount,
+                max_amount=norm_query.max_amount,
+                day_type=day_filter,
+            )
+            union_ids: Set[str] = {t.id for t in sql_matches}
+
+            # Path B: Fuzzy semantic vector search (only with real embeddings)
+            vec_periods = _months_in_range(scope.start_date, scope.end_date)
+            vec_ids = self._safe_tx_vector_query(
+                user_id,
+                effective_query_text,
+                top_k=30,
+                categories=kw_cat_filter,
+                periods=vec_periods if len(vec_periods) <= 12 else None,
+                query_embedding=query_embedding,
+            )
+            union_ids.update(vec_ids)
+            matched_ids = sorted(union_ids)
+
+            # Re-aggregate strictly via SQL / DatabaseAdapter using the verified candidate IDs
+            metrics = self.db.compute_period_metrics(
+                user_id,
+                scope.start_date,
+                scope.end_date,
+                categories=kw_cat_filter,
+                transaction_ids=matched_ids,
+                min_amount=norm_query.min_amount,
+                max_amount=norm_query.max_amount,
+                day_type=day_filter,
+            )
+            period_txs = self.db.get_transactions(
+                user_id,
+                start_date=scope.start_date,
+                end_date=scope.end_date,
+                categories=kw_cat_filter,
+                transaction_ids=matched_ids,
+                min_amount=norm_query.min_amount,
+                max_amount=norm_query.max_amount,
+                day_type=day_filter,
+                order_by="amount_desc" if norm_query.top_n else "date_desc",
+            )
+        else:
+            metrics = self.db.compute_period_metrics(
+                user_id,
+                scope.start_date,
+                scope.end_date,
+                categories=target_cats,
+                min_amount=norm_query.min_amount,
+                max_amount=norm_query.max_amount,
+                day_type=day_filter,
+            )
+            period_txs = self.db.get_transactions(
+                user_id,
+                start_date=scope.start_date,
+                end_date=scope.end_date,
+                categories=target_cats,
+                min_amount=norm_query.min_amount,
+                max_amount=norm_query.max_amount,
+                day_type=day_filter,
+                order_by="amount_desc" if norm_query.top_n else "date_desc",
+            )
+
+        # Deterministic merchant/description breakdown for expenses
+        merchant_groups: Dict[str, Dict[str, Any]] = {}
+        for tx in period_txs:
+            if tx.is_income:
+                continue
+            gkey = _merchant_group_key(tx)
+            entry = merchant_groups.get(gkey)
+            if entry is None:
+                merchant_groups[gkey] = {
+                    "label": _merchant_label(tx),
+                    "total": round(tx.amount, 2),
+                    "count": 1,
+                    "category": tx.category,
+                }
+            else:
+                entry["total"] = round(entry["total"] + tx.amount, 2)
+                entry["count"] += 1
+
+        sorted_merchants = dict(
+            sorted(merchant_groups.items(), key=lambda kv: kv[1]["total"], reverse=True)[:10]
+        )
+        return metrics, period_txs, sorted_merchants
+
+    @staticmethod
+    def _compute_root_cause_drivers(
+        txs_curr: List[Transaction],
+        txs_prev: List[Transaction],
+    ) -> List[Dict[str, Any]]:
+        """Computes merchant/description-level deltas explaining WHY period A changed vs period B."""
+        curr_map: Dict[str, Dict[str, Any]] = {}
+        for t in txs_curr:
+            if t.is_income:
+                continue
+            k = _merchant_group_key(t)
+            if k not in curr_map:
+                curr_map[k] = {"label": _merchant_label(t), "category": t.category, "curr": 0.0, "curr_count": 0}
+            curr_map[k]["curr"] = round(curr_map[k]["curr"] + t.amount, 2)
+            curr_map[k]["curr_count"] += 1
+
+        prev_map: Dict[str, Dict[str, Any]] = {}
+        for t in txs_prev:
+            if t.is_income:
+                continue
+            k = _merchant_group_key(t)
+            if k not in prev_map:
+                prev_map[k] = {"label": _merchant_label(t), "category": t.category, "prev": 0.0, "prev_count": 0}
+            prev_map[k]["prev"] = round(prev_map[k]["prev"] + t.amount, 2)
+            prev_map[k]["prev_count"] += 1
+
+        drivers: List[Dict[str, Any]] = []
+        all_keys = set(curr_map.keys()) | set(prev_map.keys())
+        for k in all_keys:
+            c_info = curr_map.get(k)
+            p_info = prev_map.get(k)
+            curr_amt = c_info["curr"] if c_info else 0.0
+            prev_amt = p_info["prev"] if p_info else 0.0
+            delta = round(curr_amt - prev_amt, 2)
+            if abs(delta) <= 0.0:
+                continue
+            drivers.append(
+                {
+                    "merchant": (c_info or p_info)["label"],  # type: ignore[index]
+                    "category": (c_info or p_info)["category"],  # type: ignore[index]
+                    "current_amount": curr_amt,
+                    "previous_amount": prev_amt,
+                    "delta": delta,
+                    "current_count": c_info["curr_count"] if c_info else 0,
+                    "previous_count": p_info["prev_count"] if p_info else 0,
+                }
+            )
+        drivers.sort(key=lambda d: abs(d["delta"]), reverse=True)
+        return drivers[:5]
+
+    def _enrich_with_advisor_context(
+        self,
+        user_id: str,
+        norm_query: NormalizedQuery,
+        primary_scope: Any,
+        metrics: Dict[str, Any],
+        period_txs: List[Transaction],
+        context_lines: List[str],
+    ) -> None:
+        """
+        Path C (Advisor Context Adapter): reads deterministic forecast, recurring leaks,
+        and saved savings goals from advisor.py / goals.py and runs exact What-if math.
+        """
+        if norm_query.advisor_intent is None:
+            return
+
+        advisor_data: Dict[str, Any] = {}
+        if self.advisor_context_provider is not None:
+            target_month = (
+                primary_scope.period_key
+                if _is_monthly_period_key(primary_scope.period_key)
+                else None
+            )
+            try:
+                advisor_data = self.advisor_context_provider(user_id, target_month) or {}
+            except Exception as exc:
+                logger.warning("Failed to fetch advisor context for user '%s': %s", user_id, exc)
+                advisor_data = {}
+
+        forecast = advisor_data.get("forecast") or {}
+        goals = advisor_data.get("goals") or []
+        leaks = forecast.get("recurring_leaks") or []
+        baseline = forecast.get("baseline") or {}
+
+        # Derive monthly surplus from advisor forecast/baseline, falling back to SQL metrics
+        baseline_surplus = float(baseline.get("avg_net") or 0.0)
+        projected_net = float(forecast.get("projected_net") or 0.0)
+        current_surplus = (
+            baseline_surplus
+            if baseline_surplus != 0.0
+            else (projected_net if projected_net != 0.0 else float(metrics.get("net_savings") or 0.0))
+        )
+
+        context_lines.append("\n### MỤC TIÊU, DỰ BÁO & RÒ RỈ CHI TIÊU (ADVISOR & GOALS CONTEXT):")
+
+        if forecast:
+            advisor_forecast_summary = {
+                "month": forecast.get("month"),
+                "daily_burn_rate": float(forecast.get("daily_burn_rate") or 0.0),
+                "current_expense": float(forecast.get("current_expense") or 0.0),
+                "projected_expense": float(forecast.get("projected_expense") or 0.0),
+                "projected_net": projected_net,
+                "baseline_avg_net": baseline_surplus,
+                "days_elapsed": int(forecast.get("days_elapsed") or 0),
+                "days_remaining": int(forecast.get("days_remaining") or 0),
+            }
+            metrics["advisor_forecast"] = advisor_forecast_summary
+            context_lines.append(
+                f"- Dự báo tháng {forecast.get('month', primary_scope.period_key)}: "
+                f"Tốc độ chi {format_currency_vn(advisor_forecast_summary['daily_burn_rate'])}/ngày | "
+                f"Dự kiến tổng chi cuối tháng {format_currency_vn(advisor_forecast_summary['projected_expense'])} | "
+                f"Dự kiến số dư cuối tháng {format_currency_vn(projected_net)} | "
+                f"Thặng dư TB 3 tháng {format_currency_vn(baseline_surplus)}/tháng"
+            )
+            at_risk_caps = [
+                c
+                for c in (forecast.get("cap_forecasts") or [])
+                if c.get("status") in ("at_risk", "exceeded", "warning")
+            ]
+            if at_risk_caps:
+                metrics["at_risk_caps"] = at_risk_caps
+                for c in at_risk_caps[:4]:
+                    context_lines.append(
+                        f"  + Hạn mức rủi ro [{c.get('category')}]: Đã chi {format_currency_vn(float(c.get('spent', 0)))} / "
+                        f"Hạn mức {format_currency_vn(float(c.get('cap', 0)))} | "
+                        f"Dự kiến cuối tháng {format_currency_vn(float(c.get('projected_spend', 0)))} ({c.get('projected_pct', 0)}%)"
+                    )
+
+        if leaks:
+            top_leaks = leaks[:5]
+            metrics["recurring_leaks"] = top_leaks
+            total_leak_monthly = round(sum(float(lk.get("total_amount") or 0.0) for lk in leaks), 2)
+            metrics["total_recurring_leaks_monthly"] = total_leak_monthly
+            context_lines.append(
+                f"- Rò rỉ chi tiêu lặp lại phát hiện ({len(leaks)} nhóm, tổng {format_currency_vn(total_leak_monthly)}/tháng):"
+            )
+            for lk in top_leaks:
+                context_lines.append(
+                    f"  + {lk.get('pattern')} ({lk.get('category')}): {lk.get('count')} lần, "
+                    f"tổng {format_currency_vn(float(lk.get('total_amount', 0)))}/tháng "
+                    f"(~{format_currency_vn(float(lk.get('annualized_impact', 0)))}/năm)"
+                )
+
+        # Evaluate saved goals + any ad-hoc goal amount mentioned in the user's question
+        evaluated_goals: List[Dict[str, Any]] = []
+        q_norm = strip_vietnamese_diacritics(norm_query.original_query)
+        matched_goal: Optional[Dict[str, Any]] = None
+
+        for g in goals:
+            g_target = float(g.get("target_amount") or 0.0)
+            g_months = max(1, int(g.get("target_months") or 1))
+            g_req = round(g_target / g_months, 2)
+            months_at_pace = math.ceil(g_target / current_surplus) if current_surplus > 0 else None
+            feasible = current_surplus >= g_req
+            gap = round(max(0.0, g_req - max(0.0, current_surplus)), 2)
+            g_entry = {
+                "id": g.get("id"),
+                "name": g.get("name"),
+                "target_amount": g_target,
+                "target_months": g_months,
+                "monthly_required": g_req,
+                "current_monthly_surplus": round(current_surplus, 2),
+                "monthly_gap": gap,
+                "feasible_at_current_pace": feasible,
+                "months_at_current_pace": months_at_pace,
+            }
+            evaluated_goals.append(g_entry)
+            g_name_norm = strip_vietnamese_diacritics(str(g.get("name") or ""))
+            if g_name_norm and any(tok in q_norm for tok in g_name_norm.split() if len(tok) >= 3):
+                matched_goal = g_entry
+
+        adhoc_amount = _extract_adhoc_goal_amount(norm_query.original_query)
+        if adhoc_amount is not None and not any(
+            abs(g["target_amount"] - adhoc_amount) <= 1000.0 for g in evaluated_goals
+        ):
+            months_at_pace = math.ceil(adhoc_amount / current_surplus) if current_surplus > 0 else None
+            adhoc_entry = {
+                "name": "Mục tiêu trong câu hỏi",
+                "target_amount": adhoc_amount,
+                "target_months": months_at_pace or 12,
+                "monthly_required": round(adhoc_amount / (months_at_pace or 12), 2),
+                "current_monthly_surplus": round(current_surplus, 2),
+                "monthly_gap": round(max(0.0, (adhoc_amount / (months_at_pace or 12)) - max(0.0, current_surplus)), 2),
+                "feasible_at_current_pace": current_surplus > 0,
+                "months_at_current_pace": months_at_pace,
+            }
+            evaluated_goals.insert(0, adhoc_entry)
+            matched_goal = adhoc_entry
+
+        if evaluated_goals:
+            metrics["goals"] = evaluated_goals
+            context_lines.append("- Đánh giá mục tiêu tiết kiệm:")
+            for ge in evaluated_goals[:4]:
+                pace_txt = (
+                    f"cần khoảng {ge['months_at_current_pace']} tháng với thặng dư hiện tại"
+                    if ge["months_at_current_pace"] is not None
+                    else "chưa có thặng dư dương để tích lũy"
+                )
+                context_lines.append(
+                    f"  + {ge['name']}: Mục tiêu {format_currency_vn(ge['target_amount'])} "
+                    f"(cần {format_currency_vn(ge['monthly_required'])}/tháng trong {ge['target_months']} tháng | "
+                    f"thặng dư hiện tại {format_currency_vn(ge['current_monthly_surplus'])}/tháng | "
+                    f"thiếu {format_currency_vn(ge['monthly_gap'])}/tháng | {pace_txt})"
+                )
+
+        # Deterministic What-if Simulator
+        if norm_query.advisor_intent == "what_if":
+            cut_pct = float(norm_query.what_if_cut_pct or 50.0)
+            target_spend = 0.0
+            target_label = "các khoản rò rỉ lặp lại"
+
+            if norm_query.use_keyword_filter or norm_query.semantic_concepts:
+                # Target spend comes directly from the matched merchant/concept transactions
+                target_spend = float(metrics.get("total_expense") or 0.0)
+                kws = norm_query.search_keywords or norm_query.semantic_concepts
+                target_label = ", ".join(kws)
+            elif leaks:
+                target_spend = round(sum(float(lk.get("total_amount") or 0.0) for lk in leaks), 2)
+            else:
+                target_spend = float(metrics.get("total_expense") or 0.0)
+                target_label = ", ".join(norm_query.target_categories) or "tổng chi tiêu kỳ này"
+
+            # Normalize to monthly basis if scope spans multiple months
+            n_months_span = max(1, len(_months_in_range(primary_scope.start_date, primary_scope.end_date)))
+            monthly_target_spend = round(target_spend / n_months_span, 2)
+            monthly_savings_gain = round(monthly_target_spend * (cut_pct / 100.0), 2)
+            annual_savings_gain = round(monthly_savings_gain * 12.0, 2)
+            new_monthly_surplus = round(current_surplus + monthly_savings_gain, 2)
+
+            primary_goal = matched_goal or (evaluated_goals[0] if evaluated_goals else None)
+            what_if_metrics: Dict[str, Any] = {
+                "cut_pct": cut_pct,
+                "target_label": target_label,
+                "monthly_target_spend": monthly_target_spend,
+                "monthly_savings_gain": monthly_savings_gain,
+                "annual_savings_gain": annual_savings_gain,
+                "current_monthly_surplus": round(current_surplus, 2),
+                "new_monthly_surplus": new_monthly_surplus,
+            }
+
+            if primary_goal and primary_goal["target_amount"] > 0:
+                g_amt = primary_goal["target_amount"]
+                months_before = math.ceil(g_amt / current_surplus) if current_surplus > 0 else None
+                months_after = math.ceil(g_amt / new_monthly_surplus) if new_monthly_surplus > 0 else None
+                months_saved = (
+                    max(0, months_before - months_after)
+                    if (months_before is not None and months_after is not None)
+                    else None
+                )
+                what_if_metrics["goal_name"] = primary_goal["name"]
+                what_if_metrics["goal_target_amount"] = g_amt
+                what_if_metrics["months_before"] = months_before
+                what_if_metrics["months_after"] = months_after
+                what_if_metrics["months_saved"] = months_saved
+
+            metrics["what_if"] = what_if_metrics
+            context_lines.append("\n### MÔ PHỎNG KỊCH BẢN WHAT-IF (DETERMINISTIC SIMULATION):")
+            context_lines.append(
+                f"- Nếu cắt giảm {cut_pct:.0f}% nhóm [{target_label}] "
+                f"(mức chi hiện tại {format_currency_vn(monthly_target_spend)}/tháng): "
+                f"dư thêm {format_currency_vn(monthly_savings_gain)}/tháng "
+                f"(~{format_currency_vn(annual_savings_gain)}/năm)."
+            )
+            context_lines.append(
+                f"- Thặng dư mỗi tháng tăng từ {format_currency_vn(current_surplus)} "
+                f"lên {format_currency_vn(new_monthly_surplus)}."
+            )
+            if "goal_name" in what_if_metrics:
+                mb = what_if_metrics.get("months_before")
+                ma = what_if_metrics.get("months_after")
+                ms = what_if_metrics.get("months_saved")
+                if mb is not None and ma is not None:
+                    context_lines.append(
+                        f"- Tác động lên mục tiêu [{what_if_metrics['goal_name']}] "
+                        f"({format_currency_vn(what_if_metrics['goal_target_amount'])}): "
+                        f"thời gian hoàn thành rút ngắn từ {mb} tháng xuống {ma} tháng (rút ngắn {ms} tháng)."
+                    )
+                elif ma is not None:
+                    context_lines.append(
+                        f"- Tác động lên mục tiêu [{what_if_metrics['goal_name']}]: "
+                        f"giúp bạn bắt đầu tích lũy dương và đạt mục tiêu sau khoảng {ma} tháng."
+                    )
+
+    @staticmethod
+    def _build_structured_ui_payloads(
+        norm_query: NormalizedQuery,
+        metrics: Dict[str, Any],
+        evidence: List[Transaction],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+        """
+        Generates deterministic Web UI cards, executable actions, and follow-up chips
+        from verified metrics (kept optional so Mobile clients remain 100% backward compatible).
+        """
+        is_en = _is_english_query(norm_query.original_query)
+        summary_cards: List[Dict[str, Any]] = []
+        suggested_actions: List[Dict[str, Any]] = []
+        follow_ups: List[str] = []
+
+        primary_scope = norm_query.temporal_scopes[0] if norm_query.temporal_scopes else None
+        primary_month = (
+            primary_scope.period_key
+            if primary_scope and _is_monthly_period_key(primary_scope.period_key)
+            else None
+        )
+        primary_cat = norm_query.target_categories[0] if norm_query.target_categories else None
+        primary_kw = norm_query.search_keywords[0] if norm_query.search_keywords else None
+
+        # ---- 1. Summary Cards (2-3 highlight KPIs) ----
+        if "what_if" in metrics:
+            wi = metrics["what_if"]
+            summary_cards.append(
+                {
+                    "label": "Monthly Savings Gain" if is_en else "Dư thêm / tháng",
+                    "value": f"+{format_currency_vn(wi['monthly_savings_gain'])}",
+                    "subtext": f"{wi['cut_pct']:.0f}% ({wi['target_label']})",
+                    "tone": "positive",
+                }
+            )
+            summary_cards.append(
+                {
+                    "label": "New Monthly Surplus" if is_en else "Thặng dư mới / tháng",
+                    "value": format_currency_vn(wi["new_monthly_surplus"]),
+                    "subtext": f"~{format_currency_vn(wi['annual_savings_gain'])}/{'yr' if is_en else 'năm'}",
+                    "tone": "positive" if wi["new_monthly_surplus"] >= 0 else "warning",
+                }
+            )
+            if wi.get("months_saved") is not None:
+                summary_cards.append(
+                    {
+                        "label": "Goal Shortened" if is_en else "Rút ngắn mục tiêu",
+                        "value": f"-{wi['months_saved']} {'mo' if is_en else 'tháng'}",
+                        "subtext": f"{wi['months_before']} → {wi['months_after']} {'mo' if is_en else 'tháng'}",
+                        "tone": "positive",
+                    }
+                )
+        elif "day_type_comparison" in metrics:
+            dtc = metrics["day_type_comparison"]
+            summary_cards.append(
+                {
+                    "label": "Weekend Spend" if is_en else "Chi cuối tuần (T7–CN)",
+                    "value": format_currency_vn(dtc["weekend_total"]),
+                    "subtext": f"{dtc['weekend_share_pct']:.1f}% · {dtc['weekend_count']} {'txns' if is_en else 'giao dịch'}",
+                    "tone": "warning" if dtc["higher_side"] == "weekend" else "neutral",
+                }
+            )
+            summary_cards.append(
+                {
+                    "label": "Weekday Spend" if is_en else "Chi ngày thường (T2–T6)",
+                    "value": format_currency_vn(dtc["weekday_total"]),
+                    "subtext": f"{dtc['weekday_share_pct']:.1f}% · {dtc['weekday_count']} {'txns' if is_en else 'giao dịch'}",
+                    "tone": "warning" if dtc["higher_side"] == "weekday" else "neutral",
+                }
+            )
+            summary_cards.append(
+                {
+                    "label": "Higher Daily Avg" if is_en else "TB / ngày cao hơn",
+                    "value": (
+                        ("Weekend" if is_en else "Cuối tuần")
+                        if dtc["weekend_daily_avg"] >= dtc["weekday_daily_avg"]
+                        else ("Weekday" if is_en else "Ngày thường")
+                    ),
+                    "subtext": f"{format_currency_vn(max(dtc['weekend_daily_avg'], dtc['weekday_daily_avg']))}/{'day' if is_en else 'ngày'}",
+                    "tone": "neutral",
+                }
+            )
+        elif "periods_summary" in metrics and len(metrics["periods_summary"]) >= 2:
+            p0 = metrics["periods_summary"][0]
+            p1 = metrics["periods_summary"][1]
+            diff = float(metrics.get("difference_amount") or 0.0)
+            pct = float(metrics.get("percentage_change") or 0.0)
+            summary_cards.append(
+                {
+                    "label": p0["label"],
+                    "value": format_currency_vn(p0["total_expense"]),
+                    "subtext": f"{p0['transaction_count']} {'txns' if is_en else 'giao dịch'}",
+                    "tone": "neutral",
+                }
+            )
+            summary_cards.append(
+                {
+                    "label": p1["label"],
+                    "value": format_currency_vn(p1["total_expense"]),
+                    "subtext": f"{p1['transaction_count']} {'txns' if is_en else 'giao dịch'}",
+                    "tone": "neutral",
+                }
+            )
+            summary_cards.append(
+                {
+                    "label": "Change" if is_en else "Biến động",
+                    "value": f"{'+' if diff > 0 else ''}{format_currency_vn(diff)}",
+                    "subtext": f"{pct:+.1f}%",
+                    "tone": "danger" if diff > 0 else "positive",
+                }
+            )
+        elif "top_n_items" in metrics:
+            top_items = metrics["top_n_items"]
+            summary_cards.append(
+                {
+                    "label": f"Top {metrics.get('top_n', len(top_items))} {'Total' if is_en else 'Tổng cộng'}",
+                    "value": format_currency_vn(metrics.get("top_n_total", 0.0)),
+                    "subtext": f"{len(top_items)} {'items' if is_en else 'khoản chi'}",
+                    "tone": "neutral",
+                }
+            )
+            if top_items:
+                summary_cards.append(
+                    {
+                        "label": "Largest Item" if is_en else "Khoản lớn nhất",
+                        "value": format_currency_vn(top_items[0]["amount"]),
+                        "subtext": top_items[0]["description"],
+                        "tone": "warning",
+                    }
+                )
+        else:
+            tot_exp = float(metrics.get("total_expense") or 0.0)
+            tx_cnt = int(metrics.get("transaction_count") or 0)
+            avg_exp = float(metrics.get("average_expense") or 0.0)
+            summary_cards.append(
+                {
+                    "label": "Total Spent" if is_en else "Tổng chi tiêu",
+                    "value": format_currency_vn(tot_exp),
+                    "subtext": primary_scope.label if primary_scope else "",
+                    "tone": "neutral",
+                }
+            )
+            summary_cards.append(
+                {
+                    "label": "Transactions" if is_en else "Số giao dịch",
+                    "value": str(tx_cnt),
+                    "subtext": f"TB {format_currency_vn(avg_exp)}/{'txn' if is_en else 'lần'}" if tx_cnt > 0 else "",
+                    "tone": "neutral",
+                }
+            )
+            if metrics.get("goals"):
+                g0 = metrics["goals"][0]
+                summary_cards.append(
+                    {
+                        "label": g0["name"],
+                        "value": format_currency_vn(g0["target_amount"]),
+                        "subtext": (
+                            f"{'Feasible' if is_en else 'Khả thi'}"
+                            if g0.get("feasible_at_current_pace")
+                            else f"{'Gap' if is_en else 'Thiếu'} {format_currency_vn(g0.get('monthly_gap', 0))}/{'mo' if is_en else 'tháng'}"
+                        ),
+                        "tone": "positive" if g0.get("feasible_at_current_pace") else "warning",
+                    }
+                )
+            elif metrics.get("max_expense", 0.0) > 0:
+                summary_cards.append(
+                    {
+                        "label": "Highest Expense" if is_en else "Khoản lớn nhất",
+                        "value": format_currency_vn(float(metrics["max_expense"])),
+                        "subtext": (evidence[0].description if evidence and not evidence[0].is_income else ""),
+                        "tone": "neutral",
+                    }
+                )
+
+        # ---- 2. Suggested Actions ----
+        if evidence or primary_cat or primary_kw:
+            filter_payload: Dict[str, Any] = {}
+            if primary_cat and primary_cat not in ("Income",):
+                filter_payload["category"] = primary_cat
+            if primary_kw:
+                filter_payload["search"] = primary_kw
+            if primary_month:
+                filter_payload["month"] = primary_month
+            suggested_actions.append(
+                {
+                    "type": "filter_transactions",
+                    "label": "View matching transactions" if is_en else "Lọc danh sách giao dịch",
+                    "payload": filter_payload,
+                }
+            )
+
+        # Suggest setting a budget cap when a concrete category has meaningful expense
+        cap_cat = primary_cat
+        cap_spend = float(metrics.get("total_expense") or 0.0)
+        if not cap_cat and isinstance(metrics.get("category_breakdown"), dict) and metrics["category_breakdown"]:
+            first_cat, first_val = next(iter(metrics["category_breakdown"].items()))
+            if first_cat not in ("Income", "Transfer"):
+                cap_cat = first_cat
+                cap_spend = float(first_val)
+
+        if cap_cat and cap_cat not in ("Income", "Transfer") and cap_spend >= 100_000:
+            # Suggest an actionable 10% tighter rounded cap (nearest 50k)
+            suggested_limit = max(100_000.0, round((cap_spend * 0.9) / 50_000.0) * 50_000.0)
+            suggested_actions.append(
+                {
+                    "type": "set_cap",
+                    "label": (
+                        f"Set {cap_cat} cap {format_currency_vn(suggested_limit)}"
+                        if is_en
+                        else f"Đặt hạn mức {cap_cat} ({format_currency_vn(suggested_limit)})"
+                    ),
+                    "payload": {"category": cap_cat, "amount": suggested_limit},
+                }
+            )
+
+        if norm_query.advisor_intent in ("goal", "what_if", "forecast", "leak") or metrics.get("goals"):
+            suggested_actions.append(
+                {
+                    "type": "open_goal_planner",
+                    "label": "Open Goal Planner" if is_en else "Mở lập kế hoạch mục tiêu",
+                    "payload": {"tab": "goal"},
+                }
+            )
+
+        # ---- 3. Contextual Follow-up Suggestions (2-3 chips) ----
+        if norm_query.use_keyword_filter and primary_kw:
+            if is_en:
+                follow_ups = [
+                    "List the top 5 most expensive items among those",
+                    "Compare this with last month",
+                    "What if I cut this by 50% — how much extra do I save monthly?",
+                ]
+            else:
+                follow_ups = [
+                    "Liệt kê 5 đơn đắt nhất trong đó",
+                    "So sánh khoản này với tháng trước",
+                    "Nếu cắt 50% khoản này thì mỗi tháng dư thêm bao nhiêu?",
+                ]
+        elif norm_query.is_comparative or norm_query.is_why_query:
+            if is_en:
+                follow_ups = [
+                    "What are my top 5 largest expenses this month?",
+                    "Do I spend more on weekends or weekdays?",
+                    "With my current spending pace, can I reach my savings goal?",
+                ]
+            else:
+                follow_ups = [
+                    "Top 5 khoản chi lớn nhất tháng này là gì?",
+                    "Cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?",
+                    "Với tốc độ chi hiện tại, tôi có kịp đạt mục tiêu tiết kiệm không?",
+                ]
+        elif norm_query.advisor_intent in ("goal", "forecast", "leak"):
+            if is_en:
+                follow_ups = [
+                    "If I cut recurring leaks by 50%, how many months faster will I reach my goal?",
+                    "What are my top 5 largest expenses this quarter?",
+                    "Do I spend more on weekends or weekdays?",
+                ]
+            else:
+                follow_ups = [
+                    "Nếu cắt 50% các khoản rò rỉ thì mỗi tháng dư thêm bao nhiêu, rút ngắn Goal được mấy tháng?",
+                    "Top 5 khoản chi lớn nhất quý này là gì?",
+                    "Cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?",
+                ]
+        else:
+            if is_en:
+                follow_ups = [
+                    "Top 5 largest expenses this quarter",
+                    "Do I spend more on weekends or weekdays?",
+                    "Any Food expenses over 500k this month?",
+                ]
+            else:
+                follow_ups = [
+                    "Top 5 khoản chi lớn nhất quý này là gì?",
+                    "Cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?",
+                    "Tháng này có khoản Ăn uống nào trên 500k không?",
+                ]
+
+        return summary_cards[:3], suggested_actions[:3], follow_ups[:3]
+
     def _build_comparative_context(
         self,
         user_id: str,
@@ -431,44 +1241,50 @@ class BudgetRAGEngine:
     ) -> Tuple[str, Dict[str, Any], List[Transaction]]:
         """
         ADR 0008: Executes multi-period (2..N) deterministic SQL aggregation and retrieves comparative chunks.
+        Enriched with root-cause merchant/outlier drivers for 'Tại sao?' explanations.
         """
         scopes = norm_query.temporal_scopes
         target_cats, is_income_query = self._partition_categories(norm_query.target_categories)
         target_cat_single = target_cats[0] if target_cats and len(target_cats) == 1 else None
 
         period_metrics_list: List[Tuple[Any, Dict[str, Any]]] = []
+        period_txs_list: List[List[Transaction]] = []
         all_chunks: List[AggregatedChunk] = []
         evidence: List[Transaction] = []
 
         per_period_evidence_limit = max(3, 10 // max(1, len(scopes)))
-        query_embedding, skip_vector = self._safe_embed_query(norm_query.original_query)
+        query_for_embed = norm_query.rewritten_query or norm_query.original_query
+        query_embedding, skip_vector = self._safe_embed_query(query_for_embed)
 
         for scope in scopes:
-            m = self.db.compute_period_metrics(
-                user_id, scope.start_date, scope.end_date, categories=target_cats
+            m, period_txs, _merchants = self._resolve_hybrid_scope(
+                user_id,
+                scope,
+                norm_query,
+                target_cats,
+                query_embedding=query_embedding if not skip_vector else None,
             )
             period_metrics_list.append((scope, m))
+            period_txs_list.append(period_txs)
 
             if not skip_vector:
                 vector_period = scope.period_key if _is_monthly_period_key(scope.period_key) else None
                 all_chunks.extend(
                     self._safe_vector_query(
                         user_id,
-                        norm_query.original_query,
+                        query_for_embed,
                         top_k=2,
                         categories=target_cats,
                         period=vector_period,
                         query_embedding=query_embedding,
                     )
                 )
-            period_txs = self.db.get_transactions(
-                user_id, scope.start_date, scope.end_date, categories=target_cats
-            )
             if is_income_query:
                 income_txs = [t for t in period_txs if t.is_income]
                 evidence.extend((income_txs or period_txs)[:per_period_evidence_limit])
             else:
-                evidence.extend(period_txs[:per_period_evidence_limit])
+                exp_txs = [t for t in period_txs if not t.is_income]
+                evidence.extend((exp_txs or period_txs)[:per_period_evidence_limit])
 
         # Primary delta between first two scopes (newest vs previous) for backward compatibility
         scope_a, metrics_a = period_metrics_list[0]
@@ -521,6 +1337,21 @@ class BudgetRAGEngine:
             f"- Chênh lệch ({scope_a.label} so với {scope_b.label}): "
             f"{format_currency_vn(diff)} (Tăng/giảm {pct_change:+.2f}%)"
         )
+
+        # Root-cause breakdown ("Tại sao?" or comparative variance analysis)
+        if not is_income_query and len(period_txs_list) >= 2:
+            drivers = self._compute_root_cause_drivers(period_txs_list[0], period_txs_list[1])
+            if drivers:
+                comparative_metrics["root_cause_drivers"] = drivers
+                context_lines.append("\n### PHÂN TÍCH NGUYÊN NHÂN BIẾN ĐỘNG THEO THƯƠNG HIỆU/KHOẢN CHI (ROOT-CAUSE DRIVERS):")
+                for d in drivers:
+                    sign = "+" if d["delta"] > 0 else ""
+                    context_lines.append(
+                        f"- {d['merchant']} ({d['category']}): {scope_a.label} {format_currency_vn(d['current_amount'])} "
+                        f"({d['current_count']} lần) vs {scope_b.label} {format_currency_vn(d['previous_amount'])} "
+                        f"({d['previous_count']} lần) -> Chênh lệch {sign}{format_currency_vn(d['delta'])}"
+                    )
+
         context_lines.extend(["", "### CÁC TÓM TẮT TRÍCH XUẤT TỪ VECTOR STORE:"])
 
         seen_chunk_ids: Set[str] = set()
@@ -537,13 +1368,18 @@ class BudgetRAGEngine:
         norm_query: NormalizedQuery,
     ) -> Tuple[str, Dict[str, Any], List[Transaction]]:
         """
-        Executes single-period deterministic SQL aggregation and retrieves contextual chunks.
+        Executes single-period deterministic SQL aggregation, hybrid merchant/semantic search,
+        Top-N ranking, weekend-vs-weekday analysis, and advisor/goals enrichment.
         """
         primary_scope = norm_query.temporal_scopes[0]
         target_cats, is_income_query = self._partition_categories(norm_query.target_categories)
+        query_for_embed = norm_query.rewritten_query or norm_query.original_query
 
-        metrics = self.db.compute_period_metrics(
-            user_id, primary_scope.start_date, primary_scope.end_date, categories=target_cats
+        metrics, period_txs, merchant_breakdown = self._resolve_hybrid_scope(
+            user_id,
+            primary_scope,
+            norm_query,
+            target_cats,
         )
 
         vector_period = (
@@ -553,18 +1389,25 @@ class BudgetRAGEngine:
         )
         chunks = self._safe_vector_query(
             user_id,
-            norm_query.original_query,
+            query_for_embed,
             top_k=4,
             categories=target_cats,
             period=vector_period,
         )
 
-        period_txs = self.db.get_transactions(
-            user_id, primary_scope.start_date, primary_scope.end_date, categories=target_cats
-        )
         if is_income_query:
             income_txs = [t for t in period_txs if t.is_income]
             evidence = list((income_txs or period_txs)[:10])
+        elif norm_query.top_n:
+            exp_sorted = sorted(
+                [t for t in period_txs if not t.is_income],
+                key=lambda t: (t.amount, t.date),
+                reverse=True,
+            )
+            evidence = list(exp_sorted[: norm_query.top_n])
+        elif norm_query.use_keyword_filter or norm_query.min_amount is not None or norm_query.max_amount is not None:
+            exp_txs = [t for t in period_txs if not t.is_income]
+            evidence = list((exp_txs or period_txs)[:15])
         else:
             evidence = list(period_txs[:10])
 
@@ -578,17 +1421,133 @@ class BudgetRAGEngine:
             f"- Tổng thu nhập: {format_currency_vn(metrics['total_income'])}",
             f"- Số dư tiết kiệm: {format_currency_vn(metrics['net_savings'])} ({metrics['savings_rate_pct']:.2f}%)",
         ]
+
+        # Active filters metadata
+        if norm_query.use_keyword_filter and (norm_query.search_keywords or norm_query.semantic_concepts):
+            metrics["applied_keywords"] = norm_query.search_keywords
+            if norm_query.semantic_concepts:
+                metrics["applied_semantic_concepts"] = norm_query.semantic_concepts
+            context_lines.append(
+                f"- Bộ lọc từ khóa/thương hiệu: {', '.join(norm_query.search_keywords or norm_query.semantic_concepts)}"
+            )
+        if norm_query.min_amount is not None or norm_query.max_amount is not None:
+            metrics["amount_filter"] = {
+                "min_amount": norm_query.min_amount,
+                "max_amount": norm_query.max_amount,
+            }
+            bounds = []
+            if norm_query.min_amount is not None:
+                bounds.append(f">= {format_currency_vn(norm_query.min_amount)}")
+            if norm_query.max_amount is not None:
+                bounds.append(f"<= {format_currency_vn(norm_query.max_amount)}")
+            context_lines.append(f"- Bộ lọc khoảng tiền: {' và '.join(bounds)}")
+        if norm_query.day_type in ("weekend", "weekday"):
+            lbl = "Cuối tuần (Thứ 7, Chủ nhật)" if norm_query.day_type == "weekend" else "Ngày thường (Thứ 2 - Thứ 6)"
+            context_lines.append(f"- Bộ lọc ngày trong tuần: {lbl}")
+
         if (not target_cats or len(target_cats) > 1) and metrics.get("category_breakdown"):
             context_lines.append("- Cơ cấu chi tiêu danh mục:")
             for cname, ctotal in metrics["category_breakdown"].items():
                 context_lines.append(f"  + {cname}: {format_currency_vn(ctotal)}")
+
+        # Merchant/keyword breakdown when filtering by merchant/concept or asking Why
+        if merchant_breakdown and (norm_query.use_keyword_filter or norm_query.is_why_query):
+            metrics["merchant_breakdown"] = list(merchant_breakdown.values())
+            context_lines.append("\n### CHI TIẾT THEO THƯƠNG HIỆU / NỘI DUNG (MERCHANT BREAKDOWN):")
+            for item in merchant_breakdown.values():
+                context_lines.append(
+                    f"- {item['label']} ({item['category']}): {format_currency_vn(item['total'])} ({item['count']} giao dịch)"
+                )
+
+        # Top-N ranking block
+        if norm_query.top_n:
+            top_items = [
+                {
+                    "rank": idx + 1,
+                    "id": tx.id,
+                    "date": tx.date.strftime("%d/%m/%Y"),
+                    "description": tx.description or tx.category,
+                    "category": tx.category,
+                    "amount": float(tx.amount),
+                }
+                for idx, tx in enumerate(evidence[: norm_query.top_n])
+            ]
+            metrics["top_n"] = norm_query.top_n
+            metrics["top_n_total"] = round(sum(it["amount"] for it in top_items), 2)
+            metrics["top_n_items"] = top_items
+            context_lines.append(f"\n### XẾP HẠNG TOP {norm_query.top_n} KHOẢN CHI LỚN NHẤT:")
+            for it in top_items:
+                context_lines.append(
+                    f"- #{it['rank']} [{it['date']}] {it['description']} ({it['category']}): {format_currency_vn(it['amount'])}"
+                )
+            context_lines.append(f"- Tổng Top {len(top_items)}: {format_currency_vn(metrics['top_n_total'])}")
+
+        # Weekend vs Weekday comparison block
+        if norm_query.day_type == "compare":
+            wknd_m = self.db.compute_period_metrics(
+                user_id,
+                primary_scope.start_date,
+                primary_scope.end_date,
+                categories=target_cats,
+                min_amount=norm_query.min_amount,
+                max_amount=norm_query.max_amount,
+                day_type="weekend",
+            )
+            wkdy_m = self.db.compute_period_metrics(
+                user_id,
+                primary_scope.start_date,
+                primary_scope.end_date,
+                categories=target_cats,
+                min_amount=norm_query.min_amount,
+                max_amount=norm_query.max_amount,
+                day_type="weekday",
+            )
+            exp_all = [t for t in period_txs if not t.is_income]
+            wknd_days = len({t.date.date() for t in exp_all if t.date.weekday() >= 5})
+            wkdy_days = len({t.date.date() for t in exp_all if t.date.weekday() < 5})
+            wknd_tot = float(wknd_m["total_expense"])
+            wkdy_tot = float(wkdy_m["total_expense"])
+            combined = wknd_tot + wkdy_tot
+            wknd_share = round((wknd_tot / combined * 100.0), 2) if combined > 0 else 0.0
+            wkdy_share = round((wkdy_tot / combined * 100.0), 2) if combined > 0 else 0.0
+            wknd_daily = round(wknd_tot / wknd_days, 2) if wknd_days > 0 else 0.0
+            wkdy_daily = round(wkdy_tot / wkdy_days, 2) if wkdy_days > 0 else 0.0
+            higher_side = "weekend" if wknd_tot > wkdy_tot else "weekday"
+            dtc = {
+                "weekend_total": wknd_tot,
+                "weekend_count": int(wknd_m["transaction_count"]),
+                "weekend_active_days": wknd_days,
+                "weekend_daily_avg": wknd_daily,
+                "weekend_share_pct": wknd_share,
+                "weekday_total": wkdy_tot,
+                "weekday_count": int(wkdy_m["transaction_count"]),
+                "weekday_active_days": wkdy_days,
+                "weekday_daily_avg": wkdy_daily,
+                "weekday_share_pct": wkdy_share,
+                "difference_amount": round(wknd_tot - wkdy_tot, 2),
+                "higher_side": higher_side,
+            }
+            metrics["day_type_comparison"] = dtc
+            context_lines.append("\n### SO SÁNH CHI TIÊU CUỐI TUẦN VS NGÀY THƯỜNG (WEEKEND VS WEEKDAY):")
+            context_lines.append(
+                f"- Cuối tuần (Thứ 7 & Chủ nhật): Tổng {format_currency_vn(wknd_tot)} ({wknd_share:.1f}%), "
+                f"{dtc['weekend_count']} giao dịch, TB {format_currency_vn(wknd_daily)}/ngày có chi tiêu."
+            )
+            context_lines.append(
+                f"- Ngày thường (Thứ 2 - Thứ 6): Tổng {format_currency_vn(wkdy_tot)} ({wkdy_share:.1f}%), "
+                f"{dtc['weekday_count']} giao dịch, TB {format_currency_vn(wkdy_daily)}/ngày có chi tiêu."
+            )
+            context_lines.append(
+                f"- Chênh lệch (Cuối tuần - Ngày thường): {format_currency_vn(dtc['difference_amount'])} "
+                f"(Nhóm chi nhiều hơn theo tổng tiền: {'Cuối tuần' if higher_side == 'weekend' else 'Ngày thường'})."
+            )
 
         if not period_txs:
             all_user_txs = self.db.get_transactions(user_id)
             if all_user_txs:
                 avail_months = sorted({t.date.strftime("%Y-%m") for t in all_user_txs})
                 context_lines.append(
-                    f"- Ghi chú: Không có giao dịch trong kỳ được hỏi. Các tháng hiện có dữ liệu: {', '.join(avail_months)}."
+                    f"- Ghi chú: Không có giao dịch khớp điều kiện trong kỳ được hỏi. Các tháng hiện có dữ liệu: {', '.join(avail_months)}."
                 )
 
         if self.budget_caps_provider is not None:
@@ -627,6 +1586,11 @@ class BudgetRAGEngine:
                         f"Còn lại {format_currency_vn(remaining)} [{status_lbl}]"
                     )
                 metrics["budget_caps"] = caps_summary
+
+        # Path C: Advisor / Goals / What-if enrichment
+        self._enrich_with_advisor_context(
+            user_id, norm_query, primary_scope, metrics, period_txs, context_lines
+        )
 
         context_lines.extend(["", "### CÁC TÓM TẮT TRÍCH XUẤT TỪ VECTOR STORE:"])
         for c in chunks:
@@ -667,7 +1631,33 @@ class BudgetRAGEngine:
         """
         lines = ["Số liệu đối chiếu trực tiếp từ hệ thống (đã xác thực 100% từ cơ sở dữ liệu):"]
 
-        if "periods_summary" in metrics:
+        if "what_if" in metrics:
+            wi = metrics["what_if"]
+            lines.append(
+                f"- Kịch bản cắt giảm {wi['cut_pct']:.0f}% [{wi['target_label']}] "
+                f"(mức chi {format_currency_vn(wi['monthly_target_spend'])}/tháng): "
+                f"dư thêm {format_currency_vn(wi['monthly_savings_gain'])}/tháng "
+                f"(~{format_currency_vn(wi['annual_savings_gain'])}/năm)."
+            )
+            lines.append(
+                f"- Thặng dư dự kiến mới: {format_currency_vn(wi['new_monthly_surplus'])}/tháng."
+            )
+            if wi.get("months_saved") is not None:
+                lines.append(
+                    f"- Mục tiêu {wi['goal_name']}: rút ngắn từ {wi['months_before']} tháng xuống "
+                    f"{wi['months_after']} tháng (rút ngắn {wi['months_saved']} tháng)."
+                )
+        elif "day_type_comparison" in metrics:
+            dtc = metrics["day_type_comparison"]
+            lines.append(
+                f"- Cuối tuần (T7–CN): {format_currency_vn(dtc['weekend_total'])} "
+                f"({dtc['weekend_share_pct']:.1f}%, {dtc['weekend_count']} giao dịch, TB {format_currency_vn(dtc['weekend_daily_avg'])}/ngày)"
+            )
+            lines.append(
+                f"- Ngày thường (T2–T6): {format_currency_vn(dtc['weekday_total'])} "
+                f"({dtc['weekday_share_pct']:.1f}%, {dtc['weekday_count']} giao dịch, TB {format_currency_vn(dtc['weekday_daily_avg'])}/ngày)"
+            )
+        elif "periods_summary" in metrics:
             for item in metrics["periods_summary"]:
                 lines.append(
                     f"- {item['label']}: Tổng chi tiêu {format_currency_vn(item['total_expense'])} "
@@ -677,6 +1667,13 @@ class BudgetRAGEngine:
                 f"- Chênh lệch: {format_currency_vn(metrics['difference_amount'])} "
                 f"({metrics.get('percentage_change', 0.0):+.2f}%)"
             )
+            if metrics.get("root_cause_drivers"):
+                lines.append("- Nguyên nhân biến động chính:")
+                for d in metrics["root_cause_drivers"][:3]:
+                    lines.append(
+                        f"  + {d['merchant']}: {format_currency_vn(d['current_amount'])} vs "
+                        f"{format_currency_vn(d['previous_amount'])} ({d['delta']:+,.0f} VNĐ)".replace(",", ".")
+                    )
         else:
             scope_label = norm_query.temporal_scopes[0].label if norm_query.temporal_scopes else ""
             lines.append(f"- Thời gian: {scope_label}")
@@ -709,9 +1706,14 @@ class BudgetRAGEngine:
     ) -> BudgetResponse:
         """
         Executes the full RAG pipeline:
-        Query Normalization -> Dual-Path Retrieval -> LLM Generation -> Verification Gate.
+        Multi-turn Rewrite -> Normalization -> Dual-Level Hybrid Retrieval -> LLM Generation -> Verification Gate.
         """
-        norm_query = self.normalizer.normalize(question)
+        norm_query = MultiTurnQueryRewriter.rewrite_and_normalize(
+            question,
+            self.normalizer,
+            history=history,
+            llm=self.llm,
+        )
 
         def _retrieve_context() -> Tuple[str, Dict[str, Any], List[Transaction]]:
             if norm_query.is_comparative and len(norm_query.temporal_scopes) >= 2:
@@ -729,14 +1731,15 @@ class BudgetRAGEngine:
             context_str, metrics, evidence = _retrieve_context()
 
         system_prompt = (
-            "Bạn là BudgetBot - trợ lý tài chính cá nhân thông minh và trung thực. "
-            "Nhiệm vụ của bạn là trả lời các câu hỏi về chi tiêu của người dùng một cách ngắn gọn, rõ ràng. "
+            "Bạn là BudgetBot - trợ lý điều tra & đối thoại tài chính cá nhân thông minh và trung thực. "
+            "Nhiệm vụ của bạn là trả lời các câu hỏi chuyên sâu về chi tiêu, thương hiệu, nguyên nhân biến động, "
+            "thói quen cuối tuần/ngày thường, mục tiêu tiết kiệm và kịch bản What-if của người dùng một cách ngắn gọn, rõ ràng. "
             "Trả lời cùng ngôn ngữ với câu hỏi của người dùng (tiếng Việt nếu hỏi tiếng Việt, tiếng Anh nếu hỏi tiếng Anh). "
             "QUY TẮC CỐT LÕI:\n"
-            "1. Dựa HOÀN TOÀN vào phần 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và context được cung cấp.\n"
+            "1. Dựa HOÀN TOÀN vào phần 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và các mục dữ liệu được cung cấp.\n"
             "2. Tuyệt đối KHÔNG tự ý bịa đặt, phỏng đoán hoặc làm tròn sai lệch bất kỳ con số nào.\n"
-            "3. Nếu context không có thông tin, hãy thông báo rõ ràng là chưa ghi nhận giao dịch.\n"
-            "4. Đưa ra lời khuyên ngắn gọn, thực tế nếu người dùng hỏi về tối ưu ngân sách."
+            "3. Nếu context không có thông tin, hãy thông báo rõ ràng là chưa ghi nhận giao dịch khớp điều kiện.\n"
+            "4. Khi trả lời câu hỏi 'Tại sao?' hoặc 'What-if', hãy nêu rõ thương hiệu/khoản chi cụ thể và con số tác động thực tế."
         )
 
         history_block = ""
@@ -750,9 +1753,15 @@ class BudgetRAGEngine:
             if formatted_turns:
                 history_block = "LỊCH SỬ HỘI THOẠI GẦN ĐÂY:\n" + "\n".join(formatted_turns) + "\n\n"
 
+        rewritten_line = (
+            f"NGỮ CẢNH TRUY VẤN ĐÃ MỞ RỘNG: {norm_query.rewritten_query}\n\n"
+            if norm_query.rewritten_query
+            else ""
+        )
         user_prompt = (
             f"{history_block}"
-            f"CÂU HỎI CỦA NGƯỜI DÙNG: {question}\n\n"
+            f"CÂU HỎI CỦA NGƯỜI DÙNG: {question}\n"
+            f"{rewritten_line}\n"
             f"THÔNG TIN VÀ SỐ LIỆU XÁC THỰC:\n{context_str}\n\n"
             "Hãy trả lời câu hỏi:"
         )
@@ -808,11 +1817,25 @@ class BudgetRAGEngine:
             rejected_draft = draft_answer.strip()
             draft_answer = self._build_deterministic_fallback_answer(norm_query, metrics, evidence)
 
+        summary_cards, suggested_actions, follow_up_suggestions = self._build_structured_ui_payloads(
+            norm_query, metrics, evidence
+        )
+
         trace: Dict[str, Any] = {
             "query_intent": norm_query.intent,
             "is_comparative": norm_query.is_comparative,
             "temporal_scopes": [s.model_dump(mode="json") for s in norm_query.temporal_scopes],
             "target_categories": norm_query.target_categories,
+            "search_keywords": norm_query.search_keywords,
+            "semantic_concepts": norm_query.semantic_concepts,
+            "use_keyword_filter": norm_query.use_keyword_filter,
+            "min_amount": norm_query.min_amount,
+            "max_amount": norm_query.max_amount,
+            "top_n": norm_query.top_n,
+            "day_type": norm_query.day_type,
+            "advisor_intent": norm_query.advisor_intent,
+            "is_why_query": norm_query.is_why_query,
+            "rewritten_query": norm_query.rewritten_query,
             "discrepancies_detected": discrepancies,
             "verification_attempts": attempt + 1,
             "mock_llm": self.is_using_mock_llm,
@@ -832,4 +1855,7 @@ class BudgetRAGEngine:
             verification_status=status,  # type: ignore
             faithfulness_score=faithfulness,
             execution_trace=trace,
+            summary_cards=summary_cards,
+            suggested_actions=suggested_actions,
+            follow_up_suggestions=follow_up_suggestions,
         )
