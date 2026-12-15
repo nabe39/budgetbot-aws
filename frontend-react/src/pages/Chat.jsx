@@ -171,7 +171,7 @@ function Chat() {
         const res = await apiClient.post(
           '/chat',
           { message: msg, history: historyPayload },
-          { timeout: 120000 }
+          { timeout: 180000 }
         );
         setChatHistory(prev => [
           ...prev,
