@@ -174,7 +174,10 @@ class OpenAILLMProvider(LLMProvider):
     resolves the currently active model via `GET /v1/models` (falling back to 'default').
     """
 
-    _THINK_BLOCK_RE = re.compile(r"<(?:think|thought)>.*?</(?:think|thought)>", re.DOTALL | re.IGNORECASE)
+    _THINK_BLOCK_RE = re.compile(
+        r"<(?:think|thought|\|think\||\|thought\|)>.*?</(?:think|thought|\|think\||\|thought\|)>",
+        re.DOTALL | re.IGNORECASE,
+    )
 
     def __init__(
         self,
@@ -377,8 +380,11 @@ class LangChainLLMProvider(LLMProvider):
         model: Optional[str] = None,
         base_url: Optional[str] = None,
         temperature: float = 0.2,
-        timeout: float = 90.0,
-        max_retries: int = 1,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+        streaming: Optional[bool] = None,
+        max_tokens: Optional[int] = None,
+        enable_thinking: Optional[bool] = None,
         model_resolver: Optional[Callable[[], str]] = None,
     ):
         try:
@@ -398,8 +404,12 @@ class LangChainLLMProvider(LLMProvider):
 
         self._lock = threading.RLock()
         self.temperature = temperature
-        self.timeout = timeout
-        self.max_retries = max_retries
+        self._explicit_max_retries: Optional[int] = max_retries
+        self.timeout: float = self._resolve_timeout(timeout)
+        self.max_retries: int = max_retries if max_retries is not None else 1
+        self.use_streaming: bool = self._resolve_streaming(streaming)
+        self.max_tokens: Optional[int] = self._resolve_max_tokens(max_tokens)
+        self.enable_thinking: Optional[bool] = self._resolve_enable_thinking(enable_thinking)
         self._model_resolver = model_resolver
 
         self.provider_name: str = "custom"
@@ -409,6 +419,8 @@ class LangChainLLMProvider(LLMProvider):
         self.active_model: Optional[str] = None
         self._auto_model: bool = False
         self.chat_model: Optional[object] = None
+        self._raw_chain_with_system: Optional[object] = None
+        self._raw_chain_user_only: Optional[object] = None
         self._chain_with_system: Optional[object] = None
         self._chain_user_only: Optional[object] = None
 
@@ -442,6 +454,59 @@ class LangChainLLMProvider(LLMProvider):
                 f"Unsupported LangChain LLM provider '{raw_provider}'. "
                 "Expected one of: langchain, openai, openai_compatible, unsloth, gemini, ollama."
             )
+
+    @staticmethod
+    def _resolve_timeout(timeout: Optional[float]) -> float:
+        if timeout is not None:
+            return float(timeout)
+        raw = (os.getenv("PFM_RAG_LLM_TIMEOUT") or os.getenv("RAG_LLM_TIMEOUT") or "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+        return 120.0
+
+    @staticmethod
+    def _resolve_streaming(streaming: Optional[bool]) -> bool:
+        if streaming is not None:
+            return bool(streaming)
+        raw = (os.getenv("PFM_RAG_LLM_STREAMING") or os.getenv("RAG_LLM_STREAMING") or "").strip().lower()
+        if raw:
+            return raw not in ("0", "false", "no")
+        return True
+
+    @staticmethod
+    def _resolve_max_tokens(max_tokens: Optional[int]) -> Optional[int]:
+        if max_tokens is not None:
+            val = int(max_tokens)
+            return val if val > 0 else None
+        raw = (os.getenv("PFM_RAG_LLM_MAX_TOKENS") or os.getenv("RAG_LLM_MAX_TOKENS") or "").strip()
+        if raw:
+            try:
+                val = int(raw)
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+        return None
+
+    @staticmethod
+    def _resolve_enable_thinking(enable_thinking: Optional[bool]) -> Optional[bool]:
+        if enable_thinking is not None:
+            return bool(enable_thinking)
+        raw = (
+            os.getenv("PFM_RAG_LLM_ENABLE_THINKING")
+            or os.getenv("RAG_LLM_ENABLE_THINKING")
+            or ""
+        ).strip().lower()
+        if raw in ("0", "false", "no"):
+            return False
+        if raw in ("1", "true", "yes"):
+            return True
+        return None
 
     @classmethod
     def from_config(
@@ -585,6 +650,20 @@ class LangChainLLMProvider(LLMProvider):
         ).strip()
         self.base_url = resolved_base_url or None
 
+        if self._explicit_max_retries is not None:
+            self.max_retries = int(self._explicit_max_retries)
+        else:
+            env_retries = (
+                os.getenv("PFM_RAG_LLM_MAX_RETRIES") or os.getenv("RAG_LLM_MAX_RETRIES") or ""
+            ).strip()
+            if env_retries:
+                try:
+                    self.max_retries = max(0, int(env_retries))
+                except ValueError:
+                    self.max_retries = 0 if self.base_url else 1
+            else:
+                self.max_retries = 0 if self.base_url else 1
+
         resolved_api_key = (
             api_key
             or os.getenv("PFM_RAG_LLM_API_KEY")
@@ -665,8 +744,12 @@ class LangChainLLMProvider(LLMProvider):
             "timeout": self.timeout,
             "max_retries": self.max_retries,
         }
+        if self.max_tokens is not None:
+            kwargs["max_tokens"] = self.max_tokens
         if self.base_url:
             kwargs["base_url"] = self.base_url
+            if self.enable_thinking is False:
+                kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         return ChatOpenAI(**kwargs)
 
     def _build_chains(self, chat_model: object) -> None:
@@ -683,15 +766,17 @@ class LangChainLLMProvider(LLMProvider):
         )
         clean_runnable = self._RunnableLambda(lambda text: OpenAILLMProvider._clean_output(str(text)))
         parser = self._StrOutputParser()
-        self._chain_with_system = prompt_sys | chat_model | parser | clean_runnable
-        self._chain_user_only = prompt_usr | chat_model | parser | clean_runnable
+        self._raw_chain_with_system = prompt_sys | chat_model | parser
+        self._raw_chain_user_only = prompt_usr | chat_model | parser
+        self._chain_with_system = self._raw_chain_with_system | clean_runnable
+        self._chain_user_only = self._raw_chain_user_only | clean_runnable
 
     def _ensure_model_ready(self) -> None:
         if not self._auto_model:
             return
         with self._lock:
             resolved = self._discover_active_model()
-            if self._chain_with_system is None or resolved != self.active_model:
+            if self._raw_chain_with_system is None or resolved != self.active_model:
                 chat_model = self._build_openai_chat_model(resolved)
                 self.chat_model = chat_model
                 self.active_model = resolved
@@ -705,6 +790,29 @@ class LangChainLLMProvider(LLMProvider):
                 "user_prompt": prompt,
             }
         return self._chain_user_only, {"user_prompt": prompt}
+
+    def _select_raw_chain(self, prompt: str, system_prompt: Optional[str]) -> Tuple[Any, Dict[str, str]]:
+        self._ensure_model_ready()
+        if system_prompt:
+            return self._raw_chain_with_system, {
+                "system_prompt": system_prompt,
+                "user_prompt": prompt,
+            }
+        return self._raw_chain_user_only, {"user_prompt": prompt}
+
+    def _invoke_text(self, raw_chain: Any, payload: Dict[str, str]) -> str:
+        if self.use_streaming and hasattr(raw_chain, "stream"):
+            parts: List[str] = []
+            for chunk in raw_chain.stream(payload):
+                if chunk is None:
+                    continue
+                text_chunk = str(chunk)
+                if text_chunk:
+                    parts.append(text_chunk)
+            full_text = "".join(parts)
+        else:
+            full_text = str(raw_chain.invoke(payload))
+        return OpenAILLMProvider._clean_output(full_text)
 
     def _parse_json_object(self, cleaned_text: str) -> Dict[str, Any]:
         text = (cleaned_text or "").strip()
@@ -728,9 +836,8 @@ class LangChainLLMProvider(LLMProvider):
 
     def generate(self, prompt: str, system_prompt: Optional[str] = None) -> str:
         try:
-            chain, payload = self._select_chain(prompt, system_prompt)
-            result = chain.invoke(payload)
-            return str(result).strip()
+            raw_chain, payload = self._select_raw_chain(prompt, system_prompt)
+            return self._invoke_text(raw_chain, payload)
         except Exception as exc:
             logger.exception(
                 "LangChain LLM invocation failed (provider=%s, model=%s, base_url=%s)",
@@ -747,9 +854,9 @@ class LangChainLLMProvider(LLMProvider):
         schema: Optional[Type[Any]] = None,
     ) -> Dict[str, Any]:
         try:
-            chain, payload = self._select_chain(prompt, system_prompt)
-            json_chain = chain | self._RunnableLambda(self._parse_json_object)
-            parsed = json_chain.invoke(payload)
+            raw_chain, payload = self._select_raw_chain(prompt, system_prompt)
+            cleaned_text = self._invoke_text(raw_chain, payload)
+            parsed = self._parse_json_object(cleaned_text)
             if schema is not None:
                 validated = schema.model_validate(parsed)
                 return validated.model_dump()

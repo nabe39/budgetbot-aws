@@ -1315,6 +1315,127 @@ def test_dual_level_tx_vector_search_feeds_sql_reaggregation():
     assert {t.id for t in resp.evidence_transactions} == {"s1", "s2"}
 
 
+def test_langchain_streaming_strips_chunked_thoughts_and_tunnel_defaults():
+    import os
+    import langchain_openai
+    from langchain_core.runnables import Runnable
+    from pydantic import BaseModel
+    from pfm_rag.adapters.providers import LangChainLLMProvider
+
+    class _StreamJsonSchema(BaseModel):
+        total: float
+        note: str
+
+    class _ChunkedStreamingChat(Runnable):
+        def __init__(self):
+            super().__init__()
+            self.stream_calls = 0
+            self.invoke_calls = 0
+
+        def invoke(self, input, config=None, **kwargs):
+            self.invoke_calls += 1
+            return "invoked"
+
+        def stream(self, input, config=None, **kwargs):
+            self.stream_calls += 1
+            text = str(input)
+            if "JSON_STREAM" in text:
+                chunks = [
+                    "<|thought|>plan",
+                    " step 1<|/thought|>",
+                    '{"total": ',
+                    '250000, "note": "stream_ok"}',
+                ]
+            else:
+                chunks = [
+                    "<tho",
+                    "ught>nhap ",
+                    "999.999đ</tho",
+                    "ught>\nTổng ",
+                    "chi tiêu: ",
+                    "250.000 VNĐ.",
+                ]
+            for ch in chunks:
+                yield ch
+
+    stream_chat = _ChunkedStreamingChat()
+    lc = LangChainLLMProvider(chat_model=stream_chat, provider="tunnel_stream_test")
+    assert lc.use_streaming is True
+    assert lc.timeout == 120.0
+
+    # 1. Streamed chunked <thought> and <|thought|> blocks are stripped across chunk boundaries
+    out = lc.generate("Hỏi stream", system_prompt="Hệ thống")
+    assert out == "Tổng chi tiêu: 250.000 VNĐ."
+    assert stream_chat.stream_calls == 1
+    assert stream_chat.invoke_calls == 0
+
+    parsed = lc.generate_json("JSON_STREAM", system_prompt="Return JSON", schema=_StreamJsonSchema)
+    assert parsed == {"total": 250000.0, "note": "stream_ok"}
+    assert stream_chat.stream_calls == 2
+
+    # 2 & 3. Custom base_url defaults (use_streaming=True, timeout=120.0, max_retries=0)
+    # and PFM_RAG_LLM_ENABLE_THINKING=false + PFM_RAG_LLM_MAX_TOKENS=1024 behavior
+    env_keys = (
+        "PFM_RAG_LLM_PROVIDER",
+        "PFM_RAG_LLM_API_KEY",
+        "PFM_RAG_LLM_MODEL",
+        "PFM_RAG_LLM_BASE_URL",
+        "PFM_RAG_LLM_TIMEOUT",
+        "PFM_RAG_LLM_MAX_RETRIES",
+        "PFM_RAG_LLM_STREAMING",
+        "PFM_RAG_LLM_ENABLE_THINKING",
+        "PFM_RAG_LLM_MAX_TOKENS",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+    )
+    saved_env = {k: os.environ.pop(k, None) for k in env_keys}
+    orig_chat_openai = langchain_openai.ChatOpenAI
+    captured_kwargs: list[dict] = []
+
+    class _FakeChatOpenAI(Runnable):
+        def __init__(self, **kwargs):
+            super().__init__()
+            captured_kwargs.append(dict(kwargs))
+
+        def invoke(self, input, config=None, **kwargs):
+            return "ok"
+
+    try:
+        langchain_openai.ChatOpenAI = _FakeChatOpenAI  # type: ignore[misc]
+
+        os.environ["PFM_RAG_LLM_BASE_URL"] = "https://example.trycloudflare.com/v1"
+        os.environ["PFM_RAG_LLM_ENABLE_THINKING"] = "false"
+        os.environ["PFM_RAG_LLM_MAX_TOKENS"] = "1024"
+
+        tunnel_provider = LangChainLLMProvider.from_env(model="unsloth/gemma-4-12B-it-qat-GGUF")
+        assert tunnel_provider.use_streaming is True
+        assert tunnel_provider.timeout == 120.0
+        assert tunnel_provider.max_retries == 0
+        assert tunnel_provider.enable_thinking is False
+        assert tunnel_provider.max_tokens == 1024
+        assert len(captured_kwargs) == 1
+        assert captured_kwargs[-1]["timeout"] == 120.0
+        assert captured_kwargs[-1]["max_retries"] == 0
+        assert captured_kwargs[-1]["max_tokens"] == 1024
+        assert captured_kwargs[-1]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+
+        # Without base_url (OpenAI cloud): max_retries=1 and NO extra_body even when enable_thinking=false
+        os.environ.pop("PFM_RAG_LLM_BASE_URL", None)
+        os.environ["OPENAI_API_KEY"] = "sk-test-cloud"
+        cloud_provider = LangChainLLMProvider.from_env()
+        assert cloud_provider.base_url is None
+        assert cloud_provider.max_retries == 1
+        assert "extra_body" not in captured_kwargs[-1]
+        assert captured_kwargs[-1]["max_tokens"] == 1024
+    finally:
+        langchain_openai.ChatOpenAI = orig_chat_openai  # type: ignore[misc]
+        for k in env_keys:
+            os.environ.pop(k, None)
+        for k, v in saved_env.items():
+            if v is not None:
+                os.environ[k] = v
+
+
 if __name__ == "__main__":
     tests = [
         test_vietnamese_normalizer_categories,
@@ -1349,6 +1470,9 @@ if __name__ == "__main__":
         test_langchain_llm_provider_lcel_and_think_strip,
         test_langchain_openai_compatible_auto_model_switching,
         test_langchain_gemini_and_ollama_provider_factories,
+        test_upgraded_investigative_rag_groups_a_b_c_d,
+        test_dual_level_tx_vector_search_feeds_sql_reaggregation,
+        test_langchain_streaming_strips_chunked_thoughts_and_tunnel_defaults,
     ]
     for fn in tests:
         fn()

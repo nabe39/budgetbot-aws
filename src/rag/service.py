@@ -174,6 +174,30 @@ class BudgetBotRAGService:
         gemini_key = (config.gemini_api_key or "").strip()
         ollama_url = (config.ollama_base_url or "").strip()
 
+        parsed_max_tokens: Optional[int] = None
+        raw_max_tokens = (getattr(config, "rag_llm_max_tokens", "") or "").strip()
+        if raw_max_tokens:
+            try:
+                val = int(raw_max_tokens)
+                if val > 0:
+                    parsed_max_tokens = val
+            except ValueError:
+                pass
+
+        parsed_enable_thinking: Optional[bool] = None
+        raw_thinking = (getattr(config, "rag_llm_enable_thinking", "") or "").strip().lower()
+        if raw_thinking in ("0", "false", "no"):
+            parsed_enable_thinking = False
+        elif raw_thinking in ("1", "true", "yes"):
+            parsed_enable_thinking = True
+
+        lc_kwargs: Dict[str, Any] = {
+            "timeout": float(getattr(config, "rag_llm_timeout", 120.0) or 120.0),
+            "streaming": bool(getattr(config, "rag_llm_streaming", True)),
+            "max_tokens": parsed_max_tokens,
+            "enable_thinking": parsed_enable_thinking,
+        }
+
         if provider_cfg == "openai_raw" and (llm_base_url or llm_api_key):
             return OpenAILLMProvider(
                 api_key=llm_api_key or None,
@@ -187,6 +211,7 @@ class BudgetBotRAGService:
                 provider="gemini",
                 api_key=llm_api_key or gemini_key or None,
                 model=llm_model,
+                **lc_kwargs,
             )
         if provider_cfg == "ollama" or (
             not provider_cfg and not llm_base_url and not llm_api_key and ollama_url
@@ -195,6 +220,7 @@ class BudgetBotRAGService:
                 provider="ollama",
                 model=llm_model,
                 base_url=llm_base_url or ollama_url or None,
+                **lc_kwargs,
             )
         if llm_base_url or llm_api_key:
             return LangChainLLMProvider.from_config(
@@ -202,6 +228,7 @@ class BudgetBotRAGService:
                 api_key=llm_api_key or None,
                 model=llm_model,
                 base_url=llm_base_url or None,
+                **lc_kwargs,
             )
         if allow_mock:
             return MockLLMProvider()
