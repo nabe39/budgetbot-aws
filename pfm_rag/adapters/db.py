@@ -10,11 +10,156 @@ from contextlib import contextmanager
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import sqlite3
 import threading
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Sequence
 
+from pfm_rag.normalizer import strip_vietnamese_diacritics
 from pfm_rag.schema import Transaction
+
+
+def _matches_keywords(tx: Transaction, norm_keywords: Sequence[str]) -> bool:
+    if not norm_keywords:
+        return True
+    haystack = strip_vietnamese_diacritics(f"{tx.description or ''} {tx.wallet_type or ''}")
+    for kw in norm_keywords:
+        if not kw:
+            continue
+        if len(kw) <= 3:
+            if re.search(r"(?:^|\W)" + re.escape(kw) + r"(?:\W|$)", haystack):
+                return True
+        else:
+            if kw in haystack:
+                return True
+    return False
+
+
+def filter_transactions(
+    transactions: Sequence[Transaction],
+    *,
+    keywords: Optional[Sequence[str]] = None,
+    transaction_ids: Optional[Sequence[str]] = None,
+    min_amount: Optional[float] = None,
+    max_amount: Optional[float] = None,
+    day_type: Optional[str] = None,
+    order_by: Optional[str] = None,
+    limit: Optional[int] = None,
+    expenses_only: bool = False,
+) -> List[Transaction]:
+    """
+    Deterministic post-query filter & ordering shared across SQLite, PostgreSQL,
+    and host UserStore adapters. Guarantees zero numerical hallucination.
+    """
+    id_set = {str(tid) for tid in transaction_ids} if transaction_ids is not None else None
+    norm_keywords = [strip_vietnamese_diacritics(k) for k in (keywords or []) if str(k).strip()]
+
+    filtered: List[Transaction] = []
+    for tx in transactions:
+        if expenses_only and tx.is_income:
+            continue
+        if id_set is not None and str(tx.id) not in id_set:
+            continue
+        if norm_keywords and not _matches_keywords(tx, norm_keywords):
+            continue
+        if min_amount is not None and tx.amount < float(min_amount):
+            continue
+        if max_amount is not None and tx.amount > float(max_amount):
+            continue
+        if day_type == "weekend" and tx.date.weekday() < 5:
+            continue
+        if day_type == "weekday" and tx.date.weekday() >= 5:
+            continue
+        filtered.append(tx)
+
+    if order_by == "amount_desc":
+        filtered.sort(key=lambda t: (t.amount, t.date), reverse=True)
+    elif order_by == "amount_asc":
+        filtered.sort(key=lambda t: (t.amount, t.date))
+    elif order_by == "date_asc":
+        filtered.sort(key=lambda t: t.date)
+    elif order_by == "date_desc":
+        filtered.sort(key=lambda t: t.date, reverse=True)
+
+    if limit is not None and limit > 0:
+        filtered = filtered[: int(limit)]
+
+    return filtered
+
+
+def aggregate_transactions_metrics(
+    period_txs: Sequence[Transaction],
+    *,
+    target_cats: Optional[Sequence[str]] = None,
+    keywords: Optional[Sequence[str]] = None,
+    transaction_ids: Optional[Sequence[str]] = None,
+    min_amount: Optional[float] = None,
+    max_amount: Optional[float] = None,
+    day_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Computes exact SQL-grade metrics over filtered transactions, including category
+    and merchant/description breakdowns.
+    """
+    total_inc = round(sum(t.amount for t in period_txs if t.is_income), 2)
+    all_expenses = [t for t in period_txs if not t.is_income]
+
+    if target_cats:
+        target_set = {c.lower() for c in target_cats}
+        cat_expenses = [t for t in all_expenses if t.category.lower() in target_set]
+    else:
+        cat_expenses = list(all_expenses)
+
+    has_extra_filters = any(
+        x is not None for x in (keywords, transaction_ids, min_amount, max_amount, day_type)
+    )
+    if has_extra_filters:
+        filtered_expenses = filter_transactions(
+            cat_expenses,
+            keywords=keywords,
+            transaction_ids=transaction_ids,
+            min_amount=min_amount,
+            max_amount=max_amount,
+            day_type=day_type,
+        )
+        breakdown_source = filtered_expenses
+    else:
+        filtered_expenses = cat_expenses
+        breakdown_source = cat_expenses if (target_cats and len(target_cats) > 1) else all_expenses
+
+    if filtered_expenses:
+        amounts = [t.amount for t in filtered_expenses]
+        total_exp = round(sum(amounts), 2)
+        count = len(amounts)
+        avg_exp = round(total_exp / count, 2)
+        max_exp = max(amounts)
+        min_exp = min(amounts)
+    else:
+        total_exp = 0.0
+        count = 0
+        avg_exp = 0.0
+        max_exp = 0.0
+        min_exp = 0.0
+
+    cat_sums: Dict[str, float] = {}
+    for t in breakdown_source:
+        cat_sums[t.category] = round(cat_sums.get(t.category, 0.0) + t.amount, 2)
+    sorted_breakdown = dict(sorted(cat_sums.items(), key=lambda item: item[1], reverse=True))
+
+    net_savings = round(total_inc - total_exp, 2)
+    savings_rate = (net_savings / total_inc * 100.0) if total_inc > 0 else 0.0
+
+    return {
+        "transaction_count": count,
+        "total_expense": total_exp,
+        "average_expense": avg_exp,
+        "max_expense": max_exp,
+        "min_expense": min_exp,
+        "total_income": total_inc,
+        "net_savings": net_savings,
+        "savings_rate_pct": round(savings_rate, 2),
+        "category_breakdown": sorted_breakdown,
+    }
 
 
 class DatabaseAdapter(ABC):
@@ -30,6 +175,14 @@ class DatabaseAdapter(ABC):
         end_date: Optional[datetime] = None,
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        transaction_ids: Optional[List[str]] = None,
+        min_amount: Optional[float] = None,
+        max_amount: Optional[float] = None,
+        day_type: Optional[str] = None,
+        order_by: Optional[str] = None,
+        limit: Optional[int] = None,
+        expenses_only: bool = False,
     ) -> List[Transaction]:
         pass
 
@@ -47,6 +200,11 @@ class DatabaseAdapter(ABC):
         end_date: datetime,
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        transaction_ids: Optional[List[str]] = None,
+        min_amount: Optional[float] = None,
+        max_amount: Optional[float] = None,
+        day_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         pass
 
@@ -240,6 +398,14 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
         end_date: Optional[datetime] = None,
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        transaction_ids: Optional[List[str]] = None,
+        min_amount: Optional[float] = None,
+        max_amount: Optional[float] = None,
+        day_type: Optional[str] = None,
+        order_by: Optional[str] = None,
+        limit: Optional[int] = None,
+        expenses_only: bool = False,
     ) -> List[Transaction]:
         query = "SELECT * FROM transactions WHERE user_id = ?"
         params: List[Any] = [user_id]
@@ -260,11 +426,32 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
             query += f" AND category IN ({placeholders})"
             params.extend(target_cats)
 
+        if expenses_only:
+            query += " AND is_income = 0"
+        if min_amount is not None:
+            query += " AND amount >= ?"
+            params.append(float(min_amount))
+        if max_amount is not None:
+            query += " AND amount <= ?"
+            params.append(float(max_amount))
+
         query += " ORDER BY date DESC"
 
         with self._connection() as conn:
             rows = conn.execute(query, params).fetchall()
-            return [self._row_to_transaction(row) for row in rows]
+            txs = [self._row_to_transaction(row) for row in rows]
+
+        return filter_transactions(
+            txs,
+            keywords=keywords,
+            transaction_ids=transaction_ids,
+            min_amount=min_amount,
+            max_amount=max_amount,
+            day_type=day_type,
+            order_by=order_by,
+            limit=limit,
+            expenses_only=expenses_only,
+        )
 
     def compute_period_metrics(
         self,
@@ -273,10 +460,28 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
         end_date: datetime,
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        transaction_ids: Optional[List[str]] = None,
+        min_amount: Optional[float] = None,
+        max_amount: Optional[float] = None,
+        day_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executes verified deterministic SQL aggregations for totals, averages, and breakdowns.
         """
+        if any(x is not None for x in (keywords, transaction_ids, min_amount, max_amount, day_type)):
+            period_txs = self.get_transactions(user_id, start_date=start_date, end_date=end_date)
+            target_cats = self._resolve_categories(category, categories)
+            return aggregate_transactions_metrics(
+                period_txs,
+                target_cats=target_cats,
+                keywords=keywords,
+                transaction_ids=transaction_ids,
+                min_amount=min_amount,
+                max_amount=max_amount,
+                day_type=day_type,
+            )
+
         params: List[Any] = [user_id, start_date.isoformat(), end_date.isoformat()]
         target_cats = self._resolve_categories(category, categories)
 
@@ -528,6 +733,14 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
         end_date: Optional[datetime] = None,
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        transaction_ids: Optional[List[str]] = None,
+        min_amount: Optional[float] = None,
+        max_amount: Optional[float] = None,
+        day_type: Optional[str] = None,
+        order_by: Optional[str] = None,
+        limit: Optional[int] = None,
+        expenses_only: bool = False,
     ) -> List[Transaction]:
         query = "SELECT * FROM transactions WHERE user_id = %s"
         params: List[Any] = [user_id]
@@ -548,13 +761,34 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
             query += f" AND category IN ({placeholders})"
             params.extend(target_cats)
 
+        if expenses_only:
+            query += " AND is_income = FALSE"
+        if min_amount is not None:
+            query += " AND amount >= %s"
+            params.append(float(min_amount))
+        if max_amount is not None:
+            query += " AND amount <= %s"
+            params.append(float(max_amount))
+
         query += " ORDER BY date DESC"
 
         with self._connection() as conn:
             with self._cursor(conn) as cur:
                 cur.execute(query, params)
                 rows = cur.fetchall()
-                return [self._row_to_transaction(dict(r)) for r in rows]
+                txs = [self._row_to_transaction(dict(r)) for r in rows]
+
+        return filter_transactions(
+            txs,
+            keywords=keywords,
+            transaction_ids=transaction_ids,
+            min_amount=min_amount,
+            max_amount=max_amount,
+            day_type=day_type,
+            order_by=order_by,
+            limit=limit,
+            expenses_only=expenses_only,
+        )
 
     def compute_period_metrics(
         self,
@@ -563,7 +797,25 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
         end_date: datetime,
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        transaction_ids: Optional[List[str]] = None,
+        min_amount: Optional[float] = None,
+        max_amount: Optional[float] = None,
+        day_type: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if any(x is not None for x in (keywords, transaction_ids, min_amount, max_amount, day_type)):
+            period_txs = self.get_transactions(user_id, start_date=start_date, end_date=end_date)
+            target_cats = SQLiteDatabaseAdapter._resolve_categories(category, categories)
+            return aggregate_transactions_metrics(
+                period_txs,
+                target_cats=target_cats,
+                keywords=keywords,
+                transaction_ids=transaction_ids,
+                min_amount=min_amount,
+                max_amount=max_amount,
+                day_type=day_type,
+            )
+
         params: List[Any] = [user_id, start_date, end_date]
         target_cats = SQLiteDatabaseAdapter._resolve_categories(category, categories)
 

@@ -222,5 +222,85 @@
     "expected_category": null,
     "ground_truth_answer": "Tổng thu nhập ghi nhận trong năm 2026 của bạn là 30.000.000 VNĐ.",
     "ground_truth_metric": 30000000.0
+  },
+  {
+    "id": "q29",
+    "question": "Tháng 05/2026 tôi đi Grab hết bao nhiêu tiền, mấy chuyến?",
+    "expected_period": "2026-05",
+    "expected_category": "Di chuyển",
+    "ground_truth_answer": "Trong tháng 05/2026, bạn đi Grab 1 chuyến hết 450.000 VNĐ.",
+    "ground_truth_metric": 450000.0
+  },
+  {
+    "id": "q30",
+    "question": "Tháng 05/2026 tôi tốn bao nhiêu cho cà phê / trà sữa?",
+    "expected_period": "2026-05",
+    "expected_category": null,
+    "ground_truth_answer": "Trong tháng 05/2026, bạn đã chi 200.000 VNĐ cho cà phê / trà sữa (Cafe Highland).",
+    "ground_truth_metric": 200000.0
+  },
+  {
+    "id": "q31",
+    "question": "Tháng 05/2026 có khoản Ăn uống nào trên 500k không?",
+    "expected_period": "2026-05",
+    "expected_category": "Ăn uống",
+    "ground_truth_answer": "Trong tháng 05/2026 có 1 khoản Ăn uống trên 500.000 VNĐ là Nhà hàng Hải sản với số tiền 850.000 VNĐ.",
+    "ground_truth_metric": 850000.0
+  },
+  {
+    "id": "q32",
+    "question": "Top 5 khoản chi lớn nhất tháng 05/2026 là gì?",
+    "expected_period": "2026-05",
+    "expected_category": null,
+    "ground_truth_answer": "Top 5 khoản chi lớn nhất tháng 05/2026 có tổng cộng 5.850.000 VNĐ, đứng đầu là tiền thuê nhà 3.000.000 VNĐ.",
+    "ground_truth_metric": 5850000.0
+  },
+  {
+    "id": "q33",
+    "question": "Tháng 05/2026 cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?",
+    "expected_period": "2026-05",
+    "expected_category": null,
+    "ground_truth_answer": "Trong tháng 05/2026, bạn chi cuối tuần 4.750.000 VNĐ và ngày thường 5.750.000 VNĐ (ngày thường nhiều hơn).",
+    "ground_truth_metric": 4750000.0
+  },
+  {
+    "id": "q34",
+    "question": "Tại sao tháng 05/2026 tiền ăn uống tăng mạnh so với tháng 04/2026?",
+    "expected_period": "2026-05",
+    "expected_category": "Ăn uống",
+    "ground_truth_answer": "Chi tiêu ăn uống tháng 05/2026 (4.250.000 VNĐ) tăng 450.000 VNĐ so với tháng 04/2026 (3.800.000 VNĐ), nổi bật là khoản Nhà hàng Hải sản 850.000 VNĐ.",
+    "ground_truth_metric": 450000.0
+  },
+  {
+    "id": "q35",
+    "question": "Nếu cắt 50% tiền Grab tháng 05/2026 thì mỗi tháng dư thêm bao nhiêu?",
+    "expected_period": "2026-05",
+    "expected_category": "Di chuyển",
+    "ground_truth_answer": "Nếu cắt 50% chi phí Grab tháng 05/2026 (450.000 VNĐ), bạn sẽ dư thêm 225.000 VNĐ mỗi tháng.",
+    "ground_truth_metric": 225000.0
+  },
+  {
+    "id": "q36",
+    "question": "Còn Shopee thì sao?",
+    "history": [
+      {"role": "user", "content": "Tháng 04/2026 tôi chi tiêu thế nào?"},
+      {"role": "assistant", "content": "Tổng chi tiêu tháng 04/2026 là 9.200.000 VNĐ."}
+    ],
+    "expected_period": "2026-04",
+    "expected_category": "Mua sắm",
+    "ground_truth_answer": "Trong tháng 04/2026, bạn chi 1.200.000 VNĐ cho Shopee.",
+    "ground_truth_metric": 1200000.0
+  },
+  {
+    "id": "q37",
+    "question": "Liệt kê 3 khoản đắt nhất trong đó.",
+    "history": [
+      {"role": "user", "content": "Tháng 05/2026 tôi đã chi bao nhiêu tiền cho ăn uống?"},
+      {"role": "assistant", "content": "Trong tháng 05/2026, bạn chi 4.250.000 VNĐ cho Ăn uống."}
+    ],
+    "expected_period": "2026-05",
+    "expected_category": "Ăn uống",
+    "ground_truth_answer": "3 khoản ăn uống đắt nhất tháng 05/2026 có tổng 1.250.000 VNĐ, dẫn đầu là Nhà hàng Hải sản 850.000 VNĐ.",
+    "ground_truth_metric": 1250000.0
   }
 ]

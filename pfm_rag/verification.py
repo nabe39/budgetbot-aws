@@ -113,6 +113,10 @@ class FaithfulnessVerifier:
                 fval = round(float(obj), 2)
                 facts.add(fval)
                 facts.add(abs(fval))
+                facts.add(round(fval, 1))
+                facts.add(abs(round(fval, 1)))
+                facts.add(float(round(fval)))
+                facts.add(float(abs(round(fval))))
             elif isinstance(obj, dict):
                 # Include category share percentages if breakdown + total_expense are present
                 total_exp = obj.get("total_expense")
@@ -131,8 +135,12 @@ class FaithfulnessVerifier:
 
         _traverse(metrics)
 
-        for t in evidence_transactions:
-            facts.add(round(float(t.amount), 2))
+        if evidence_transactions:
+            facts.add(float(len(evidence_transactions)))
+            ev_sum = round(sum(float(t.amount) for t in evidence_transactions), 2)
+            facts.add(ev_sum)
+            for t in evidence_transactions:
+                facts.add(round(float(t.amount), 2))
 
         return facts
 

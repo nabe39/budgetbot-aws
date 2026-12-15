@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import apiClient from '../api/client';
 import { formatCurrency } from '../utils/format';
 import { useUpload } from '../context/UploadContext';
@@ -21,12 +22,19 @@ const STANDARD_CATEGORIES = [
 ];
 
 function Transactions() {
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const initialPrefilter = location.state?.prefilter || {};
+  const initMonth = initialPrefilter.month || searchParams.get('month') || '';
+  const initCat = initialPrefilter.category || searchParams.get('category') || '';
+  const initSearch = initialPrefilter.search || searchParams.get('search') || '';
+
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [periodMode, setPeriodMode] = useState('all'); // 'all' | 'day' | 'month' | 'year'
-  const [periodValue, setPeriodValue] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [category, setCategory] = useState('');
+  const [periodMode, setPeriodMode] = useState(initMonth ? 'month' : 'all'); // 'all' | 'day' | 'month' | 'year'
+  const [periodValue, setPeriodValue] = useState(initMonth);
+  const [searchQuery, setSearchQuery] = useState(initSearch);
+  const [category, setCategory] = useState(initCat);
   const [editingTxn, setEditingTxn] = useState(null);
   const [debug, setDebug] = useState(false);
 

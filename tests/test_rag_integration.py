@@ -122,13 +122,18 @@ def test_upload_crud_chat_and_incremental_sync_flow():
 
     r_food_after_move = client.post("/chat", headers=headers, json={"message": "Tháng 03/2026 tôi chi bao nhiêu tiền ăn uống?"})
     assert r_food_after_move.json()["metrics"]["total_expense"] == 150000.0
-    r_tr_apr = client.post("/chat", headers=headers, json={"message": "Tháng 04/2026 tôi đi grab hết bao nhiêu?"})
+    # Category-level Transport includes moved Pho Bo (50k) + Grab bike (100k) = 150k
+    r_tr_apr = client.post("/chat", headers=headers, json={"message": "Tháng 04/2026 tôi chi di chuyển hết bao nhiêu?"})
     assert r_tr_apr.json()["metrics"]["total_expense"] == 150000.0
+    # Merchant-level Grab filters specifically to Grab bike (100k, 1 trip)
+    r_grab_apr = client.post("/chat", headers=headers, json={"message": "Tháng 04/2026 tôi đi grab hết bao nhiêu?"})
+    assert r_grab_apr.json()["metrics"]["total_expense"] == 100000.0
+    assert r_grab_apr.json()["metrics"]["transaction_count"] == 1
 
     # 8. Delete via DELETE /transactions/{id}
     d_res = client.delete(f"/transactions/{created_id}", headers=headers)
     assert d_res.status_code == 200
-    r_tr_after_del = client.post("/chat", headers=headers, json={"message": "Tháng 04/2026 tôi đi grab hết bao nhiêu?"})
+    r_tr_after_del = client.post("/chat", headers=headers, json={"message": "Tháng 04/2026 tôi chi di chuyển hết bao nhiêu?"})
     assert r_tr_after_del.json()["metrics"]["total_expense"] == 100000.0
 
     # 9. Batch insert & chat/transaction hook
@@ -579,3 +584,79 @@ def test_llm_retry_timeout_falls_back_to_deterministic_summary(tmp_path):
         assert "150.000 VNĐ" in resp.answer
     finally:
         store.conn.close()
+
+
+def test_dynamic_suggestions_structured_chat_payload_and_coach_goal_integration():
+    """Verify GET /chat/suggestions, structured Web payloads, Mobile backward compat, and Coach->Chat goals/leaks."""
+    headers, uid = _auth_headers("coach_rag")
+    now_ym = datetime.now(timezone.utc).strftime("%Y-%m")
+
+    # Seed recurring Highlands leaks + Grab + Income + saved goal
+    for day in (2, 4, 6, 8):
+        userstore.add_transaction(
+            uid,
+            {"date": f"{now_ym}-{day:02d}", "description": "Highlands Coffee", "amount": -65000.0, "category": "Food"},
+        )
+    userstore.add_transaction(uid, {"date": f"{now_ym}-05", "description": "GrabBike di lam", "amount": -120000.0, "category": "Transport"})
+    userstore.add_transaction(uid, {"date": f"{now_ym}-01", "description": "Luong thang", "amount": 20000000.0, "category": "Income"})
+
+    # Create a saved savings goal via Coach API
+    g_res = client.post(
+        "/coach/goals",
+        headers=headers,
+        json={"name": "Mua Laptop", "target_amount": 20000000.0, "target_months": 6},
+    )
+    assert g_res.status_code == 201, g_res.text
+
+    # 1. Dynamic suggestions endpoint returns 4 personalized VI/EN chips
+    sug_vi = client.get("/chat/suggestions?lang=vi", headers=headers)
+    assert sug_vi.status_code == 200
+    items_vi = sug_vi.json()["suggestions"]
+    assert len(items_vi) == 4
+    assert any("Highlands" in s["text"] for s in items_vi)
+    assert any("Mua Laptop" in s["text"] for s in items_vi)
+
+    sug_en = client.get("/chat/suggestions?lang=en", headers=headers)
+    assert sug_en.status_code == 200
+    assert len(sug_en.json()["suggestions"]) == 4
+
+    # 2. Chat What-if question reads real goals + forecast + recurring leaks + returns Web UI payloads & Mobile fields
+    chat_res = client.post(
+        "/chat",
+        headers=headers,
+        json={
+            "message": "Nếu cắt 50% khoản rò rỉ cà phê và Grab thì mỗi tháng dư thêm bao nhiêu, rút ngắn Goal được mấy tháng?",
+            "history": [],
+        },
+    )
+    assert chat_res.status_code == 200, chat_res.text
+    body = chat_res.json()
+    # Mobile backward compatibility fields
+    assert isinstance(body["reply"], str) and body["reply"]
+    assert isinstance(body["evidence_transactions"], list)
+    assert "verification_status" in body and "faithfulness_score" in body
+    # New Web structured payloads
+    assert isinstance(body["summary_cards"], list) and len(body["summary_cards"]) >= 2
+    assert isinstance(body["suggested_actions"], list) and len(body["suggested_actions"]) >= 1
+    assert isinstance(body["follow_up_suggestions"], list) and len(body["follow_up_suggestions"]) >= 2
+    # Exact What-if & Goal math (Highlands 260k + Grab 120k = 380k -> 50% = 190k)
+    assert body["metrics"]["what_if"]["monthly_target_spend"] == 380000.0
+    assert body["metrics"]["what_if"]["monthly_savings_gain"] == 190000.0
+    assert any(g["name"] == "Mua Laptop" for g in body["metrics"].get("goals", []))
+
+    # 3. Multi-turn follow-up over POST /chat
+    follow_res = client.post(
+        "/chat",
+        headers=headers,
+        json={
+            "message": "Liệt kê 2 đơn đắt nhất trong đó",
+            "history": [
+                {"role": "user", "content": "Tháng này tôi tốn bao nhiêu cho cà phê / trà sữa?"},
+                {"role": "assistant", "content": "Bạn tốn 260.000 VNĐ cho cà phê."},
+            ],
+        },
+    )
+    assert follow_res.status_code == 200
+    fbody = follow_res.json()
+    assert fbody["metrics"]["top_n"] == 2
+    assert fbody["metrics"]["top_n_total"] == 130000.0

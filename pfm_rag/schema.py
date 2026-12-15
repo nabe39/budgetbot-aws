@@ -29,7 +29,7 @@ class AggregatedChunk(BaseModel):
     """
     id: str = Field(description="Composite unique ID: user_id:period:category or user_id:period:overview")
     user_id: str = Field(description="Owner user ID")
-    chunk_type: Literal["category", "overview", "recent_highlight"] = Field(description="Type of aggregation chunk")
+    chunk_type: Literal["category", "overview", "recent_highlight", "transaction"] = Field(description="Type of aggregation chunk")
     period: str = Field(description="Calendar period identifier, formatted as YYYY-MM")
     category: Optional[str] = Field(default=None, description="Category name if chunk_type is 'category'")
     text_content: str = Field(description="Natural language Vietnamese text embedded with verified figures for vector embedding")
@@ -52,11 +52,22 @@ class NormalizedQuery(BaseModel):
     Structured outcome of the Vietnamese query understanding and normalization step.
     """
     original_query: str
+    rewritten_query: Optional[str] = None
     intent: Literal["metric_lookup", "semantic_search", "comparison", "anomaly_check", "general_advice"]
     is_comparative: bool = False
     temporal_scopes: List[TemporalScope] = Field(default_factory=list)
+    has_explicit_temporal_scope: bool = False
     target_categories: List[str] = Field(default_factory=list)
     search_keywords: List[str] = Field(default_factory=list)
+    semantic_concepts: List[str] = Field(default_factory=list)
+    min_amount: Optional[float] = None
+    max_amount: Optional[float] = None
+    top_n: Optional[int] = None
+    day_type: Optional[Literal["weekend", "weekday", "compare"]] = None
+    advisor_intent: Optional[Literal["goal", "forecast", "leak", "what_if"]] = None
+    is_why_query: bool = False
+    what_if_cut_pct: Optional[float] = None
+    use_keyword_filter: bool = False
 
 
 class AnomalyReport(BaseModel):
@@ -80,3 +91,6 @@ class BudgetResponse(BaseModel):
     verification_status: Literal["passed", "corrected", "failed"] = Field(default="passed")
     faithfulness_score: float = Field(default=1.0, ge=0.0, le=1.0, description="Proportion of verified claims over total claims")
     execution_trace: Dict[str, Any] = Field(default_factory=dict, description="Execution metadata for auditability")
+    summary_cards: List[Dict[str, Any]] = Field(default_factory=list, description="2-3 highlight KPI cards for Web UI")
+    suggested_actions: List[Dict[str, Any]] = Field(default_factory=list, description="Actionable UI buttons (set_cap, filter_transactions, open_goal_planner)")
+    follow_up_suggestions: List[str] = Field(default_factory=list, description="2-3 context-aware follow-up questions")

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import apiClient from '../api/client';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { formatCurrency, formatShortVND } from '../utils/format';
@@ -37,6 +38,22 @@ const COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990'
 function Coach() {
   const { user } = useAuth();
   const { t, getCategoryName, language } = useLanguage();
+  const navigate = useNavigate();
+
+  const askAiDeeper = useCallback(
+    (prompt) => {
+      if (!prompt) return;
+      navigate('/chat', {
+        state: {
+          activeTab: 'chat',
+          initialPrompt: prompt,
+          autoSend: true,
+          source: 'coach',
+        },
+      });
+    },
+    [navigate]
+  );
 
   // Section 1: Forecast, Cap Risks, Leaks & Anomalies
   const [forecast, setForecast] = useState(null);
@@ -406,9 +423,27 @@ function Coach() {
                       <div key={item.category} className="coach-cap-item">
                         <div className="coach-cap-top">
                           <span className="coach-cap-cat">{getCategoryName(item.category)}</span>
-                          <span className={`coach-badge ${item.status}`}>
-                            {t(`coach.status_${item.status}`)}
-                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                            <span className={`coach-badge ${item.status}`}>
+                              {t(`coach.status_${item.status}`)}
+                            </span>
+                            {(item.status === 'exceeded' || item.status === 'at_risk' || item.status === 'warning') && (
+                              <button
+                                type="button"
+                                className="coach-ask-ai-btn"
+                                onClick={() =>
+                                  askAiDeeper(
+                                    language === 'vi'
+                                      ? `Tại sao tháng này tiền ${getCategoryName(item.category)} (${item.category}) tăng mạnh và có nguy cơ vượt hạn mức ${formatCurrency(item.cap)} so với tháng trước?`
+                                      : `Why is my ${item.category} spending surging and at risk of exceeding my ${formatCurrency(item.cap)} cap compared to last month?`
+                                  )
+                                }
+                              >
+                                <i className="fa-solid fa-sparkles"></i>
+                                {t('coach.ask_ai_deep')}
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="coach-cap-nums">
                           <span>
@@ -481,7 +516,23 @@ function Coach() {
                             {getCategoryName(leak.category)} · {leak.count} {t('coach.times_month')} · ~{formatShortVND(leak.annualized_impact)}/{t('coach.year_short')}
                           </div>
                         </div>
-                        <div className="coach-list-amount">{formatCurrency(leak.total_amount)}</div>
+                        <div className="coach-row-right">
+                          <div className="coach-list-amount">{formatCurrency(leak.total_amount)}</div>
+                          <button
+                            type="button"
+                            className="coach-ask-ai-btn"
+                            onClick={() =>
+                              askAiDeeper(
+                                language === 'vi'
+                                  ? `Nếu cắt 50% khoản lặp lại '${leak.pattern}' thì mỗi tháng dư thêm bao nhiêu, rút ngắn mục tiêu được mấy tháng?`
+                                  : `If I cut 50% of recurring '${leak.pattern}', how much extra will I save monthly and how many months faster will I reach my goal?`
+                              )
+                            }
+                          >
+                            <i className="fa-solid fa-sparkles"></i>
+                            {t('coach.ask_ai_deep')}
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -505,7 +556,23 @@ function Coach() {
                             {anom.date} · {getCategoryName(anom.category)} · {anom.multiplier}x {t('coach.avg_label')} ({formatShortVND(anom.category_avg)})
                           </div>
                         </div>
-                        <div className="coach-list-amount">{formatCurrency(anom.amount)}</div>
+                        <div className="coach-row-right">
+                          <div className="coach-list-amount">{formatCurrency(anom.amount)}</div>
+                          <button
+                            type="button"
+                            className="coach-ask-ai-btn"
+                            onClick={() =>
+                              askAiDeeper(
+                                language === 'vi'
+                                  ? `Tại sao tháng này có khoản chi đột biến '${anom.description}' ở danh mục ${getCategoryName(anom.category)} (${anom.category}) so với tháng trước?`
+                                  : `Why did I have an unusual spike '${anom.description}' in ${anom.category} this month compared to last month?`
+                              )
+                            }
+                          >
+                            <i className="fa-solid fa-sparkles"></i>
+                            {t('coach.ask_ai_deep')}
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -641,7 +708,21 @@ function Coach() {
                             {formatCurrency(g.target_amount)} · {g.target_months} {t('coach.months_unit')} ({formatShortVND(g.monthly_required)}/{t('coach.month_short')})
                           </div>
                         </div>
-                        <div style={{ display: 'flex', gap: '0.4rem' }}>
+                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="coach-ask-ai-btn"
+                            onClick={() =>
+                              askAiDeeper(
+                                language === 'vi'
+                                  ? `Với tốc độ chi hiện tại, tôi có kịp đạt mục tiêu ${g.name} (${formatCurrency(g.target_amount)}) trong ${g.target_months} tháng không?`
+                                  : `At my current spending pace, will I reach my '${g.name}' (${formatCurrency(g.target_amount)}) goal in ${g.target_months} months?`
+                              )
+                            }
+                          >
+                            <i className="fa-solid fa-sparkles"></i>
+                            {t('coach.ask_ai_deep')}
+                          </button>
                           <button
                             type="button"
                             className="coach-preset-pill"

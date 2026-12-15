@@ -6,7 +6,11 @@ from datetime import date, datetime
 import threading
 from typing import Any, Dict, List, Optional
 
-from pfm_rag.adapters.db import DatabaseAdapter
+from pfm_rag.adapters.db import (
+    DatabaseAdapter,
+    aggregate_transactions_metrics,
+    filter_transactions,
+)
 from pfm_rag.schema import Transaction
 from src.adapters.ai import CATEGORIES
 from src.adapters.userstore import PostgresUserStore, SQLiteUserStore
@@ -137,6 +141,14 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         end_date: Optional[datetime] = None,
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        transaction_ids: Optional[List[str]] = None,
+        min_amount: Optional[float] = None,
+        max_amount: Optional[float] = None,
+        day_type: Optional[str] = None,
+        order_by: Optional[str] = None,
+        limit: Optional[int] = None,
+        expenses_only: bool = False,
     ) -> List[Transaction]:
         target_cats = self._resolve_categories(category, categories)
         start_d = start_date.date() if start_date else None
@@ -150,7 +162,18 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
             else:
                 rows = self._query_generic(user_id, start_d, end_d, target_cats)
 
-        return [self.row_to_transaction(user_id, r) for r in rows]
+        txs = [self.row_to_transaction(user_id, r) for r in rows]
+        return filter_transactions(
+            txs,
+            keywords=keywords,
+            transaction_ids=transaction_ids,
+            min_amount=min_amount,
+            max_amount=max_amount,
+            day_type=day_type,
+            order_by=order_by,
+            limit=limit,
+            expenses_only=expenses_only,
+        )
 
     def _query_postgres(
         self,
@@ -270,6 +293,11 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         end_date: datetime,
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        transaction_ids: Optional[List[str]] = None,
+        min_amount: Optional[float] = None,
+        max_amount: Optional[float] = None,
+        day_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Computes exact verified financial metrics across mapped transactions,
@@ -277,51 +305,15 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         """
         period_txs = self.get_transactions(user_id, start_date=start_date, end_date=end_date)
         target_cats = self._resolve_categories(category, categories)
-
-        total_inc = round(sum(t.amount for t in period_txs if t.is_income), 2)
-        all_expenses = [t for t in period_txs if not t.is_income]
-
-        if target_cats:
-            target_set = set(target_cats)
-            filtered_expenses = [t for t in all_expenses if t.category in target_set]
-            breakdown_source = filtered_expenses if len(target_cats) > 1 else all_expenses
-        else:
-            filtered_expenses = all_expenses
-            breakdown_source = all_expenses
-
-        if filtered_expenses:
-            amounts = [t.amount for t in filtered_expenses]
-            total_exp = round(sum(amounts), 2)
-            count = len(amounts)
-            avg_exp = total_exp / count
-            max_exp = max(amounts)
-            min_exp = min(amounts)
-        else:
-            total_exp = 0.0
-            count = 0
-            avg_exp = 0.0
-            max_exp = 0.0
-            min_exp = 0.0
-
-        cat_sums: Dict[str, float] = {}
-        for t in breakdown_source:
-            cat_sums[t.category] = round(cat_sums.get(t.category, 0.0) + t.amount, 2)
-        sorted_breakdown = dict(sorted(cat_sums.items(), key=lambda item: item[1], reverse=True))
-
-        net_savings = round(total_inc - total_exp, 2)
-        savings_rate = (net_savings / total_inc * 100.0) if total_inc > 0 else 0.0
-
-        return {
-            "transaction_count": count,
-            "total_expense": total_exp,
-            "average_expense": avg_exp,
-            "max_expense": max_exp,
-            "min_expense": min_exp,
-            "total_income": total_inc,
-            "net_savings": net_savings,
-            "savings_rate_pct": round(savings_rate, 2),
-            "category_breakdown": sorted_breakdown,
-        }
+        return aggregate_transactions_metrics(
+            period_txs,
+            target_cats=target_cats,
+            keywords=keywords,
+            transaction_ids=transaction_ids,
+            min_amount=min_amount,
+            max_amount=max_amount,
+            day_type=day_type,
+        )
 
     def delete_transaction(self, user_id: str, transaction_id: str) -> bool:
         with self._lock:

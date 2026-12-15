@@ -24,11 +24,13 @@ from pfm_rag.adapters.providers import (
     SentenceTransformerEmbeddingProvider,
 )
 from pfm_rag.adapters.vector import ChromaVectorAdapter
-from pfm_rag.aggregator import format_currency_vn
+from pfm_rag.aggregator import AggregationEngine, format_currency_vn
 from pfm_rag.engine import BudgetRAGEngine
 from pfm_rag.normalizer import VietnameseNormalizer
 
+from src import advisor
 from src.adapters import caps as caps_store
+from src.adapters import goals as goals_store
 from src.config import config
 from src.rag.db_adapter import BudgetBotDatabaseAdapter, canonicalize_category, parse_txn_date
 
@@ -134,6 +136,7 @@ class BudgetBotRAGService:
             normalizer=normalizer,
             allow_mock_fallback=resolved_allow_mock,
             budget_caps_provider=self._safe_get_caps,
+            advisor_context_provider=self._safe_get_advisor_context,
         )
 
     @staticmethod
@@ -215,6 +218,52 @@ class BudgetBotRAGService:
             logger.debug("Could not load budget caps for user '%s': %s", user_id, exc)
             return {}
 
+    def _safe_get_advisor_context(
+        self,
+        user_id: str,
+        month: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Loads deterministic forecast, recurring leaks, anomalies, and saved goals for RAG."""
+        forecast: Dict[str, Any] = {}
+        goals: List[Dict[str, Any]] = []
+        try:
+            caps = self._safe_get_caps(user_id)
+            forecast = advisor.build_forecast(
+                user_id=user_id,
+                userstore=self.userstore,
+                caps=caps,
+                month=month,
+            ) or {}
+        except Exception as exc:
+            logger.debug("Could not load advisor forecast for user '%s': %s", user_id, exc)
+        try:
+            goals = goals_store.list_goals(user_id) or []
+        except Exception as exc:
+            logger.debug("Could not load savings goals for user '%s': %s", user_id, exc)
+        return {"forecast": forecast, "goals": goals}
+
+    def _safe_upsert_tx_chunks(self, user_id: str, txns: List[Dict[str, Any]]) -> None:
+        if not txns:
+            return
+        try:
+            mapped = [self.db_adapter.row_to_transaction(user_id, t) for t in txns if t]
+            if not mapped:
+                return
+            chunks = AggregationEngine.generate_transaction_chunks(user_id, mapped)
+            with self._index_lock:
+                self.engine.vector_store.upsert_transaction_chunks(user_id, chunks)
+        except Exception as exc:
+            logger.debug("Non-fatal tx chunk upsert skipped for user '%s': %s", user_id, exc)
+
+    def _safe_delete_tx_chunk(self, user_id: str, txn: Optional[Dict[str, Any]]) -> None:
+        if not txn or txn.get("id") is None:
+            return
+        try:
+            with self._index_lock:
+                self.engine.vector_store.delete_transaction_chunk(user_id, str(txn["id"]))
+        except Exception as exc:
+            logger.debug("Non-fatal tx chunk delete skipped for user '%s': %s", user_id, exc)
+
     @staticmethod
     def _extract_period_and_category(txn: Optional[Dict[str, Any]]) -> Optional[Tuple[str, Optional[str]]]:
         if not txn:
@@ -248,6 +297,8 @@ class BudgetBotRAGService:
         period, exp_cat = info
         touched: Set[str] = {exp_cat} if exp_cat else set()
         self._safe_sync_periods(user_id, {period: touched})
+        if txn:
+            self._safe_upsert_tx_chunks(user_id, [txn])
 
     def sync_after_batch(self, user_id: str, txns: List[Dict[str, Any]]) -> None:
         if not txns:
@@ -263,6 +314,7 @@ class BudgetBotRAGService:
                 touched_by_period[period].add(exp_cat)
         if touched_by_period:
             self._safe_sync_periods(user_id, touched_by_period)
+            self._safe_upsert_tx_chunks(user_id, txns)
 
     def sync_after_update(
         self,
@@ -281,6 +333,8 @@ class BudgetBotRAGService:
                 touched_by_period[period].add(exp_cat)
         if touched_by_period:
             self._safe_sync_periods(user_id, touched_by_period)
+            if after_txn:
+                self._safe_upsert_tx_chunks(user_id, [after_txn])
 
     def sync_after_delete(self, user_id: str, before_txn: Optional[Dict[str, Any]]) -> None:
         info = self._extract_period_and_category(before_txn)
@@ -289,6 +343,7 @@ class BudgetBotRAGService:
         period, exp_cat = info
         touched: Set[str] = {exp_cat} if exp_cat else set()
         self._safe_sync_periods(user_id, {period: touched})
+        self._safe_delete_tx_chunk(user_id, before_txn)
 
     def _safe_sync_periods(self, user_id: str, touched_by_period: Dict[str, Set[str]]) -> None:
         try:
@@ -339,7 +394,99 @@ class BudgetBotRAGService:
             "verification_status": resp.verification_status,
             "faithfulness_score": resp.faithfulness_score,
             "execution_trace": resp.execution_trace,
+            "summary_cards": resp.summary_cards,
+            "suggested_actions": resp.suggested_actions,
+            "follow_up_suggestions": resp.follow_up_suggestions,
         }
+
+    def get_dynamic_suggestions(self, user_id: str, lang: str = "vi") -> List[Dict[str, Any]]:
+        """
+        Generates 4 data-driven investigative prompts based on the user's real recurring leaks,
+        at-risk budget caps, recent anomalies, and saved goals (with smart investigative fallbacks).
+        """
+        is_en = str(lang or "vi").strip().lower().startswith("en")
+        ctx = self._safe_get_advisor_context(user_id)
+        forecast = ctx.get("forecast") or {}
+        goals = ctx.get("goals") or []
+        leaks = forecast.get("recurring_leaks") or []
+        anomalies = forecast.get("anomalies") or []
+        at_risk_caps = [
+            c
+            for c in (forecast.get("cap_forecasts") or [])
+            if c.get("status") in ("exceeded", "at_risk", "warning")
+        ]
+
+        suggestions: List[Dict[str, Any]] = []
+        seen: Set[str] = set()
+
+        def _add(text: str, tag: str) -> None:
+            clean = text.strip()
+            if clean and clean not in seen and len(suggestions) < 4:
+                seen.add(clean)
+                suggestions.append({"text": clean, "tag": tag})
+
+        # 1. Top recurring leak -> What-if or merchant drilldown
+        if leaks:
+            top_leak = leaks[0]
+            pat = str(top_leak.get("pattern") or "").strip()
+            if pat:
+                if is_en:
+                    _add(f"If I cut 50% of '{pat}', how much extra will I save per month?", "leak")
+                else:
+                    _add(f"Nếu cắt 50% khoản lặp lại '{pat}' thì mỗi tháng dư thêm bao nhiêu?", "leak")
+
+        # 2. At-risk cap or recent anomaly -> Root-cause 'Why?'
+        if at_risk_caps:
+            risky = at_risk_caps[0]
+            cat = str(risky.get("category") or "")
+            if cat:
+                if is_en:
+                    _add(f"Why is my {cat} spending surging this month compared to last month?", "cap")
+                else:
+                    _add(f"Tại sao tháng này tiền {cat} tăng mạnh so với tháng trước?", "cap")
+        elif anomalies:
+            anom = anomalies[0]
+            desc = str(anom.get("description") or "")
+            cat = str(anom.get("category") or "")
+            if desc:
+                if is_en:
+                    _add(f"Why did I have an unusual spike in {cat} ({desc}) this month?", "anomaly")
+                else:
+                    _add(f"Tại sao tháng này có khoản chi đột biến '{desc}' ở nhóm {cat}?", "anomaly")
+
+        # 3. Saved savings goal -> Pace feasibility check
+        if goals:
+            g0 = goals[0]
+            g_name = str(g0.get("name") or "").strip()
+            g_amt = format_currency_vn(float(g0.get("target_amount") or 0.0))
+            if g_name:
+                if is_en:
+                    _add(f"At my current spending pace, will I reach my '{g_name}' ({g_amt}) goal on time?", "goal")
+                else:
+                    _add(f"Với tốc độ chi hiện tại, tôi có kịp đạt mục tiêu {g_name} ({g_amt}) không?", "goal")
+
+        # 4. Fill remaining slots with high-value investigative prompts (never duplicates of Overview/Coach)
+        fallbacks = (
+            [
+                ("What are my top 5 largest expenses this quarter?", "top_n"),
+                ("Do I spend more on weekends or weekdays?", "habit"),
+                ("How much did I spend on coffee / milk tea in the last 3 months?", "semantic"),
+                ("Were there any Food expenses over 500k last week?", "filter"),
+            ]
+            if is_en
+            else [
+                ("Top 5 khoản chi lớn nhất quý này là gì?", "top_n"),
+                ("Cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?", "habit"),
+                ("3 tháng gần đây tôi tốn bao nhiêu cho cà phê / trà sữa?", "semantic"),
+                ("Tuần rồi có khoản Ăn uống nào trên 500k không?", "filter"),
+            ]
+        )
+        for text, tag in fallbacks:
+            if len(suggestions) >= 4:
+                break
+            _add(text, tag)
+
+        return suggestions
 
     def get_anomalies(self, user_id: str, period: Optional[str] = None) -> List[Dict[str, Any]]:
         reports = self.engine.detect_anomalies(user_id, period=period)

@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import chromadb
 from chromadb.api.models.Collection import Collection
@@ -54,6 +54,31 @@ class VectorStoreAdapter(ABC):
     def has_user_chunks(self, user_id: str) -> bool:
         return False
 
+    def upsert_transaction_chunks(self, user_id: str, chunks: List[AggregatedChunk]) -> None:
+        return None
+
+    def update_transaction_chunk_category(
+        self, user_id: str, transaction_id: str, new_category: str
+    ) -> None:
+        return None
+
+    def delete_transaction_chunk(self, user_id: str, transaction_id: str) -> None:
+        return None
+
+    def query_transactions(
+        self,
+        user_id: str,
+        query_text: str,
+        top_k: int = 25,
+        category: Optional[str] = None,
+        categories: Optional[List[str]] = None,
+        period: Optional[str] = None,
+        periods: Optional[List[str]] = None,
+        max_distance: Optional[float] = 0.55,
+        query_embedding: Optional[List[float]] = None,
+    ) -> List[Tuple[str, float]]:
+        return []
+
 
 class ChromaVectorAdapter(VectorStoreAdapter):
     """
@@ -78,15 +103,25 @@ class ChromaVectorAdapter(VectorStoreAdapter):
             name=collection_name,
             metadata={"hnsw:space": "cosine"},
         )
+        self.tx_collection_name = f"{collection_name}_txns"
+        self.tx_collection: Collection = self.client.get_or_create_collection(
+            name=self.tx_collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
 
     def reset_collection(self) -> None:
-        """Drops and recreates the ChromaDB collection (e.g. after switching embedding models)."""
-        try:
-            self.client.delete_collection(name=self.collection_name)
-        except Exception:
-            pass
+        """Drops and recreates both aggregated and transaction ChromaDB collections."""
+        for cname in (self.collection_name, self.tx_collection_name):
+            try:
+                self.client.delete_collection(name=cname)
+            except Exception:
+                pass
         self.collection = self.client.get_or_create_collection(
             name=self.collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+        self.tx_collection = self.client.get_or_create_collection(
+            name=self.tx_collection_name,
             metadata={"hnsw:space": "cosine"},
         )
 
@@ -180,8 +215,15 @@ class ChromaVectorAdapter(VectorStoreAdapter):
             {"$and": conditions} if len(conditions) > 1 else {"user_id": user_id}
         )
 
-        # Cap n_results to existing collection size to avoid Chroma warnings/errors
-        effective_top_k = min(top_k, self.collection.count())
+        # Cap n_results to the exact count of metadata-matching chunks (prevents Chroma 1.5.x
+        # Rust HNSW InternalError when n_results exceeds matching documents for a where filter).
+        try:
+            matched_meta = self.collection.get(where=where_filter, include=[])
+            matched_count = len((matched_meta or {}).get("ids") or [])
+        except Exception:
+            matched_count = self.collection.count()
+
+        effective_top_k = min(top_k, matched_count)
         if effective_top_k <= 0:
             return []
 
@@ -240,3 +282,176 @@ class ChromaVectorAdapter(VectorStoreAdapter):
             return False
         res = self.collection.get(where={"user_id": user_id}, limit=1, include=[])
         return bool(res and res.get("ids"))
+
+    def upsert_transaction_chunks(self, user_id: str, chunks: List[AggregatedChunk]) -> None:
+        """Upserts transaction/merchant-level chunks into the isolated transaction collection."""
+        if not chunks:
+            return
+
+        for c in chunks:
+            if c.user_id != user_id:
+                raise ValueError(
+                    f"Transaction chunk '{c.id}' belongs to user '{c.user_id}', expected '{user_id}'."
+                )
+
+        texts = [c.text_content for c in chunks]
+        embeddings = self.embedding_provider.embed_batch(texts)
+        ids = [c.id for c in chunks]
+        metadatas = [
+            {
+                "user_id": user_id,
+                "period": c.period,
+                "chunk_type": "transaction",
+                "category": c.category or "none",
+                "transaction_id": c.transaction_ids[0] if c.transaction_ids else c.id,
+                "amount": float(c.metrics.get("amount", 0.0)),
+                "is_income": bool(c.metrics.get("is_income", False)),
+            }
+            for c in chunks
+        ]
+
+        try:
+            self.tx_collection.upsert(
+                ids=ids,
+                embeddings=embeddings,
+                documents=texts,
+                metadatas=metadatas,
+            )
+        except Exception as exc:
+            if _is_dimension_error(exc):
+                logger.warning(
+                    "ChromaDB embedding dimension mismatch during tx upsert (%s). Resetting collections.",
+                    exc,
+                )
+                self.reset_collection()
+                self.tx_collection.upsert(
+                    ids=ids,
+                    embeddings=embeddings,
+                    documents=texts,
+                    metadatas=metadatas,
+                )
+            else:
+                raise
+
+    def update_transaction_chunk_category(
+        self, user_id: str, transaction_id: str, new_category: str
+    ) -> None:
+        """Updates only the metadata category of an existing transaction chunk without re-embedding."""
+        if self.tx_collection.count() == 0:
+            return
+        cid = f"{user_id}:tx:{transaction_id}"
+        try:
+            existing = self.tx_collection.get(ids=[cid], where={"user_id": user_id}, include=["metadatas"])
+            if not existing or not existing.get("ids"):
+                return
+            meta = dict((existing.get("metadatas") or [{}])[0] or {})
+            meta["category"] = new_category or "none"
+            self.tx_collection.update(ids=[cid], metadatas=[meta])
+        except Exception as exc:
+            logger.debug("Non-fatal tx chunk metadata update failed for %s: %s", cid, exc)
+
+    def delete_transaction_chunk(self, user_id: str, transaction_id: str) -> None:
+        if self.tx_collection.count() == 0:
+            return
+        cid = f"{user_id}:tx:{transaction_id}"
+        try:
+            self.tx_collection.delete(ids=[cid], where={"user_id": user_id})
+        except Exception as exc:
+            logger.debug("Non-fatal tx chunk delete failed for %s: %s", cid, exc)
+
+    def query_transactions(
+        self,
+        user_id: str,
+        query_text: str,
+        top_k: int = 25,
+        category: Optional[str] = None,
+        categories: Optional[List[str]] = None,
+        period: Optional[str] = None,
+        periods: Optional[List[str]] = None,
+        max_distance: Optional[float] = 0.55,
+        query_embedding: Optional[List[float]] = None,
+    ) -> List[Tuple[str, float]]:
+        """
+        Semantic search over transaction-level chunks strictly scoped to `user_id`.
+        Returns `(transaction_id, cosine_distance)` pairs for subsequent SQL re-aggregation.
+        """
+        tx_count = self.tx_collection.count()
+        if tx_count == 0:
+            return []
+
+        if query_embedding is None:
+            query_embedding = self.embedding_provider.embed_text(query_text)
+
+        conditions: List[Dict[str, Any]] = [{"user_id": user_id}]
+
+        target_cats: List[str] = []
+        if categories:
+            for c in categories:
+                if c and c not in target_cats:
+                    target_cats.append(c)
+        if category and category not in target_cats:
+            target_cats.append(category)
+
+        if len(target_cats) == 1:
+            conditions.append({"category": target_cats[0]})
+        elif len(target_cats) > 1:
+            conditions.append({"category": {"$in": target_cats}})
+
+        target_periods: List[str] = []
+        if periods:
+            for p in periods:
+                if p and p not in target_periods:
+                    target_periods.append(p)
+        if period and period not in target_periods:
+            target_periods.append(period)
+
+        if len(target_periods) == 1:
+            conditions.append({"period": target_periods[0]})
+        elif len(target_periods) > 1:
+            conditions.append({"period": {"$in": target_periods}})
+
+        where_filter: Dict[str, Any] = (
+            {"$and": conditions} if len(conditions) > 1 else {"user_id": user_id}
+        )
+
+        try:
+            matched_meta = self.tx_collection.get(where=where_filter, include=[])
+            matched_count = len((matched_meta or {}).get("ids") or [])
+        except Exception:
+            matched_count = tx_count
+
+        effective_top_k = min(top_k, matched_count)
+        if effective_top_k <= 0:
+            return []
+
+        try:
+            res = self.tx_collection.query(
+                query_embeddings=[query_embedding],
+                n_results=effective_top_k,
+                where=where_filter,
+                include=["metadatas", "distances"],
+            )
+        except Exception as exc:
+            if _is_dimension_error(exc):
+                logger.warning(
+                    "ChromaDB embedding dimension mismatch during tx query (%s). Resetting collections.",
+                    exc,
+                )
+                self.reset_collection()
+                raise VectorDimensionMismatchError(str(exc)) from exc
+            raise
+
+        if not res or not res.get("ids") or not res["ids"][0]:
+            return []
+
+        metas = (res.get("metadatas") or [[]])[0]
+        dists = (res.get("distances") or [[]])[0]
+        matches: List[Tuple[str, float]] = []
+        for meta, dist in zip(metas, dists):
+            d_val = float(dist)
+            if max_distance is not None and d_val > max_distance:
+                continue
+            tx_id = str(meta.get("transaction_id") or "")
+            if tx_id:
+                matches.append((tx_id, d_val))
+        return matches
