@@ -13,6 +13,7 @@ export function useUpload() {
 export function UploadProvider({ children }) {
   const [reviewTransactions, setReviewTransactions] = useState([]);
   const [uploading, setUploading] = useState(false);
+  const [batchProgress, setBatchProgress] = useState(null); // { current, total, filename }
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const pollRefs = useRef({});
 
@@ -27,24 +28,27 @@ export function UploadProvider({ children }) {
     }
   }, []);
 
-  const handleCompletedData = useCallback((jobId, data) => {
+  const handleCompletedData = useCallback((jobId, data, { silent = false } = {}) => {
     const txnsToReview =
       data.all_transactions && data.all_transactions.length > 0
         ? data.all_transactions
         : data.needs_review || [];
 
-    if (txnsToReview.length > 0) {
-      const txnsWithJobId = txnsToReview.map((t) => ({ ...t, jobId }));
-      setReviewTransactions((prev) => {
-        const filtered = prev.filter((t) => t.jobId !== jobId);
-        return [...filtered, ...txnsWithJobId];
-      });
-    } else {
-      Alert.alert(
-        'Thông báo',
-        `${data.filename || 'Sao kê'}: không tìm thấy giao dịch nào để duyệt.`
-      );
+    if (!silent) {
+      if (txnsToReview.length > 0) {
+        const txnsWithJobId = txnsToReview.map((t) => ({ ...t, jobId }));
+        setReviewTransactions((prev) => {
+          const filtered = prev.filter((t) => t.jobId !== jobId);
+          return [...filtered, ...txnsWithJobId];
+        });
+      } else {
+        Alert.alert(
+          'Thông báo',
+          `${data.filename || 'Sao kê'}: không tìm thấy giao dịch nào để duyệt.`
+        );
+      }
     }
+    return txnsToReview;
   }, []);
 
   const startPolling = useCallback(
@@ -73,35 +77,122 @@ export function UploadProvider({ children }) {
   );
 
   const submitUpload = useCallback(
-    async (file) => {
+    async (file, { silent = false } = {}) => {
       const formData = new FormData();
       formData.append('file', {
         uri: file.uri,
-        name: file.name,
+        name: file.name || 'receipt.jpg',
         type: file.mimeType || 'application/octet-stream',
       });
 
-      setUploading(true);
+      if (!silent) setUploading(true);
       try {
         const res = await api.post('/upload?auto_commit=false', formData, {
           headers: { 'Content-Type': 'multipart/form-data' },
-          timeout: 60000,
+          timeout: 120000,
         });
-        const { job_id, status } = res.data;
+        const data = res.data || {};
+        const { job_id, status } = data;
+
+        if (status === 'FAILED' || data.error) {
+          const errMsg = data.error || data.error_message || 'Upload failed';
+          if (!silent) {
+            setUploading(false);
+            Alert.alert('Lỗi upload', `${file.name}: ${errMsg}`);
+          }
+          return { success: false, filename: file.name, error: errMsg, ...data };
+        }
+
         if (status === 'COMPLETED') {
-          setUploading(false);
-          handleCompletedData(job_id, res.data);
-        } else {
+          if (!silent) setUploading(false);
+          const txnsToReview = handleCompletedData(job_id, data, { silent });
+          return { success: true, job_id, filename: file.name, txnsToReview, ...data };
+        }
+
+        if (!silent) {
           startPolling(job_id);
         }
-        return { success: true, ...res.data };
+        return { success: true, job_id, filename: file.name, ...data };
       } catch (err) {
-        setUploading(false);
-        Alert.alert('Lỗi upload', err.response?.data?.detail || err.message);
-        return { success: false, error: err.message };
+        const errMsg = err.response?.data?.detail || err.message || 'Upload failed';
+        if (!silent) {
+          setUploading(false);
+          Alert.alert('Lỗi upload', `${file.name}: ${errMsg}`);
+        }
+        return { success: false, filename: file.name, error: errMsg };
       }
     },
     [handleCompletedData, startPolling]
+  );
+
+  const submitUploadBatch = useCallback(
+    async (fileList) => {
+      const files = Array.from(fileList || []).filter(Boolean);
+      if (files.length === 0) return { success: false, error: 'No files selected' };
+      if (files.length === 1) {
+        return submitUpload(files[0]);
+      }
+
+      const batchId = `batch_${Date.now()}`;
+      const aggregatedTxns = [];
+      const failedFiles = [];
+      let succeededCount = 0;
+
+      setUploading(true);
+      try {
+        for (let i = 0; i < files.length; i += 1) {
+          const file = files[i];
+          setBatchProgress({
+            current: i + 1,
+            total: files.length,
+            filename: file.name || `file_${i + 1}`,
+          });
+          const res = await submitUpload(file, { silent: true });
+          if (res && res.success) {
+            succeededCount += 1;
+            const txns = res.txnsToReview || res.all_transactions || res.needs_review || [];
+            txns.forEach((t) => {
+              aggregatedTxns.push({ ...t, jobId: res.job_id || batchId });
+            });
+          } else {
+            failedFiles.push({
+              filename: file.name || `file_${i + 1}`,
+              error: res?.error || 'Upload failed',
+            });
+          }
+        }
+      } finally {
+        setBatchProgress(null);
+        setUploading(false);
+      }
+
+      if (aggregatedTxns.length > 0) {
+        setReviewTransactions((prev) => [...prev, ...aggregatedTxns]);
+      } else if (failedFiles.length === 0) {
+        Alert.alert('Thông báo', 'Không tìm thấy giao dịch nào trong các tệp đã chọn.');
+      }
+
+      if (failedFiles.length > 0) {
+        const failedSummary = failedFiles
+          .slice(0, 3)
+          .map((f) => `${f.filename}: ${f.error}`)
+          .join('\n');
+        Alert.alert(
+          `${failedFiles.length}/${files.length} tệp không thể xử lý`,
+          failedSummary
+        );
+      }
+
+      return {
+        success: succeededCount > 0,
+        files_total: files.length,
+        files_succeeded: succeededCount,
+        files_failed: failedFiles.length,
+        all_transactions: aggregatedTxns,
+        errors: failedFiles,
+      };
+    },
+    [submitUpload]
   );
 
   return (
@@ -110,7 +201,9 @@ export function UploadProvider({ children }) {
         reviewTransactions,
         setReviewTransactions,
         uploading,
+        batchProgress,
         submitUpload,
+        submitUploadBatch,
         refreshTrigger,
         triggerRefresh,
       }}

@@ -12,6 +12,7 @@
     "expo": "~58.0.26",
     "expo-blur": "~58.0.6",
     "expo-document-picker": "~58.0.5",
+    "expo-image-picker": "~58.0.10",
     "expo-linear-gradient": "~58.0.4",
     "expo-status-bar": "~58.0.5",
     "punycode": "^2.3.1",
