@@ -44,66 +44,6 @@ class VectorStoreAdapter(ABC):
         pass
 
     @abstractmethod
-    def _fallback_cosine_query(
-        self,
-        collection: Collection,
-        query_embedding: List[float],
-        where_filter: Dict[str, Any],
-        top_k: int,
-    ) -> Dict[str, Any]:
-        """
-        Deterministic metadata-filtered cosine distance scan using `collection.get(...)`
-        as a safe fallback when Chroma 1.5.x Rust HNSW raises InternalError after deletes.
-        """
-        raw = collection.get(
-            where=where_filter,
-            include=["metadatas", "documents", "embeddings"],
-        )
-        ids = list((raw or {}).get("ids") or [])
-        if not ids:
-            return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
-
-        docs = list((raw or {}).get("documents") or [""] * len(ids))
-        metas = list((raw or {}).get("metadatas") or [{} for _ in ids])
-        raw_embs = (raw or {}).get("embeddings")
-        embs = list(raw_embs) if raw_embs is not None else []
-
-        q_vec = [float(x) for x in query_embedding]
-        q_dim = len(q_vec)
-        q_norm = sum(x * x for x in q_vec) ** 0.5
-
-        scored: List[Tuple[float, str, str, Dict[str, Any]]] = []
-        for idx, cid in enumerate(ids):
-            doc = docs[idx] if idx < len(docs) else ""
-            meta = metas[idx] if idx < len(metas) and metas[idx] is not None else {}
-            emb = embs[idx] if idx < len(embs) else None
-            if emb is None:
-                dist = 1.0
-            else:
-                e_vec = [float(x) for x in emb]
-                if len(e_vec) != q_dim:
-                    self.reset_collection()
-                    raise VectorDimensionMismatchError(
-                        "Embedding dimension mismatch detected during fallback scan."
-                    )
-                e_norm = sum(x * x for x in e_vec) ** 0.5
-                if q_norm > 0.0 and e_norm > 0.0:
-                    dot = sum(a * b for a, b in zip(q_vec, e_vec))
-                    cosine_sim = max(-1.0, min(1.0, dot / (q_norm * e_norm)))
-                    dist = 1.0 - cosine_sim
-                else:
-                    dist = 1.0
-            scored.append((dist, str(cid), str(doc or ""), dict(meta)))
-
-        scored.sort(key=lambda item: item[0])
-        top = scored[: max(1, top_k)]
-        return {
-            "ids": [[item[1] for item in top]],
-            "documents": [[item[2] for item in top]],
-            "metadatas": [[item[3] for item in top]],
-            "distances": [[item[0] for item in top]],
-        }
-
     def query(
         self,
         user_id: str,
@@ -256,10 +196,27 @@ class ChromaVectorAdapter(VectorStoreAdapter):
         Deterministic metadata-filtered cosine distance scan using `collection.get(...)`
         as a safe fallback when Chroma 1.5.x Rust HNSW raises InternalError after deletes.
         """
-        raw = collection.get(
-            where=where_filter,
-            include=["metadatas", "documents", "embeddings"],
-        )
+        need_reembed = False
+        try:
+            raw = collection.get(
+                where=where_filter,
+                include=["metadatas", "documents", "embeddings"],
+            )
+        except Exception as exc:
+            if _is_hnsw_internal_error(exc):
+                logger.warning(
+                    "ChromaDB get(..., embeddings) also hit HNSW InternalError (%s); "
+                    "retrying metadata/document scan without stored HNSW embeddings.",
+                    exc,
+                )
+                raw = collection.get(
+                    where=where_filter,
+                    include=["metadatas", "documents"],
+                )
+                need_reembed = True
+            else:
+                raise
+
         ids = list((raw or {}).get("ids") or [])
         if not ids:
             return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
@@ -267,7 +224,17 @@ class ChromaVectorAdapter(VectorStoreAdapter):
         docs = list((raw or {}).get("documents") or [""] * len(ids))
         metas = list((raw or {}).get("metadatas") or [{} for _ in ids])
         raw_embs = (raw or {}).get("embeddings")
-        embs = list(raw_embs) if raw_embs is not None else []
+        embs: List[Any] = list(raw_embs) if raw_embs is not None else []
+
+        if need_reembed:
+            reembed_limit = min(len(docs), max(64, top_k))
+            try:
+                embs = self.embedding_provider.embed_batch(
+                    [str(d or "") for d in docs[:reembed_limit]]
+                )
+            except Exception as emb_exc:
+                logger.debug("Fallback re-embedding skipped: %s", emb_exc)
+                embs = []
 
         q_vec = [float(x) for x in query_embedding]
         q_dim = len(q_vec)

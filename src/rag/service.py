@@ -147,6 +147,26 @@ class BudgetBotRAGService:
         emb_model = (config.rag_embedding_model or "").strip() or None
         emb_device = (config.rag_embedding_device or "").strip() or None
 
+        parsed_timeout: Optional[float] = None
+        raw_emb_timeout = (getattr(config, "rag_embedding_timeout", "") or "").strip()
+        if raw_emb_timeout:
+            try:
+                val = float(raw_emb_timeout)
+                if val > 0:
+                    parsed_timeout = val
+            except ValueError:
+                pass
+
+        parsed_batch_size: Optional[int] = None
+        raw_emb_batch = (getattr(config, "rag_embedding_batch_size", "") or "").strip()
+        if raw_emb_batch:
+            try:
+                val = int(raw_emb_batch)
+                if val > 0:
+                    parsed_batch_size = val
+            except ValueError:
+                pass
+
         if emb_backend == "local":
             return SentenceTransformerEmbeddingProvider(
                 model_name=emb_model or SentenceTransformerEmbeddingProvider.DEFAULT_MODEL,
@@ -157,6 +177,8 @@ class BudgetBotRAGService:
                 api_key=emb_api_key or None,
                 model=emb_model,
                 base_url=emb_base_url or None,
+                timeout=parsed_timeout,
+                batch_size=parsed_batch_size,
             )
         if allow_mock:
             return MockEmbeddingProvider()
@@ -323,8 +345,7 @@ class BudgetBotRAGService:
             return
         period, exp_cat = info
         touched: Set[str] = {exp_cat} if exp_cat else set()
-        self._safe_sync_periods(user_id, {period: touched})
-        if txn:
+        if self._safe_sync_periods(user_id, {period: touched}) and txn:
             self._safe_upsert_tx_chunks(user_id, [txn])
 
     def sync_after_batch(self, user_id: str, txns: List[Dict[str, Any]]) -> None:
@@ -339,8 +360,7 @@ class BudgetBotRAGService:
             touched_by_period.setdefault(period, set())
             if exp_cat:
                 touched_by_period[period].add(exp_cat)
-        if touched_by_period:
-            self._safe_sync_periods(user_id, touched_by_period)
+        if touched_by_period and self._safe_sync_periods(user_id, touched_by_period):
             self._safe_upsert_tx_chunks(user_id, txns)
 
     def sync_after_update(
@@ -358,10 +378,8 @@ class BudgetBotRAGService:
             touched_by_period.setdefault(period, set())
             if exp_cat:
                 touched_by_period[period].add(exp_cat)
-        if touched_by_period:
-            self._safe_sync_periods(user_id, touched_by_period)
-            if after_txn:
-                self._safe_upsert_tx_chunks(user_id, [after_txn])
+        if touched_by_period and self._safe_sync_periods(user_id, touched_by_period) and after_txn:
+            self._safe_upsert_tx_chunks(user_id, [after_txn])
 
     def sync_after_delete(self, user_id: str, before_txn: Optional[Dict[str, Any]]) -> None:
         info = self._extract_period_and_category(before_txn)
@@ -372,21 +390,28 @@ class BudgetBotRAGService:
         self._safe_sync_periods(user_id, {period: touched})
         self._safe_delete_tx_chunk(user_id, before_txn)
 
-    def _safe_sync_periods(self, user_id: str, touched_by_period: Dict[str, Set[str]]) -> None:
+    def _safe_sync_periods(self, user_id: str, touched_by_period: Dict[str, Set[str]]) -> bool:
+        """
+        Incrementally re-indexes touched periods. Returns True if callers should also
+        incrementally upsert transaction chunks (False when full reindex_user already
+        indexed all transaction chunks, or when an indexing error occurred).
+        """
         try:
             with self._index_lock:
                 if not self.engine.vector_store.has_user_chunks(user_id):
                     # First-time index: capture any pre-existing seeded rows alongside new mutations
                     self.engine.reindex_user(user_id)
-                    return
+                    return False
                 for period in sorted(touched_by_period.keys()):
                     self.engine.reindex_period(
                         user_id,
                         period,
                         touched_categories=touched_by_period[period],
                     )
+                return True
         except Exception as exc:
             logger.warning("Non-fatal RAG incremental sync failure for user '%s': %s", user_id, exc)
+            return False
 
     def reindex_user(self, user_id: str) -> int:
         with self._index_lock:
@@ -457,10 +482,11 @@ class BudgetBotRAGService:
             top_leak = leaks[0]
             pat = str(top_leak.get("pattern") or "").strip()
             if pat:
+                short_pat = pat[:24].strip()
                 if is_en:
-                    _add(f"If I cut 50% of '{pat}', how much extra will I save per month?", "leak")
+                    _add(f"If I cut 50% of '{short_pat}'?", "leak")
                 else:
-                    _add(f"Nếu cắt 50% khoản lặp lại '{pat}' thì mỗi tháng dư thêm bao nhiêu?", "leak")
+                    _add(f"Nếu cắt 50% '{short_pat}' dư thêm bao nhiêu?", "leak")
 
         # 2. At-risk cap or recent anomaly -> Root-cause 'Why?'
         if at_risk_caps:
@@ -468,44 +494,44 @@ class BudgetBotRAGService:
             cat = str(risky.get("category") or "")
             if cat:
                 if is_en:
-                    _add(f"Why is my {cat} spending surging this month compared to last month?", "cap")
+                    _add(f"Why is {cat} up this month?", "cap")
                 else:
-                    _add(f"Tại sao tháng này tiền {cat} tăng mạnh so với tháng trước?", "cap")
+                    _add(f"Tại sao {cat} tháng này tăng?", "cap")
         elif anomalies:
             anom = anomalies[0]
             desc = str(anom.get("description") or "")
             cat = str(anom.get("category") or "")
             if desc:
                 if is_en:
-                    _add(f"Why did I have an unusual spike in {cat} ({desc}) this month?", "anomaly")
+                    _add(f"Why the {cat} spike this month?", "anomaly")
                 else:
-                    _add(f"Tại sao tháng này có khoản chi đột biến '{desc}' ở nhóm {cat}?", "anomaly")
+                    _add(f"Tại sao {cat} có khoản đột biến?", "anomaly")
 
         # 3. Saved savings goal -> Pace feasibility check
         if goals:
             g0 = goals[0]
             g_name = str(g0.get("name") or "").strip()
-            g_amt = format_currency_vn(float(g0.get("target_amount") or 0.0))
             if g_name:
+                short_goal = g_name[:24].strip()
                 if is_en:
-                    _add(f"At my current spending pace, will I reach my '{g_name}' ({g_amt}) goal on time?", "goal")
+                    _add(f"On track for '{short_goal}' goal?", "goal")
                 else:
-                    _add(f"Với tốc độ chi hiện tại, tôi có kịp đạt mục tiêu {g_name} ({g_amt}) không?", "goal")
+                    _add(f"Có kịp đạt mục tiêu {short_goal}?", "goal")
 
         # 4. Fill remaining slots with high-value investigative prompts (never duplicates of Overview/Coach)
         fallbacks = (
             [
-                ("What are my top 5 largest expenses this quarter?", "top_n"),
-                ("Do I spend more on weekends or weekdays?", "habit"),
-                ("How much did I spend on coffee / milk tea in the last 3 months?", "semantic"),
-                ("Were there any Food expenses over 500k last week?", "filter"),
+                ("Top 5 expenses this quarter", "top_n"),
+                ("Weekend vs weekday spending?", "habit"),
+                ("Coffee / milk tea (last 3 months)", "semantic"),
+                ("Food over 500k last week?", "filter"),
             ]
             if is_en
             else [
-                ("Top 5 khoản chi lớn nhất quý này là gì?", "top_n"),
-                ("Cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?", "habit"),
-                ("3 tháng gần đây tôi tốn bao nhiêu cho cà phê / trà sữa?", "semantic"),
-                ("Tuần rồi có khoản Ăn uống nào trên 500k không?", "filter"),
+                ("Top 5 khoản chi lớn nhất quý này", "top_n"),
+                ("Cuối tuần hay ngày thường chi nhiều hơn?", "habit"),
+                ("3 tháng gần đây chi cà phê / trà sữa?", "semantic"),
+                ("Tuần rồi có khoản Ăn uống trên 500k?", "filter"),
             ]
         )
         for text, tag in fallbacks:

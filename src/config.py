@@ -69,6 +69,8 @@ class Config:
     rag_embedding_model: str = _env_any(("PFM_RAG_EMBEDDING_MODEL", "RAG_EMBEDDING_MODEL"), "")
     rag_embedding_provider: str = _env_any(("PFM_RAG_EMBEDDING_PROVIDER", "RAG_EMBEDDING_PROVIDER"), "")
     rag_embedding_device: str = _env_any(("PFM_RAG_EMBEDDING_DEVICE", "RAG_EMBEDDING_DEVICE"), "cpu")
+    rag_embedding_timeout: str = _env_any(("PFM_RAG_EMBEDDING_TIMEOUT", "RAG_EMBEDDING_TIMEOUT"), "")
+    rag_embedding_batch_size: str = _env_any(("PFM_RAG_EMBEDDING_BATCH_SIZE", "RAG_EMBEDDING_BATCH_SIZE"), "")
 
     # Vision / Receipt & PDF extraction (OpenAI-compatible VLM: Unsloth Studio / Ollama / OpenAI / Gemini OpenAI-compat)
     vision_llm_base_url: str = _env_any(

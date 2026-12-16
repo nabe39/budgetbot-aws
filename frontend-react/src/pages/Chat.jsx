@@ -52,8 +52,6 @@ function Chat() {
   ]);
   const [chatLoading, setChatLoading] = useState(false);
   const [dynamicSuggestions, setDynamicSuggestions] = useState([]);
-  const [appliedActions, setAppliedActions] = useState({});
-  const [applyingActionKey, setApplyingActionKey] = useState(null);
   const handledPromptRef = useRef(null);
   const chatHistoryRef = useRef(chatHistory);
   chatHistoryRef.current = chatHistory;
@@ -178,13 +176,8 @@ function Chat() {
           {
             sender: 'bot',
             text: res.data.reply,
-            evidence: res.data.evidence_transactions || [],
             metrics: res.data.metrics || null,
-            verificationStatus: res.data.verification_status || null,
-            faithfulnessScore: res.data.faithfulness_score ?? null,
             summaryCards: res.data.summary_cards || [],
-            suggestedActions: res.data.suggested_actions || [],
-            followUpSuggestions: res.data.follow_up_suggestions || [],
           }
         ]);
       } catch (err) {
@@ -272,38 +265,6 @@ function Chat() {
       setChatInput(incomingPrompt);
     }
   }, [location.state, user, navigate, location.pathname]);
-
-  const handleSuggestedAction = async (msgIndex, actionIdx, action) => {
-    if (!action || !action.type) return;
-    const actionKey = `${msgIndex}_${actionIdx}`;
-    const payload = action.payload || {};
-
-    if (action.type === 'set_cap' && payload.category && payload.amount) {
-      setApplyingActionKey(actionKey);
-      try {
-        await apiClient.post('/caps', {
-          category: payload.category,
-          amount: Number(payload.amount),
-        });
-        setAppliedActions((prev) => ({ ...prev, [actionKey]: true }));
-      } catch (err) {
-        window.alert(t('chat.action_cap_failed') + (err.response?.data?.detail || err.message));
-      } finally {
-        setApplyingActionKey(null);
-      }
-    } else if (action.type === 'filter_transactions') {
-      const qs = new URLSearchParams();
-      if (payload.category) qs.set('category', payload.category);
-      if (payload.search) qs.set('search', payload.search);
-      if (payload.month) qs.set('month', payload.month);
-      const queryStr = qs.toString();
-      navigate(queryStr ? `/transactions?${queryStr}` : '/transactions', {
-        state: { prefilter: payload },
-      });
-    } else if (action.type === 'open_goal_planner') {
-      navigate('/coach');
-    }
-  };
 
   const handleResolveAmbiguous = async (msgIndex, candidate, action, updates) => {
     try {
@@ -704,173 +665,6 @@ function Chat() {
                         })}
                       </div>
                     )}
-
-                    {/* Suggested Executable Action Buttons */}
-                    {Array.isArray(msg.suggestedActions) && msg.suggestedActions.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginTop: '0.45rem' }}>
-                        {msg.suggestedActions.map((act, aIdx) => {
-                          const actionKey = `${i}_${aIdx}`;
-                          const isDone = Boolean(appliedActions[actionKey]);
-                          const isBusy = applyingActionKey === actionKey;
-                          const icon = act.type === 'set_cap'
-                            ? (isDone ? 'fa-circle-check' : 'fa-shield-halved')
-                            : act.type === 'filter_transactions'
-                            ? 'fa-filter'
-                            : 'fa-bullseye';
-                          return (
-                            <button
-                              key={aIdx}
-                              type="button"
-                              disabled={isBusy || isDone}
-                              onClick={() => handleSuggestedAction(i, aIdx, act)}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '0.38rem',
-                                padding: '0.36rem 0.72rem',
-                                borderRadius: '9px',
-                                border: isDone
-                                  ? '1px solid rgba(16, 185, 129, 0.35)'
-                                  : '1px solid rgba(37, 99, 235, 0.28)',
-                                background: isDone
-                                  ? 'rgba(16, 185, 129, 0.12)'
-                                  : 'rgba(37, 99, 235, 0.08)',
-                                color: isDone ? '#047857' : 'var(--primary-dark)',
-                                fontSize: '0.78rem',
-                                fontWeight: 700,
-                                cursor: isDone ? 'default' : 'pointer',
-                                transition: 'all 0.15s ease'
-                              }}
-                            >
-                              <i className={`fa-solid ${icon}`}></i>
-                              <span>{isDone ? t('chat.action_cap_applied') : act.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Contextual Follow-up Chips */}
-                    {Array.isArray(msg.followUpSuggestions) && msg.followUpSuggestions.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem', marginTop: '0.45rem' }}>
-                        <span style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)' }}>
-                          {t('chat.follow_up_title')}
-                        </span>
-                        {msg.followUpSuggestions.map((fq, fIdx) => (
-                          <button
-                            key={fIdx}
-                            type="button"
-                            disabled={currentLoading}
-                            onClick={() => sendMessage(fq, 'chat')}
-                            style={{
-                              padding: '0.26rem 0.65rem',
-                              borderRadius: '999px',
-                              border: '1px solid rgba(15, 23, 42, 0.12)',
-                              background: 'rgba(255, 255, 255, 0.9)',
-                              color: 'var(--text-main)',
-                              fontSize: '0.76rem',
-                              fontWeight: 600,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            <i className="fa-solid fa-turn-up" style={{ marginRight: '5px', fontSize: '0.68rem', color: 'var(--primary)', transform: 'rotate(90deg)' }}></i>
-                            {fq}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {(msg.verificationStatus || (msg.evidence && msg.evidence.length > 0)) && (() => {
-                      const status = msg.verificationStatus || 'passed';
-                      const badgeStyle = status === 'failed'
-                        ? { bg: 'rgba(245, 158, 11, 0.14)', color: '#b45309', label: t('chat.fallback_badge'), icon: 'fa-database' }
-                        : status === 'corrected'
-                        ? { bg: 'rgba(37, 99, 235, 0.12)', color: 'var(--primary-dark)', label: t('chat.corrected_badge'), icon: 'fa-shield-halved' }
-                        : { bg: 'rgba(16, 185, 129, 0.12)', color: '#047857', label: t('chat.verified_badge'), icon: 'fa-circle-check' };
-                      const scorePct = msg.faithfulnessScore !== null && msg.faithfulnessScore !== undefined
-                        ? Math.round(msg.faithfulnessScore * 100)
-                        : null;
-
-                      return (
-                        <div style={{ marginTop: '0.45rem', paddingTop: '0.45rem', borderTop: '1px dashed rgba(15, 23, 42, 0.1)', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                          {msg.verificationStatus && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                              <span style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '0.35rem',
-                                background: badgeStyle.bg,
-                                color: badgeStyle.color,
-                                padding: '2px 9px',
-                                borderRadius: '999px',
-                                fontSize: '0.73rem',
-                                fontWeight: 700
-                              }}>
-                                <i className={`fa-solid ${badgeStyle.icon}`}></i>
-                                {badgeStyle.label}
-                                {scorePct !== null && ` • ${t('chat.faithfulness')}: ${scorePct}%`}
-                              </span>
-                            </div>
-                          )}
-
-                          {msg.evidence && msg.evidence.length > 0 && (
-                            <details style={{
-                              background: 'rgba(255, 255, 255, 0.72)',
-                              border: '1px solid rgba(15, 23, 42, 0.08)',
-                              borderRadius: '10px',
-                              padding: '0.45rem 0.65rem',
-                              fontSize: '0.8rem'
-                            }}>
-                              <summary style={{ cursor: 'pointer', fontWeight: 700, color: 'var(--primary-dark)', userSelect: 'none' }}>
-                                <i className="fa-solid fa-table-list" style={{ marginRight: '6px' }}></i>
-                                {t('chat.sources_title', { count: msg.evidence.length })}
-                              </summary>
-                              <div style={{ overflowX: 'auto', marginTop: '0.5rem' }}>
-                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
-                                  <thead>
-                                    <tr style={{ background: 'rgba(37, 99, 235, 0.06)', textAlign: 'left' }}>
-                                      <th style={{ padding: '0.35rem 0.5rem', color: 'var(--text-muted)' }}>{t('chat.col_date')}</th>
-                                      <th style={{ padding: '0.35rem 0.5rem', color: 'var(--text-muted)' }}>{t('chat.col_desc')}</th>
-                                      <th style={{ padding: '0.35rem 0.5rem', color: 'var(--text-muted)' }}>{t('chat.col_cat')}</th>
-                                      <th style={{ padding: '0.35rem 0.5rem', color: 'var(--text-muted)', textAlign: 'right' }}>{t('chat.col_amt')}</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {msg.evidence.map((ev, idx) => (
-                                      <tr key={ev.id || idx} style={{ borderTop: '1px solid rgba(15, 23, 42, 0.05)' }}>
-                                        <td style={{ padding: '0.35rem 0.5rem', whiteSpace: 'nowrap' }}>{ev.date}</td>
-                                        <td style={{ padding: '0.35rem 0.5rem' }}>{ev.description}</td>
-                                        <td style={{ padding: '0.35rem 0.5rem', whiteSpace: 'nowrap' }}>
-                                          <span style={{
-                                            background: 'var(--primary-light)',
-                                            color: 'var(--primary-dark)',
-                                            padding: '1px 7px',
-                                            borderRadius: '10px',
-                                            fontSize: '0.72rem',
-                                            fontWeight: 600
-                                          }}>
-                                            {getCategoryName(ev.category)}
-                                          </span>
-                                        </td>
-                                        <td style={{
-                                          padding: '0.35rem 0.5rem',
-                                          textAlign: 'right',
-                                          fontWeight: 700,
-                                          whiteSpace: 'nowrap',
-                                          color: ev.amount >= 0 ? 'var(--success)' : 'var(--error)'
-                                        }}>
-                                          {ev.amount >= 0 ? '+' : '-'}{formatCurrency(Math.abs(ev.amount))}
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </details>
-                          )}
-                        </div>
-                      );
-                    })()}
                   </>
                 )}
 
@@ -1315,35 +1109,37 @@ function Chat() {
           ? dynamicSuggestions.map((s) => s.text)
           : [t('chat.quick_q1'), t('chat.quick_q2'), t('chat.quick_q3'), t('chat.quick_q4')];
         return (
-          <div style={{ marginBottom: '0.75rem' }}>
-            <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '0.4rem' }}>
-              <i className="fa-solid fa-wand-magic-sparkles" style={{ marginRight: '5px', color: 'var(--primary)' }}></i>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.35rem', marginBottom: '0.55rem' }}>
+            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+              <i className="fa-solid fa-wand-magic-sparkles" style={{ color: 'var(--primary)' }}></i>
               {t('chat.suggestions_label')}
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
-              {chips.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  disabled={currentLoading}
-                  onClick={() => sendMessage(q, 'chat')}
-                  style={{
-                    padding: '0.35rem 0.75rem',
-                    borderRadius: '999px',
-                    border: '1px solid rgba(37, 99, 235, 0.22)',
-                    background: 'rgba(255, 255, 255, 0.75)',
-                    color: 'var(--primary-dark)',
-                    fontSize: '0.8rem',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  <i className="fa-solid fa-sparkles" style={{ marginRight: '5px', fontSize: '0.72rem', color: 'var(--primary)' }}></i>
-                  {q}
-                </button>
-              ))}
-            </div>
+            </span>
+            {chips.map((q) => (
+              <button
+                key={q}
+                type="button"
+                title={q}
+                disabled={currentLoading}
+                onClick={() => sendMessage(q, 'chat')}
+                style={{
+                  padding: '0.24rem 0.6rem',
+                  borderRadius: '999px',
+                  border: '1px solid rgba(37, 99, 235, 0.22)',
+                  background: 'rgba(255, 255, 255, 0.75)',
+                  color: 'var(--primary-dark)',
+                  fontSize: '0.75rem',
+                  fontWeight: 600,
+                  maxWidth: '280px',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                {q}
+              </button>
+            ))}
           </div>
         );
       })()}

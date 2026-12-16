@@ -1436,6 +1436,66 @@ def test_langchain_streaming_strips_chunked_thoughts_and_tunnel_defaults():
                 os.environ[k] = v
 
 
+def test_openai_compatible_remote_embedding_batching_and_tunnel_defaults():
+    import os
+    from types import SimpleNamespace
+    from pfm_rag.adapters.providers import OpenAIEmbeddingProvider
+
+    env_keys = (
+        "PFM_RAG_EMBEDDING_API_KEY",
+        "PFM_RAG_EMBEDDING_MODEL",
+        "PFM_RAG_EMBEDDING_BASE_URL",
+        "PFM_RAG_EMBEDDING_TIMEOUT",
+        "RAG_EMBEDDING_TIMEOUT",
+        "PFM_RAG_EMBEDDING_BATCH_SIZE",
+        "RAG_EMBEDDING_BATCH_SIZE",
+        "OPENAI_API_KEY",
+    )
+    saved = {k: os.environ.pop(k, None) for k in env_keys}
+    try:
+        remote = OpenAIEmbeddingProvider(base_url="https://embed-tunnel.trycloudflare.com/v1")
+        assert remote.batch_size == 16
+        assert remote.timeout == 90.0
+        assert remote.max_retries == 0
+
+        cloud = OpenAIEmbeddingProvider(api_key="sk-test-cloud")
+        assert cloud.batch_size == 512
+        assert cloud.timeout == 35.0
+        assert cloud.max_retries == 1
+
+        batch_sizes: list[int] = []
+
+        class _FakeEmbeddings:
+            def create(self, input, model):
+                batch_sizes.append(len(input))
+                return SimpleNamespace(
+                    data=[SimpleNamespace(embedding=[float(len(input)), float(i)]) for i, _ in enumerate(input)]
+                )
+
+        class _FakeModels:
+            def list(self):
+                return SimpleNamespace(data=[SimpleNamespace(id="ggml-org/bge-m3-Q8_0-GGUF")])
+
+        remote.client = SimpleNamespace(models=_FakeModels(), embeddings=_FakeEmbeddings())
+        texts = [f"Giao dịch số {i}" for i in range(40)]
+        embs = remote.embed_batch(texts)
+        assert batch_sizes == [16, 16, 8]
+        assert len(embs) == 40
+
+        os.environ["PFM_RAG_EMBEDDING_BATCH_SIZE"] = "8"
+        os.environ["PFM_RAG_EMBEDDING_TIMEOUT"] = "120"
+        custom = OpenAIEmbeddingProvider(base_url="https://embed-tunnel.trycloudflare.com/v1")
+        assert custom.batch_size == 8
+        assert custom.timeout == 120.0
+        assert custom.max_retries == 0
+    finally:
+        for k in env_keys:
+            os.environ.pop(k, None)
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+
+
 if __name__ == "__main__":
     tests = [
         test_vietnamese_normalizer_categories,
@@ -1473,6 +1533,7 @@ if __name__ == "__main__":
         test_upgraded_investigative_rag_groups_a_b_c_d,
         test_dual_level_tx_vector_search_feeds_sql_reaggregation,
         test_langchain_streaming_strips_chunked_thoughts_and_tunnel_defaults,
+        test_openai_compatible_remote_embedding_batching_and_tunnel_defaults,
     ]
     for fn in tests:
         fn()
