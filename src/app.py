@@ -512,17 +512,17 @@ def chat_suggestions(
     is_en = str(lang or "vi").strip().lower().startswith("en")
     defaults = (
         [
-            {"text": "What are my top 5 largest expenses this quarter?", "tag": "top_n"},
-            {"text": "Do I spend more on weekends or weekdays?", "tag": "habit"},
-            {"text": "How much did I spend on coffee / milk tea in the last 3 months?", "tag": "semantic"},
-            {"text": "Were there any Food expenses over 500k last week?", "tag": "filter"},
+            {"text": "Top 5 expenses this quarter", "tag": "top_n"},
+            {"text": "Weekend vs weekday spending?", "tag": "habit"},
+            {"text": "Coffee / milk tea (last 3 months)", "tag": "semantic"},
+            {"text": "Food over 500k last week?", "tag": "filter"},
         ]
         if is_en
         else [
-            {"text": "Top 5 khoản chi lớn nhất quý này là gì?", "tag": "top_n"},
-            {"text": "Cuối tuần hay ngày thường tôi tiêu tiền nhiều hơn?", "tag": "habit"},
-            {"text": "3 tháng gần đây tôi tốn bao nhiêu cho cà phê / trà sữa?", "tag": "semantic"},
-            {"text": "Tuần rồi có khoản Ăn uống nào trên 500k không?", "tag": "filter"},
+            {"text": "Top 5 khoản chi lớn nhất quý này", "tag": "top_n"},
+            {"text": "Cuối tuần hay ngày thường chi nhiều hơn?", "tag": "habit"},
+            {"text": "3 tháng gần đây chi cà phê / trà sữa?", "tag": "semantic"},
+            {"text": "Tuần rồi có khoản Ăn uống trên 500k?", "tag": "filter"},
         ]
     )
     return {"suggestions": defaults}

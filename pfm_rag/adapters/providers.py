@@ -71,14 +71,16 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
     """
 
     MAX_BATCH_SIZE = 512
+    DEFAULT_REMOTE_BATCH_SIZE = 16
 
     def __init__(
         self,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
         base_url: Optional[str] = None,
-        timeout: float = 35.0,
-        max_retries: int = 1,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+        batch_size: Optional[int] = None,
     ):
         from openai import OpenAI
 
@@ -115,10 +117,62 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
         else:
             self.model = "text-embedding-3-small"
 
+        if timeout is not None:
+            resolved_timeout = float(timeout)
+        else:
+            raw_timeout = (
+                os.getenv("PFM_RAG_EMBEDDING_TIMEOUT")
+                or os.getenv("RAG_EMBEDDING_TIMEOUT")
+                or ""
+            ).strip()
+            parsed_timeout: Optional[float] = None
+            if raw_timeout:
+                try:
+                    val = float(raw_timeout)
+                    if val > 0:
+                        parsed_timeout = val
+                except ValueError:
+                    pass
+            resolved_timeout = (
+                parsed_timeout
+                if parsed_timeout is not None
+                else (90.0 if self.base_url else 35.0)
+            )
+        self.timeout: float = resolved_timeout
+
+        if max_retries is not None:
+            resolved_retries = int(max_retries)
+        else:
+            resolved_retries = 0 if self.base_url else 1
+        self.max_retries: int = resolved_retries
+
+        if batch_size is not None:
+            resolved_batch_size = int(batch_size)
+        else:
+            raw_batch = (
+                os.getenv("PFM_RAG_EMBEDDING_BATCH_SIZE")
+                or os.getenv("RAG_EMBEDDING_BATCH_SIZE")
+                or ""
+            ).strip()
+            parsed_batch: Optional[int] = None
+            if raw_batch:
+                try:
+                    val = int(raw_batch)
+                    if val > 0:
+                        parsed_batch = val
+                except ValueError:
+                    pass
+            resolved_batch_size = (
+                parsed_batch
+                if parsed_batch is not None
+                else (self.DEFAULT_REMOTE_BATCH_SIZE if self.base_url else self.MAX_BATCH_SIZE)
+            )
+        self.batch_size: int = max(1, min(resolved_batch_size, self.MAX_BATCH_SIZE))
+
         client_kwargs = {
             "api_key": self.api_key,
-            "timeout": timeout,
-            "max_retries": max_retries,
+            "timeout": self.timeout,
+            "max_retries": self.max_retries,
         }
         if self.base_url:
             client_kwargs["base_url"] = self.base_url
@@ -155,15 +209,22 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
         if not texts:
             return []
         target_model = self._resolve_model()
+        step = max(1, min(self.batch_size, self.MAX_BATCH_SIZE))
         embeddings: List[List[float]] = []
         try:
-            for start in range(0, len(texts), self.MAX_BATCH_SIZE):
-                batch = texts[start : start + self.MAX_BATCH_SIZE]
+            for start in range(0, len(texts), step):
+                batch = texts[start : start + step]
                 res = self.client.embeddings.create(input=batch, model=target_model)
                 embeddings.extend(item.embedding for item in res.data)
             return embeddings
         except Exception as exc:
-            logger.exception("Batch embedding request failed (model=%s, base_url=%s)", target_model, self.base_url)
+            logger.exception(
+                "Batch embedding request failed (model=%s, base_url=%s, batch_size=%s, total_texts=%s)",
+                target_model,
+                self.base_url,
+                step,
+                len(texts),
+            )
             raise ProviderError(f"Embedding provider failed: {exc}") from exc
 
 

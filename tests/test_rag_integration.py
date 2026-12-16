@@ -660,3 +660,71 @@ def test_dynamic_suggestions_structured_chat_payload_and_coach_goal_integration(
     fbody = follow_res.json()
     assert fbody["metrics"]["top_n"] == 2
     assert fbody["metrics"]["top_n_total"] == 130000.0
+
+
+def test_sync_after_batch_skips_duplicate_tx_embedding_on_first_index(tmp_path):
+    from pfm_rag.adapters.providers import MockEmbeddingProvider, MockLLMProvider
+    from pfm_rag.adapters.vector import ChromaVectorAdapter
+    from pfm_rag.engine import BudgetRAGEngine
+    from pfm_rag.normalizer import VietnameseNormalizer
+    from src.adapters.userstore import SQLiteUserStore
+    from src.rag.service import BudgetBotRAGService
+
+    class _SpyMockEmbeddingProvider(MockEmbeddingProvider):
+        def __init__(self):
+            super().__init__()
+            self.batch_calls: list[list[str]] = []
+
+        def embed_batch(self, texts: list[str]) -> list[list[float]]:
+            self.batch_calls.append(list(texts))
+            return super().embed_batch(texts)
+
+    db_file = str(tmp_path / "sync_dedup.db")
+    store = SQLiteUserStore(db_file)
+    try:
+        uid = "u_sync_dedup"
+        t1 = store.add_transaction(
+            uid, {"date": "2026-05-01", "description": "Highlands Coffee", "amount": -55000.0, "category": "Food"}
+        )
+        t2 = store.add_transaction(
+            uid, {"date": "2026-05-02", "description": "GrabBike", "amount": -45000.0, "category": "Transport"}
+        )
+
+        spy_emb = _SpyMockEmbeddingProvider()
+        vec = ChromaVectorAdapter(embedding_provider=spy_emb, collection_name=f"bb_dedup_{id(spy_emb)}")
+        upsert_tx_calls: list[int] = []
+        orig_upsert_tx = vec.upsert_transaction_chunks
+
+        def _spy_upsert_tx(user_id: str, chunks):
+            upsert_tx_calls.append(len(chunks))
+            return orig_upsert_tx(user_id, chunks)
+
+        vec.upsert_transaction_chunks = _spy_upsert_tx  # type: ignore[method-assign]
+
+        engine = BudgetRAGEngine(
+            db_adapter=BudgetBotDatabaseAdapter(store),
+            vector_adapter=vec,
+            llm_provider=MockLLMProvider(),
+            embedding_provider=spy_emb,
+            normalizer=VietnameseNormalizer(reference_time=datetime(2026, 5, 31), taxonomy="budgetbot"),
+        )
+        svc = BudgetBotRAGService(store, engine=engine, chroma_dir=":memory:")
+
+        # First-time sync triggers full reindex_user once and must NOT re-embed transaction chunks a second time
+        svc.sync_after_batch(uid, [t1, t2])
+        assert vec.has_user_chunks(uid) is True
+        assert upsert_tx_calls == [2]
+        # 1 call for aggregated overview+category chunks + 1 call for transaction chunks
+        assert len(spy_emb.batch_calls) == 2
+
+        # Subsequent create on an already-indexed user incrementally updates period + single new transaction chunk
+        spy_emb.batch_calls.clear()
+        upsert_tx_calls.clear()
+        t3 = store.add_transaction(
+            uid, {"date": "2026-05-03", "description": "Pho Bo", "amount": -60000.0, "category": "Food"}
+        )
+        svc.sync_after_create(uid, t3)
+        assert upsert_tx_calls == [1]
+        assert len(spy_emb.batch_calls) == 2
+    finally:
+        store.conn.close()
