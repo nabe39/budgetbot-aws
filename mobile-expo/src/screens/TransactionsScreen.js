@@ -39,17 +39,18 @@ const STANDARD_CATEGORIES = [
 
 const CONFIDENCE_OPTIONS = ['high', 'medium', 'low'];
 
-export default function TransactionsScreen() {
+export default function TransactionsScreen({ route }) {
   const { t, getCategoryName, getConfidenceLabel, language, toggleLanguage } = useLanguage();
   const { refreshTrigger } = useUpload();
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
 
   // Filters & Pagination (matching web Transactions.jsx)
-  const [periodMode, setPeriodMode] = useState('all'); // 'all' | 'day' | 'month' | 'year'
-  const [periodValue, setPeriodValue] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [category, setCategory] = useState('');
+  const initialPrefilter = route?.params?.prefilter || {};
+  const [periodMode, setPeriodMode] = useState(initialPrefilter.month ? 'month' : 'all'); // 'all' | 'day' | 'month' | 'year'
+  const [periodValue, setPeriodValue] = useState(initialPrefilter.month || '');
+  const [searchQuery, setSearchQuery] = useState(initialPrefilter.search || '');
+  const [category, setCategory] = useState(initialPrefilter.category || '');
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
 
@@ -95,6 +96,17 @@ export default function TransactionsScreen() {
       setLoading(false);
     }
   }, [buildFilterParams]);
+
+  useEffect(() => {
+    const pf = route?.params?.prefilter;
+    if (!pf) return;
+    if (pf.month) {
+      setPeriodMode('month');
+      setPeriodValue(pf.month);
+    }
+    if (pf.category !== undefined) setCategory(pf.category);
+    if (pf.search !== undefined) setSearchQuery(pf.search);
+  }, [route?.params?.prefilter]);
 
   useEffect(() => {
     fetchTransactions();

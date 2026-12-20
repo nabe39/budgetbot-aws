@@ -64,7 +64,7 @@ const getCategoryIcon = (category) => {
   }
 };
 
-export default function ChatScreen() {
+export default function ChatScreen({ route, navigation }) {
   const { user } = useAuth();
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
   const insets = useSafeAreaInsets();
@@ -75,6 +75,7 @@ export default function ChatScreen() {
   const [txnInput, setTxnInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [txnLoading, setTxnLoading] = useState(false);
+  const [dynamicSuggestions, setDynamicSuggestions] = useState([]);
   const [expandedEvidence, setExpandedEvidence] = useState({});
   const [catPickerTarget, setCatPickerTarget] = useState(null); // { msgIndex, itemIdx, currentCat }
 
@@ -84,6 +85,10 @@ export default function ChatScreen() {
   const [txnHistory, setTxnHistory] = useState([
     { sender: 'bot', text: t('chat.welcome_txn') },
   ]);
+
+  const chatHistoryRef = useRef(chatHistory);
+  chatHistoryRef.current = chatHistory;
+  const handledRequestIdRef = useRef(null);
 
   useEffect(() => {
     if (!user?.user_id) return;
@@ -115,20 +120,40 @@ export default function ChatScreen() {
   }, [txnHistory, user]);
 
   useEffect(() => {
+    if (!user?.user_id) return;
+    let active = true;
+    api
+      .get('/chat/suggestions', { params: { lang: language } })
+      .then((res) => {
+        if (active && Array.isArray(res.data?.suggestions)) {
+          setDynamicSuggestions(res.data.suggestions);
+        }
+      })
+      .catch(() => {
+        if (active) setDynamicSuggestions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, language]);
+
+  useEffect(() => {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
   }, [chatHistory, txnHistory, activeTab, chatLoading, txnLoading]);
 
-  const sendMessage = async (overrideMsg = null) => {
-    if (activeTab === 'chat') {
+  const sendMessage = async (overrideMsg = null, forceTab = null) => {
+    const targetTab = forceTab || activeTab;
+    if (targetTab === 'chat') {
       const msg = (typeof overrideMsg === 'string' ? overrideMsg : chatInput).trim();
       if (!msg || chatLoading) return;
+      const snapshotHistory = chatHistoryRef.current || [];
       setChatHistory((prev) => [...prev, { sender: 'user', text: msg }]);
       if (typeof overrideMsg !== 'string') setChatInput('');
       setChatLoading(true);
 
       try {
         const historyPayload = [];
-        for (const h of chatHistory) {
+        for (const h of snapshotHistory) {
           if (historyPayload.length === 0 && h.sender === 'bot') continue;
           if (h.status === 'error') continue;
           historyPayload.push({
@@ -139,7 +164,7 @@ export default function ChatScreen() {
         const res = await api.post(
           '/chat',
           { message: msg, history: historyPayload },
-          { timeout: 120000 }
+          { timeout: 180000 }
         );
         setChatHistory((prev) => [
           ...prev,
@@ -147,6 +172,8 @@ export default function ChatScreen() {
             sender: 'bot',
             text: res.data.reply,
             evidence: res.data.evidence_transactions || res.data.evidence || [],
+            metrics: res.data.metrics || null,
+            summaryCards: res.data.summary_cards || [],
             verificationStatus: res.data.verification_status || null,
             faithfulnessScore: res.data.faithfulness_score ?? null,
           },
@@ -455,6 +482,27 @@ export default function ChatScreen() {
       ]
     );
   };
+
+  // Handle incoming "Ask AI Deeper" prompt routed from CoachScreen
+  useEffect(() => {
+    const incomingPrompt = route?.params?.initialPrompt;
+    const reqKey = route?.params?.requestId || incomingPrompt;
+    if (!incomingPrompt || !user?.user_id) return;
+    if (handledRequestIdRef.current === reqKey) return;
+    handledRequestIdRef.current = reqKey;
+
+    setActiveTab('chat');
+    if (navigation?.setParams) {
+      navigation.setParams({ initialPrompt: undefined, autoSend: undefined, requestId: undefined });
+    }
+    if (route?.params?.autoSend !== false) {
+      setTimeout(() => {
+        sendMessage(incomingPrompt, 'chat');
+      }, 100);
+    } else {
+      setChatInput(incomingPrompt);
+    }
+  }, [route?.params?.initialPrompt, route?.params?.requestId, user]);
 
   const currentHistory = activeTab === 'chat' ? chatHistory : txnHistory;
   const currentLoading = activeTab === 'chat' ? chatLoading : txnLoading;
@@ -926,6 +974,65 @@ export default function ChatScreen() {
                         <View style={{ gap: 8 }}>
                           <Markdown style={markdownStyles}>{msg.text || ''}</Markdown>
 
+                          {/* Structured Summary KPI Cards (synced with Web Chat.jsx) */}
+                          {Array.isArray(msg.summaryCards) && msg.summaryCards.length > 0 && (
+                            <View style={styles.summaryCardsGrid}>
+                              {msg.summaryCards.map((card, cIdx) => {
+                                const toneStyle =
+                                  card.tone === 'positive'
+                                    ? {
+                                        borderColor: 'rgba(16, 185, 129, 0.35)',
+                                        backgroundColor: 'rgba(16, 185, 129, 0.07)',
+                                        valColor: '#047857',
+                                      }
+                                    : card.tone === 'danger'
+                                    ? {
+                                        borderColor: 'rgba(239, 68, 68, 0.35)',
+                                        backgroundColor: 'rgba(239, 68, 68, 0.07)',
+                                        valColor: '#dc2626',
+                                      }
+                                    : card.tone === 'warning'
+                                    ? {
+                                        borderColor: 'rgba(245, 158, 11, 0.38)',
+                                        backgroundColor: 'rgba(245, 158, 11, 0.08)',
+                                        valColor: '#b45309',
+                                      }
+                                    : {
+                                        borderColor: '#e2e2dd',
+                                        backgroundColor: '#fafaf8',
+                                        valColor: COLORS.textMain,
+                                      };
+                                return (
+                                  <View
+                                    key={cIdx}
+                                    style={[
+                                      styles.summaryCardItem,
+                                      {
+                                        borderColor: toneStyle.borderColor,
+                                        backgroundColor: toneStyle.backgroundColor,
+                                      },
+                                    ]}
+                                  >
+                                    <Text style={styles.summaryCardLabel} numberOfLines={1}>
+                                      {card.label}
+                                    </Text>
+                                    <Text
+                                      style={[styles.summaryCardVal, { color: toneStyle.valColor }]}
+                                      numberOfLines={1}
+                                    >
+                                      {card.value}
+                                    </Text>
+                                    {card.subtext ? (
+                                      <Text style={styles.summaryCardSub} numberOfLines={2}>
+                                        {card.subtext}
+                                      </Text>
+                                    ) : null}
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          )}
+
                           {/* Verification Badge + RAG Evidence Sources */}
                           {(msg.verificationStatus ||
                             (Array.isArray(msg.evidence) && msg.evidence.length > 0)) &&
@@ -1053,7 +1160,7 @@ export default function ChatScreen() {
               </ScrollView>
             </View>
 
-            {/* Quick suggestion chips on Ask AI tab */}
+            {/* Quick suggestion chips on Ask AI tab (dynamic from /chat/suggestions with fallback) */}
             {activeTab === 'chat' && (
               <ScrollView
                 horizontal
@@ -1061,17 +1168,20 @@ export default function ChatScreen() {
                 style={styles.quickScroll}
                 contentContainerStyle={styles.quickWrap}
               >
-                {[
-                  t('chat.quick_q1'),
-                  t('chat.quick_q2'),
-                  t('chat.quick_q3'),
-                  t('chat.quick_q4'),
-                ].map((q) => (
+                {(dynamicSuggestions.length > 0
+                  ? dynamicSuggestions.map((s) => s.text)
+                  : [
+                      t('chat.quick_q1'),
+                      t('chat.quick_q2'),
+                      t('chat.quick_q3'),
+                      t('chat.quick_q4'),
+                    ]
+                ).map((q) => (
                   <TouchableOpacity
                     key={q}
                     style={styles.quickChip}
                     disabled={currentLoading}
-                    onPress={() => sendMessage(q)}
+                    onPress={() => sendMessage(q, 'chat')}
                   >
                     <Ionicons name="sparkles-outline" size={12} color={COLORS.primary} />
                     <Text style={styles.quickText}>{q}</Text>
@@ -1489,6 +1599,31 @@ const styles = StyleSheet.create({
   evidenceDesc: { fontSize: 12, fontWeight: '600', color: COLORS.textMain },
   evidenceMeta: { fontSize: 11, color: COLORS.textMuted },
   evidenceAmt: { fontSize: 12, fontWeight: '700' },
+
+  summaryCardsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 2,
+  },
+  summaryCardItem: {
+    flexGrow: 1,
+    minWidth: '45%',
+    borderRadius: 11,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 2,
+  },
+  summaryCardLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  summaryCardVal: { fontSize: 14, fontWeight: '800' },
+  summaryCardSub: { fontSize: 11, color: COLORS.textMuted },
 
   quickScroll: { maxHeight: 36, marginBottom: 8 },
   quickWrap: { gap: 6, alignItems: 'center' },
