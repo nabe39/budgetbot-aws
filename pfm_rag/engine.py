@@ -37,6 +37,7 @@ from pfm_rag.normalizer import (
     SEMANTIC_CONCEPTS,
     VietnameseNormalizer,
     _parse_vn_amount,
+    _shift_months,
     get_month_range,
     strip_vietnamese_diacritics,
 )
@@ -729,6 +730,7 @@ class BudgetRAGEngine:
         metrics: Dict[str, Any],
         period_txs: List[Transaction],
         context_lines: List[str],
+        history: Optional[List[Dict[str, str]]] = None,
     ) -> None:
         """
         Path C (Advisor Context Adapter): reads deterministic forecast, recurring leaks,
@@ -758,10 +760,13 @@ class BudgetRAGEngine:
         # Derive monthly surplus from advisor forecast/baseline, falling back to SQL metrics
         baseline_surplus = float(baseline.get("avg_net") or 0.0)
         projected_net = float(forecast.get("projected_net") or 0.0)
+        fallback_net = metrics.get("net_savings")
+        if fallback_net is None and metrics.get("periods_summary"):
+            fallback_net = metrics["periods_summary"][0].get("net_savings")
         current_surplus = (
             baseline_surplus
             if baseline_surplus != 0.0
-            else (projected_net if projected_net != 0.0 else float(metrics.get("net_savings") or 0.0))
+            else (projected_net if projected_net != 0.0 else float(fallback_net or 0.0))
         )
 
         context_lines.append("\n### MỤC TIÊU, DỰ BÁO & RÒ RỈ CHI TIÊU (ADVISOR & GOALS CONTEXT):")
@@ -824,9 +829,15 @@ class BudgetRAGEngine:
             g_months = max(1, int(g.get("target_months") or 1))
             g_req = round(g_target / g_months, 2)
             months_at_pace = math.ceil(g_target / current_surplus) if current_surplus > 0 else None
+            est_completion: Optional[str] = None
+            if months_at_pace is not None and months_at_pace <= 600:
+                est_y, est_m = _shift_months(
+                    primary_scope.start_date.year, primary_scope.start_date.month, months_at_pace
+                )
+                est_completion = f"{est_m:02d}/{est_y}"
             feasible = current_surplus >= g_req
             gap = round(max(0.0, g_req - max(0.0, current_surplus)), 2)
-            g_entry = {
+            g_entry: Dict[str, Any] = {
                 "id": g.get("id"),
                 "name": g.get("name"),
                 "target_amount": g_target,
@@ -837,17 +848,34 @@ class BudgetRAGEngine:
                 "feasible_at_current_pace": feasible,
                 "months_at_current_pace": months_at_pace,
             }
+            if est_completion is not None:
+                g_entry["estimated_completion_month"] = est_completion
+            if current_surplus <= 0:
+                g_entry["break_even_monthly_gap"] = round(abs(current_surplus), 2)
             evaluated_goals.append(g_entry)
             g_name_norm = strip_vietnamese_diacritics(str(g.get("name") or ""))
             if g_name_norm and any(tok in q_norm for tok in g_name_norm.split() if len(tok) >= 3):
                 matched_goal = g_entry
 
         adhoc_amount = _extract_adhoc_goal_amount(norm_query.original_query)
+        if adhoc_amount is None and matched_goal is None and history:
+            for turn in reversed(history[-6:]):
+                if isinstance(turn, dict) and str(turn.get("role", "")).strip().lower() == "user":
+                    cand_amt = _extract_adhoc_goal_amount(str(turn.get("content") or ""))
+                    if cand_amt is not None:
+                        adhoc_amount = cand_amt
+                        break
         if adhoc_amount is not None and not any(
             abs(g["target_amount"] - adhoc_amount) <= 1000.0 for g in evaluated_goals
         ):
             months_at_pace = math.ceil(adhoc_amount / current_surplus) if current_surplus > 0 else None
-            adhoc_entry = {
+            est_completion = None
+            if months_at_pace is not None and months_at_pace <= 600:
+                est_y, est_m = _shift_months(
+                    primary_scope.start_date.year, primary_scope.start_date.month, months_at_pace
+                )
+                est_completion = f"{est_m:02d}/{est_y}"
+            adhoc_entry: Dict[str, Any] = {
                 "name": "Mục tiêu trong câu hỏi",
                 "target_amount": adhoc_amount,
                 "target_months": months_at_pace or 12,
@@ -857,6 +885,10 @@ class BudgetRAGEngine:
                 "feasible_at_current_pace": current_surplus > 0,
                 "months_at_current_pace": months_at_pace,
             }
+            if est_completion is not None:
+                adhoc_entry["estimated_completion_month"] = est_completion
+            if current_surplus <= 0:
+                adhoc_entry["break_even_monthly_gap"] = round(abs(current_surplus), 2)
             evaluated_goals.insert(0, adhoc_entry)
             matched_goal = adhoc_entry
 
@@ -864,11 +896,20 @@ class BudgetRAGEngine:
             metrics["goals"] = evaluated_goals
             context_lines.append("- Đánh giá mục tiêu tiết kiệm:")
             for ge in evaluated_goals[:4]:
-                pace_txt = (
-                    f"cần khoảng {ge['months_at_current_pace']} tháng với thặng dư hiện tại"
-                    if ge["months_at_current_pace"] is not None
-                    else "chưa có thặng dư dương để tích lũy"
-                )
+                if ge["months_at_current_pace"] is not None:
+                    est_suffix = (
+                        f" (dự kiến đạt vào Tháng {ge['estimated_completion_month']})"
+                        if ge.get("estimated_completion_month")
+                        else ""
+                    )
+                    pace_txt = f"cần khoảng {ge['months_at_current_pace']} tháng với thặng dư hiện tại{est_suffix}"
+                elif ge.get("break_even_monthly_gap", 0.0) > 0:
+                    pace_txt = (
+                        f"đang thâm hụt {format_currency_vn(ge['break_even_monthly_gap'])}/tháng, "
+                        "chưa có thặng dư dương để tích lũy"
+                    )
+                else:
+                    pace_txt = "chưa có thặng dư dương để tích lũy"
                 context_lines.append(
                     f"  + {ge['name']}: Mục tiêu {format_currency_vn(ge['target_amount'])} "
                     f"(cần {format_currency_vn(ge['monthly_required'])}/tháng trong {ge['target_months']} tháng | "
@@ -1238,6 +1279,7 @@ class BudgetRAGEngine:
         self,
         user_id: str,
         norm_query: NormalizedQuery,
+        history: Optional[List[Dict[str, str]]] = None,
     ) -> Tuple[str, Dict[str, Any], List[Transaction]]:
         """
         ADR 0008: Executes multi-period (2..N) deterministic SQL aggregation and retrieves comparative chunks.
@@ -1352,6 +1394,18 @@ class BudgetRAGEngine:
                         f"({d['previous_count']} lần) -> Chênh lệch {sign}{format_currency_vn(d['delta'])}"
                     )
 
+        # Path C: Advisor / Goals / What-if enrichment even on comparative turns
+        if norm_query.advisor_intent is not None:
+            self._enrich_with_advisor_context(
+                user_id,
+                norm_query,
+                scope_a,
+                comparative_metrics,
+                period_txs_list[0],
+                context_lines,
+                history=history,
+            )
+
         context_lines.extend(["", "### CÁC TÓM TẮT TRÍCH XUẤT TỪ VECTOR STORE:"])
 
         seen_chunk_ids: Set[str] = set()
@@ -1366,6 +1420,7 @@ class BudgetRAGEngine:
         self,
         user_id: str,
         norm_query: NormalizedQuery,
+        history: Optional[List[Dict[str, str]]] = None,
     ) -> Tuple[str, Dict[str, Any], List[Transaction]]:
         """
         Executes single-period deterministic SQL aggregation, hybrid merchant/semantic search,
@@ -1589,7 +1644,13 @@ class BudgetRAGEngine:
 
         # Path C: Advisor / Goals / What-if enrichment
         self._enrich_with_advisor_context(
-            user_id, norm_query, primary_scope, metrics, period_txs, context_lines
+            user_id,
+            norm_query,
+            primary_scope,
+            metrics,
+            period_txs,
+            context_lines,
+            history=history,
         )
 
         context_lines.extend(["", "### CÁC TÓM TẮT TRÍCH XUẤT TỪ VECTOR STORE:"])
@@ -1657,6 +1718,45 @@ class BudgetRAGEngine:
                 f"- Ngày thường (T2–T6): {format_currency_vn(dtc['weekday_total'])} "
                 f"({dtc['weekday_share_pct']:.1f}%, {dtc['weekday_count']} giao dịch, TB {format_currency_vn(dtc['weekday_daily_avg'])}/ngày)"
             )
+        elif metrics.get("goals") and (norm_query.advisor_intent == "goal" or "periods_summary" not in metrics):
+            scope_label = norm_query.temporal_scopes[0].label if norm_query.temporal_scopes else ""
+            base_m = (
+                metrics["periods_summary"][0]
+                if metrics.get("periods_summary")
+                else metrics
+            )
+            tot_inc = float(base_m.get("total_income", 0.0) or 0.0)
+            tot_exp = float(base_m.get("total_expense", 0.0) or 0.0)
+            net_sav = float(base_m.get("net_savings", tot_inc - tot_exp) or 0.0)
+            if scope_label:
+                lines.append(f"- Thời gian: {scope_label}")
+            lines.append(
+                f"- Thu nhập: {format_currency_vn(tot_inc)} | Chi tiêu: {format_currency_vn(tot_exp)} | "
+                f"{'Thặng dư' if net_sav >= 0 else 'Thâm hụt'}: {format_currency_vn(abs(net_sav))}"
+            )
+            lines.append("- Đánh giá mục tiêu:")
+            for ge in metrics["goals"][:3]:
+                if ge.get("months_at_current_pace") is not None:
+                    est_part = (
+                        f" (dự kiến Tháng {ge['estimated_completion_month']})"
+                        if ge.get("estimated_completion_month")
+                        else ""
+                    )
+                    status_txt = f"dự kiến cần {ge['months_at_current_pace']} tháng{est_part}"
+                else:
+                    deficit = float(
+                        ge.get("break_even_monthly_gap")
+                        or max(0.0, -float(ge.get("current_monthly_surplus", 0.0)))
+                    )
+                    status_txt = (
+                        f"hiện đang thâm hụt {format_currency_vn(deficit)}/tháng, "
+                        f"cần tăng thu hoặc giảm chi ít nhất {format_currency_vn(deficit)}/tháng để hòa vốn trước khi tích lũy"
+                    )
+                lines.append(
+                    f"  + {ge['name']}: Mục tiêu {format_currency_vn(ge['target_amount'])} "
+                    f"(cần {format_currency_vn(ge['monthly_required'])}/tháng, "
+                    f"thiếu {format_currency_vn(ge['monthly_gap'])}/tháng) — {status_txt}."
+                )
         elif "periods_summary" in metrics:
             for item in metrics["periods_summary"]:
                 lines.append(
@@ -1717,8 +1817,8 @@ class BudgetRAGEngine:
 
         def _retrieve_context() -> Tuple[str, Dict[str, Any], List[Transaction]]:
             if norm_query.is_comparative and len(norm_query.temporal_scopes) >= 2:
-                return self._build_comparative_context(user_id, norm_query)
-            return self._build_standard_context(user_id, norm_query)
+                return self._build_comparative_context(user_id, norm_query, history=history)
+            return self._build_standard_context(user_id, norm_query, history=history)
 
         try:
             context_str, metrics, evidence = _retrieve_context()
@@ -1737,7 +1837,7 @@ class BudgetRAGEngine:
             "Trả lời cùng ngôn ngữ với câu hỏi của người dùng (tiếng Việt nếu hỏi tiếng Việt, tiếng Anh nếu hỏi tiếng Anh). "
             "QUY TẮC CỐT LÕI:\n"
             "1. Dựa HOÀN TOÀN vào phần 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và các mục dữ liệu được cung cấp.\n"
-            "2. Tuyệt đối KHÔNG tự ý bịa đặt, phỏng đoán hoặc làm tròn sai lệch bất kỳ con số nào.\n"
+            "2. Tuyệt đối KHÔNG tự ý bịa đặt, phỏng đoán, làm tròn sai lệch bất kỳ con số nào, và KHÔNG tự đưa ra ví dụ/kịch bản giả định với con số mới (như tự chọn mức chi tiêu giả định) nếu con số đó không có trong phần SỐ LIỆU ĐỐI CHIẾU XÁC THỰC.\n"
             "3. Nếu context không có thông tin, hãy thông báo rõ ràng là chưa ghi nhận giao dịch khớp điều kiện.\n"
             "4. Khi trả lời câu hỏi 'Tại sao?' hoặc 'What-if', hãy nêu rõ thương hiệu/khoản chi cụ thể và con số tác động thực tế."
         )
@@ -1808,7 +1908,7 @@ class BudgetRAGEngine:
 
             user_prompt += (
                 f"\n\n[CẢNH BÁO TỪ HỆ THỐNG XÁC THỰC]: Câu trả lời của bạn chứa các con số chưa được xác thực: {discrepancies}. "
-                "Hãy viết lại câu trả lời và CHỈ sử dụng chính xác các con số trong phần SỐ LIỆU ĐỐI CHIẾU XÁC THỰC."
+                "Hãy viết lại câu trả lời, bỏ mọi con số/kịch bản giả định tự nghĩ ra và CHỈ sử dụng chính xác các con số trong phần SỐ LIỆU ĐỐI CHIẾU XÁC THỰC."
             )
 
         if not verification_passed or not draft_answer.strip():

@@ -1496,6 +1496,92 @@ def test_openai_compatible_remote_embedding_batching_and_tunnel_defaults():
                 os.environ[k] = v
 
 
+def test_goal_followup_so_voi_ban_dau_not_misclassified_as_comparison():
+    from pfm_rag.adapters.vector import ChromaVectorAdapter
+
+    q_goal = "vậy h tôi sẽ mất bao lâu nữa mới đủ mua pc so với ban đầu, là tháng mấy là đủ"
+    norm = VietnameseNormalizer(reference_time=datetime(2026, 12, 20), taxonomy="budgetbot")
+    n_goal = norm.normalize(q_goal)
+    assert n_goal.advisor_intent == "goal"
+    assert n_goal.is_comparative is False
+    assert n_goal.intent == "general_advice"
+    assert [s.period_key for s in n_goal.temporal_scopes] == ["2026-12"]
+
+    # Deficit multi-turn scenario: prior turn mentioned Food, next turn mentioned PC 30 triệu
+    history = [
+        {"role": "user", "content": "Tháng 12/2026 tôi ăn uống hết bao nhiêu?"},
+        {"role": "assistant", "content": "Tháng 12/2026 bạn chi 500.000 VNĐ cho ăn uống."},
+        {"role": "user", "content": "Tôi muốn mua PC 30 triệu"},
+        {"role": "assistant", "content": "Bạn đang có mục tiêu mua PC 30.000.000 VNĐ."},
+    ]
+    emb = MockEmbeddingProvider()
+    vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_goal_reg_{id(emb)}")
+    good_llm = _EchoLLM(
+        "Trong tháng 12/2026 bạn có thu nhập 2.000.000 VNĐ, chi tiêu 2.529.000 VNĐ, "
+        "tức đang thâm hụt 529.000 VNĐ nên chưa thể tích lũy cho mục tiêu 30.000.000 VNĐ."
+    )
+    engine = BudgetRAGEngine(
+        db_adapter=SQLiteDatabaseAdapter(":memory:"),
+        vector_adapter=vec,
+        llm_provider=good_llm,
+        embedding_provider=emb,
+        normalizer=norm,
+    )
+    uid = "u_goal_def"
+    engine.sync_transactions(
+        uid,
+        [
+            Transaction(id="g_inc", user_id=uid, date=datetime(2026, 12, 1), amount=2_000_000.0, category="Income", is_income=True, description="Lương"),
+            Transaction(id="g_exp", user_id=uid, date=datetime(2026, 12, 10), amount=2_529_000.0, category="Shopping", description="Chi tiêu tháng 12"),
+            Transaction(id="g_prev", user_id=uid, date=datetime(2026, 11, 15), amount=1_044_000.0, category="Food", description="Ăn uống tháng 11"),
+        ],
+    )
+
+    resp_ok = engine.ask(uid, q_goal, history=history)
+    assert resp_ok.execution_trace["target_categories"] == []
+    assert resp_ok.execution_trace["is_comparative"] is False
+    assert resp_ok.execution_trace["advisor_intent"] == "goal"
+    assert resp_ok.metrics["goals"][0]["target_amount"] == 30_000_000.0
+    assert resp_ok.metrics["goals"][0]["break_even_monthly_gap"] == 529_000.0
+    assert resp_ok.verification_status == "passed"
+    assert resp_ok.faithfulness_score == 1.0
+
+    # Hallucinated hypothetical figure (1.000.000 VNĐ/tháng) triggers goal+deficit fallback (NOT MoM comparison)
+    engine.llm = _EchoLLM(
+        "Nếu bạn giảm chi tiêu để tiết kiệm 1.000.000 VNĐ/tháng thì sẽ đủ mục tiêu 30.000.000 VNĐ."
+    )
+    resp_fb = engine.ask(uid, q_goal, history=history)
+    assert resp_fb.verification_status == "failed"
+    assert "30.000.000" in resp_fb.answer
+    assert "529.000" in resp_fb.answer
+    assert "Chênh lệch:" not in resp_fb.answer
+
+    # Positive-surplus saved goal scenario: 15M income - 10M expense = 5M surplus -> 20M / 5M = 4 months -> 04/2027
+    emb_pos = MockEmbeddingProvider()
+    vec_pos = ChromaVectorAdapter(embedding_provider=emb_pos, collection_name=f"pfm_goal_pos_{id(emb_pos)}")
+    engine_pos = BudgetRAGEngine(
+        db_adapter=SQLiteDatabaseAdapter(":memory:"),
+        vector_adapter=vec_pos,
+        llm_provider=MockLLMProvider(),
+        embedding_provider=emb_pos,
+        normalizer=norm,
+        advisor_context_provider=lambda u, m: {
+            "goals": [{"id": "goal-pc", "name": "Mua PC", "target_amount": 20_000_000.0, "target_months": 5}]
+        },
+    )
+    uid_pos = "u_goal_pos"
+    engine_pos.sync_transactions(
+        uid_pos,
+        [
+            Transaction(id="p_inc", user_id=uid_pos, date=datetime(2026, 12, 1), amount=15_000_000.0, category="Income", is_income=True, description="Lương"),
+            Transaction(id="p_exp", user_id=uid_pos, date=datetime(2026, 12, 5), amount=10_000_000.0, category="Utilities", description="Sinh hoạt"),
+        ],
+    )
+    resp_pos = engine_pos.ask(uid_pos, q_goal)
+    assert resp_pos.metrics["goals"][0]["months_at_current_pace"] == 4
+    assert resp_pos.metrics["goals"][0]["estimated_completion_month"] == "04/2027"
+
+
 if __name__ == "__main__":
     tests = [
         test_vietnamese_normalizer_categories,
@@ -1534,6 +1620,7 @@ if __name__ == "__main__":
         test_dual_level_tx_vector_search_feeds_sql_reaggregation,
         test_langchain_streaming_strips_chunked_thoughts_and_tunnel_defaults,
         test_openai_compatible_remote_embedding_batching_and_tunnel_defaults,
+        test_goal_followup_so_voi_ban_dau_not_misclassified_as_comparison,
     ]
     for fn in tests:
         fn()
