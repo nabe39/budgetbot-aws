@@ -51,9 +51,19 @@ const SIM_PRESETS = [
 
 const CHART_COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207'];
 
-export default function CoachScreen() {
+export default function CoachScreen({ navigation }) {
   const { user } = useAuth();
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
+
+  const askAiDeeper = (promptText) => {
+    if (!promptText || !navigation) return;
+    navigation.navigate('Chat', {
+      activeTab: 'chat',
+      initialPrompt: promptText,
+      autoSend: true,
+      requestId: Date.now(),
+    });
+  };
 
   // Section 1: Forecast & Leaks
   const [forecast, setForecast] = useState(null);
@@ -521,15 +531,32 @@ export default function CoachScreen() {
                     {forecast.recurring_leaks?.length > 0 ? (
                       <View style={{ gap: 8 }}>
                         {forecast.recurring_leaks.map((leak, idx) => (
-                          <View key={idx} style={styles.listRow}>
-                            <View style={{ flex: 1 }}>
-                              <Text style={styles.itemTitle}>{leak.pattern}</Text>
-                              <Text style={styles.itemSub}>
-                                {getCategoryName(leak.category)} · {leak.count} {t('coach.times_month')} · ~
-                                {formatShortVND(leak.annualized_impact)}/{t('coach.year_short')}
-                              </Text>
+                          <View key={idx} style={styles.listRowCol}>
+                            <View style={styles.listRowHeader}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.itemTitle}>{leak.pattern}</Text>
+                                <Text style={styles.itemSub}>
+                                  {getCategoryName(leak.category)} · {leak.count} {t('coach.times_month')} · ~
+                                  {formatShortVND(leak.annualized_impact)}/{t('coach.year_short')}
+                                </Text>
+                              </View>
+                              <Text style={styles.rowAmt}>{formatCurrency(leak.total_amount)}</Text>
                             </View>
-                            <Text style={styles.rowAmt}>{formatCurrency(leak.total_amount)}</Text>
+                            <View style={styles.askAiBtnRow}>
+                              <TouchableOpacity
+                                style={styles.askAiBtn}
+                                onPress={() =>
+                                  askAiDeeper(
+                                    language === 'vi'
+                                      ? `Nếu tôi cắt giảm 50% khoản chi lặp lại '${leak.pattern}' thì mỗi tháng và mỗi năm tiết kiệm thêm bao nhiêu?`
+                                      : `If I cut 50% of my recurring '${leak.pattern}' spending, how much would I save per month and per year?`
+                                  )
+                                }
+                              >
+                                <Ionicons name="sparkles" size={12} color={COLORS.primaryDark} />
+                                <Text style={styles.askAiBtnText}>{t('coach.ask_ai_deep')}</Text>
+                              </TouchableOpacity>
+                            </View>
                           </View>
                         ))}
                       </View>
@@ -547,15 +574,32 @@ export default function CoachScreen() {
                     {forecast.anomalies?.length > 0 ? (
                       <View style={{ gap: 8 }}>
                         {forecast.anomalies.map((anom, idx) => (
-                          <View key={anom.id || idx} style={styles.listRow}>
-                            <View style={{ flex: 1 }}>
-                              <Text style={styles.itemTitle}>{anom.description}</Text>
-                              <Text style={styles.itemSub}>
-                                {anom.date} · {getCategoryName(anom.category)} · {anom.multiplier}x{' '}
-                                {t('coach.avg_label')} ({formatShortVND(anom.category_avg)})
-                              </Text>
+                          <View key={anom.id || idx} style={styles.listRowCol}>
+                            <View style={styles.listRowHeader}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.itemTitle}>{anom.description}</Text>
+                                <Text style={styles.itemSub}>
+                                  {anom.date} · {getCategoryName(anom.category)} · {anom.multiplier}x{' '}
+                                  {t('coach.avg_label')} ({formatShortVND(anom.category_avg)})
+                                </Text>
+                              </View>
+                              <Text style={styles.rowAmt}>{formatCurrency(anom.amount)}</Text>
                             </View>
-                            <Text style={styles.rowAmt}>{formatCurrency(anom.amount)}</Text>
+                            <View style={styles.askAiBtnRow}>
+                              <TouchableOpacity
+                                style={styles.askAiBtn}
+                                onPress={() =>
+                                  askAiDeeper(
+                                    language === 'vi'
+                                      ? `Tại sao tháng này có khoản chi đột biến '${anom.description}' ở danh mục ${getCategoryName(anom.category)} (${anom.category}) so với tháng trước?`
+                                      : `Why did I have an unusual spike '${anom.description}' in ${anom.category} this month compared to last month?`
+                                  )
+                                }
+                              >
+                                <Ionicons name="sparkles" size={12} color={COLORS.primaryDark} />
+                                <Text style={styles.askAiBtnText}>{t('coach.ask_ai_deep')}</Text>
+                              </TouchableOpacity>
+                            </View>
                           </View>
                         ))}
                       </View>
@@ -685,23 +729,40 @@ export default function CoachScreen() {
                         {t('coach.saved_goals_title')} ({savedGoals.length})
                       </Text>
                       {savedGoals.map((g) => (
-                        <View key={g.id} style={styles.listRow}>
-                          <TouchableOpacity
-                            style={{ flex: 1 }}
-                            onPress={() => handleInspectSavedGoal(g)}
-                          >
-                            <Text style={styles.itemTitle}>{g.name}</Text>
-                            <Text style={styles.itemSub}>
-                              {formatCurrency(g.target_amount)} · {g.target_months} {t('coach.months_unit')} (
-                              {formatShortVND(g.monthly_required)}/{t('coach.month_short')})
-                            </Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            style={styles.iconActionBtn}
-                            onPress={() => handleDeleteGoal(g.id)}
-                          >
-                            <Ionicons name="trash-outline" size={16} color={COLORS.error} />
-                          </TouchableOpacity>
+                        <View key={g.id} style={styles.listRowCol}>
+                          <View style={styles.listRowHeader}>
+                            <TouchableOpacity
+                              style={{ flex: 1 }}
+                              onPress={() => handleInspectSavedGoal(g)}
+                            >
+                              <Text style={styles.itemTitle}>{g.name}</Text>
+                              <Text style={styles.itemSub}>
+                                {formatCurrency(g.target_amount)} · {g.target_months} {t('coach.months_unit')} (
+                                {formatShortVND(g.monthly_required)}/{t('coach.month_short')})
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.iconActionBtn}
+                              onPress={() => handleDeleteGoal(g.id)}
+                            >
+                              <Ionicons name="trash-outline" size={16} color={COLORS.error} />
+                            </TouchableOpacity>
+                          </View>
+                          <View style={styles.askAiBtnRow}>
+                            <TouchableOpacity
+                              style={styles.askAiBtn}
+                              onPress={() =>
+                                askAiDeeper(
+                                  language === 'vi'
+                                    ? `Với tốc độ chi hiện tại, tôi có kịp đạt mục tiêu ${g.name} (${formatCurrency(g.target_amount)}) trong ${g.target_months} tháng không?`
+                                    : `At my current spending pace, will I reach my '${g.name}' (${formatCurrency(g.target_amount)}) goal in ${g.target_months} months?`
+                                )
+                              }
+                            >
+                              <Ionicons name="sparkles" size={12} color={COLORS.primaryDark} />
+                              <Text style={styles.askAiBtnText}>{t('coach.ask_ai_deep')}</Text>
+                            </TouchableOpacity>
+                          </View>
                         </View>
                       ))}
                     </View>
@@ -1519,6 +1580,41 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   capAmt: { fontSize: 15, fontWeight: '800', color: COLORS.primary },
+
+  listRowCol: {
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#e6e6e2',
+    gap: 8,
+  },
+  listRowHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  askAiBtnRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  askAiBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(101, 163, 13, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(77, 124, 15, 0.25)',
+  },
+  askAiBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
 
   modalBackdrop: {
     flex: 1,

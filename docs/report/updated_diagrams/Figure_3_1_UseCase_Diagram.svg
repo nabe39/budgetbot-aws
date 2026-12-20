@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="1140" viewBox="0 0 980 1140">
+  <rect width="980" height="1140" fill="#ffffff"/>
+  <rect x="165" y="18" width="795" height="1102" fill="#ffffff" stroke="#1e293b" stroke-width="1.6"/>
+  <line x1="165" y1="54" x2="960" y2="54" stroke="#1e293b" stroke-width="1.2"/>
+  <text x="562" y="42" font-family="Arial, Helvetica, sans-serif" font-size="14.5" font-weight="bold" fill="#0f172a" text-anchor="middle">BUDGETBOT SYSTEM — NLP / VLM / RAG / ADVISOR</text>
+  <circle cx="52" cy="490" r="16" fill="#ffffff" stroke="#111827" stroke-width="1.8"/>
+  <line x1="52" y1="506" x2="52" y2="554" stroke="#111827" stroke-width="1.8"/>
+  <line x1="24" y1="524" x2="80" y2="524" stroke="#111827" stroke-width="1.8"/>
+  <line x1="52" y1="554" x2="28" y2="588" stroke="#111827" stroke-width="1.8"/>
+  <line x1="52" y1="554" x2="76" y2="588" stroke="#111827" stroke-width="1.8"/>
+  <text x="52" y="614" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#0f172a" text-anchor="middle">User</text>
+  <line x1="82" y1="528" x2="316" y2="96" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="326" y2="166" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="300" y2="238" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="314" y2="314" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="294" y2="392" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="320" y2="470" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="318" y2="544" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="292" y2="622" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="302" y2="704" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="302" y2="786" stroke="#1e293b" stroke-width="1.25"/>
+  <line x1="82" y1="528" x2="298" y2="930" stroke="#1e293b" stroke-width="1.25"/>
+  <ellipse cx="430" cy="96" rx="120" ry="27" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="100.5" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#0f172a" text-anchor="middle">User Registration</text>
+  <ellipse cx="430" cy="166" rx="110" ry="26" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="170.5" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#0f172a" text-anchor="middle">User Login</text>
+  <ellipse cx="430" cy="238" rx="136" ry="30" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="234" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Import Statements</text>
+  <text x="430" y="251" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">&amp; Receipts</text>
+  <ellipse cx="430" cy="314" rx="122" ry="27" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="318.5" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#0f172a" text-anchor="middle">Add Transaction</text>
+  <ellipse cx="430" cy="392" rx="142" ry="31" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="388" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">View, Search, and Filter</text>
+  <text x="430" y="405" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Transactions</text>
+  <ellipse cx="430" cy="470" rx="116" ry="26" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="474.5" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#0f172a" text-anchor="middle">Edit Transaction</text>
+  <ellipse cx="430" cy="544" rx="118" ry="26" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="548.5" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#0f172a" text-anchor="middle">Delete Transaction</text>
+  <ellipse cx="430" cy="622" rx="144" ry="31" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="618" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">View Statistics, 50/30/20 Jars</text>
+  <text x="430" y="635" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">&amp; Dashboard Charts</text>
+  <ellipse cx="430" cy="704" rx="134" ry="30" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="700" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Manage Budget Limits</text>
+  <text x="430" y="717" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">&amp; Alerts</text>
+  <ellipse cx="430" cy="786" rx="134" ry="30" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="782" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">AI Financial Coach</text>
+  <text x="430" y="799" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">&amp; Savings Goals</text>
+  <ellipse cx="430" cy="930" rx="138" ry="28" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="430" y="934.5" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#0f172a" text-anchor="middle">Financial Data Q&amp;A (RAG)</text>
+  <ellipse cx="785" cy="224" rx="138" ry="32" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="785" y="220" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Automatic Classification</text>
+  <text x="785" y="237" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Using NLP / VLM</text>
+  <ellipse cx="785" cy="366" rx="142" ry="32" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="785" y="362" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Correct AI-Suggested Category</text>
+  <text x="785" y="379" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">(HITL)</text>
+  <ellipse cx="785" cy="488" rx="132" ry="27" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="785" y="492.5" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#0f172a" text-anchor="middle">Save Correction Feedback</text>
+  <ellipse cx="790" cy="770" rx="138" ry="32" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="790" y="766" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Notify Empty Period or</text>
+  <text x="790" y="783" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Out-of-Scope Questions</text>
+  <ellipse cx="790" cy="868" rx="142" ry="32" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="790" y="864" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Rewrite Multi-Turn Query &amp;</text>
+  <text x="790" y="881" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Retrieve Chunks + SQL</text>
+  <ellipse cx="790" cy="966" rx="136" ry="32" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="790" y="962" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Generate Verified</text>
+  <text x="790" y="979" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Data-Based Answers</text>
+  <ellipse cx="790" cy="1064" rx="134" ry="32" fill="#ffffff" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="790" y="1060" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">Display Summary Cards</text>
+  <text x="790" y="1077" font-family="Arial, Helvetica, sans-serif" font-size="12.8" fill="#0f172a" text-anchor="middle">&amp; Transaction Evidence</text>
+  <line x1="566.00" y1="234.00" x2="571.47" y2="233.46" stroke="#1e293b" stroke-width="1.25"/><line x1="575.45" y1="233.07" x2="580.93" y2="232.53" stroke="#1e293b" stroke-width="1.25"/><line x1="584.91" y1="232.13" x2="590.38" y2="231.59" stroke="#1e293b" stroke-width="1.25"/><line x1="594.36" y1="231.20" x2="599.84" y2="230.66" stroke="#1e293b" stroke-width="1.25"/><line x1="603.82" y1="230.27" x2="609.29" y2="229.72" stroke="#1e293b" stroke-width="1.25"/><line x1="613.27" y1="229.33" x2="618.74" y2="228.79" stroke="#1e293b" stroke-width="1.25"/><line x1="622.72" y1="228.40" x2="628.20" y2="227.86" stroke="#1e293b" stroke-width="1.25"/><line x1="632.18" y1="227.46" x2="637.65" y2="226.92" stroke="#1e293b" stroke-width="1.25"/><line x1="641.63" y1="226.53" x2="647.00" y2="226.00" stroke="#1e293b" stroke-width="1.25"/>
+  <polyline points="637.98,231.28 647.00,226.00 637.12,222.58" fill="none" stroke="#1e293b" stroke-width="1.35" stroke-linejoin="round"/>
+  <rect x="567.4" y="209" width="77.3" height="18" fill="#ffffff"/>
+  <text x="606" y="220" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">&lt;&lt;include&gt;&gt;</text>
+  <line x1="542.00" y1="299.00" x2="547.04" y2="296.80" stroke="#1e293b" stroke-width="1.25"/><line x1="550.71" y1="295.21" x2="555.75" y2="293.01" stroke="#1e293b" stroke-width="1.25"/><line x1="559.42" y1="291.41" x2="564.46" y2="289.22" stroke="#1e293b" stroke-width="1.25"/><line x1="568.13" y1="287.62" x2="573.17" y2="285.42" stroke="#1e293b" stroke-width="1.25"/><line x1="576.84" y1="283.83" x2="581.88" y2="281.63" stroke="#1e293b" stroke-width="1.25"/><line x1="585.55" y1="280.03" x2="590.59" y2="277.84" stroke="#1e293b" stroke-width="1.25"/><line x1="594.26" y1="276.24" x2="599.30" y2="274.05" stroke="#1e293b" stroke-width="1.25"/><line x1="602.97" y1="272.45" x2="608.01" y2="270.25" stroke="#1e293b" stroke-width="1.25"/><line x1="611.68" y1="268.66" x2="616.72" y2="266.46" stroke="#1e293b" stroke-width="1.25"/><line x1="620.39" y1="264.86" x2="625.43" y2="262.67" stroke="#1e293b" stroke-width="1.25"/><line x1="629.10" y1="261.07" x2="634.14" y2="258.87" stroke="#1e293b" stroke-width="1.25"/><line x1="637.81" y1="257.28" x2="642.85" y2="255.08" stroke="#1e293b" stroke-width="1.25"/><line x1="646.52" y1="253.48" x2="651.56" y2="251.29" stroke="#1e293b" stroke-width="1.25"/><line x1="655.23" y1="249.69" x2="660.27" y2="247.49" stroke="#1e293b" stroke-width="1.25"/><line x1="663.94" y1="245.90" x2="666.00" y2="245.00" stroke="#1e293b" stroke-width="1.25"/>
+  <polyline points="659.03,252.80 666.00,245.00 655.55,244.79" fill="none" stroke="#1e293b" stroke-width="1.35" stroke-linejoin="round"/>
+  <rect x="565.4" y="264" width="77.3" height="18" fill="#ffffff"/>
+  <text x="604" y="275" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">&lt;&lt;include&gt;&gt;</text>
+  <line x1="785.00" y1="334.00" x2="785.00" y2="328.50" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="324.50" x2="785.00" y2="319.00" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="315.00" x2="785.00" y2="309.50" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="305.50" x2="785.00" y2="300.00" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="296.00" x2="785.00" y2="290.50" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="286.50" x2="785.00" y2="281.00" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="277.00" x2="785.00" y2="271.50" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="267.50" x2="785.00" y2="262.00" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="258.00" x2="785.00" y2="257.00" stroke="#1e293b" stroke-width="1.25"/>
+  <polyline points="789.37,266.50 785.00,257.00 780.63,266.50" fill="none" stroke="#1e293b" stroke-width="1.35" stroke-linejoin="round"/>
+  <rect x="673.9" y="282" width="222.2" height="32" fill="#ffffff"/>
+  <text x="785" y="293" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">&lt;&lt;extend&gt;&gt;</text>
+  <text x="785" y="307" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">[when prediction needs correction]</text>
+  <line x1="785.00" y1="398.00" x2="785.00" y2="403.50" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="407.50" x2="785.00" y2="413.00" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="417.00" x2="785.00" y2="422.50" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="426.50" x2="785.00" y2="432.00" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="436.00" x2="785.00" y2="441.50" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="445.50" x2="785.00" y2="451.00" stroke="#1e293b" stroke-width="1.25"/><line x1="785.00" y1="455.00" x2="785.00" y2="460.00" stroke="#1e293b" stroke-width="1.25"/>
+  <polyline points="780.63,450.50 785.00,460.00 789.37,450.50" fill="none" stroke="#1e293b" stroke-width="1.35" stroke-linejoin="round"/>
+  <rect x="746.4" y="422" width="77.3" height="18" fill="#ffffff"/>
+  <text x="785" y="433" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">&lt;&lt;include&gt;&gt;</text>
+  <line x1="720.00" y1="797.00" x2="715.14" y2="799.58" stroke="#1e293b" stroke-width="1.25"/><line x1="711.61" y1="801.46" x2="706.76" y2="804.04" stroke="#1e293b" stroke-width="1.25"/><line x1="703.22" y1="805.92" x2="698.37" y2="808.50" stroke="#1e293b" stroke-width="1.25"/><line x1="694.84" y1="810.38" x2="689.98" y2="812.96" stroke="#1e293b" stroke-width="1.25"/><line x1="686.45" y1="814.84" x2="681.59" y2="817.42" stroke="#1e293b" stroke-width="1.25"/><line x1="678.06" y1="819.30" x2="673.20" y2="821.88" stroke="#1e293b" stroke-width="1.25"/><line x1="669.67" y1="823.76" x2="664.82" y2="826.34" stroke="#1e293b" stroke-width="1.25"/><line x1="661.28" y1="828.22" x2="656.43" y2="830.80" stroke="#1e293b" stroke-width="1.25"/><line x1="652.90" y1="832.68" x2="648.04" y2="835.26" stroke="#1e293b" stroke-width="1.25"/><line x1="644.51" y1="837.14" x2="639.65" y2="839.72" stroke="#1e293b" stroke-width="1.25"/><line x1="636.12" y1="841.60" x2="631.26" y2="844.18" stroke="#1e293b" stroke-width="1.25"/><line x1="627.73" y1="846.06" x2="622.88" y2="848.64" stroke="#1e293b" stroke-width="1.25"/><line x1="619.34" y1="850.52" x2="614.49" y2="853.10" stroke="#1e293b" stroke-width="1.25"/><line x1="610.96" y1="854.98" x2="606.10" y2="857.56" stroke="#1e293b" stroke-width="1.25"/><line x1="602.57" y1="859.44" x2="597.71" y2="862.02" stroke="#1e293b" stroke-width="1.25"/><line x1="594.18" y1="863.90" x2="589.32" y2="866.48" stroke="#1e293b" stroke-width="1.25"/><line x1="585.79" y1="868.36" x2="580.94" y2="870.94" stroke="#1e293b" stroke-width="1.25"/><line x1="577.40" y1="872.82" x2="572.55" y2="875.40" stroke="#1e293b" stroke-width="1.25"/><line x1="569.02" y1="877.28" x2="564.16" y2="879.86" stroke="#1e293b" stroke-width="1.25"/><line x1="560.63" y1="881.74" x2="555.77" y2="884.32" stroke="#1e293b" stroke-width="1.25"/><line x1="552.24" y1="886.20" x2="547.38" y2="888.78" stroke="#1e293b" stroke-width="1.25"/><line x1="543.85" y1="890.66" x2="539.00" y2="893.24" stroke="#1e293b" stroke-width="1.25"/><line x1="535.46" y1="895.12" x2="530.61" y2="897.70" stroke="#1e293b" stroke-width="1.25"/><line x1="527.08" y1="899.58" x2="522.22" y2="902.16" stroke="#1e293b" stroke-width="1.25"/><line x1="518.69" y1="904.04" x2="515.00" y2="906.00" stroke="#1e293b" stroke-width="1.25"/>
+  <polyline points="521.34,897.68 515.00,906.00 525.44,905.40" fill="none" stroke="#1e293b" stroke-width="1.35" stroke-linejoin="round"/>
+  <rect x="586.5" y="839" width="71.0" height="18" fill="#ffffff"/>
+  <text x="622" y="850" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">&lt;&lt;extend&gt;&gt;</text>
+  <line x1="554.00" y1="916.00" x2="559.27" y2="914.43" stroke="#1e293b" stroke-width="1.25"/><line x1="563.10" y1="913.29" x2="568.37" y2="911.72" stroke="#1e293b" stroke-width="1.25"/><line x1="572.21" y1="910.57" x2="577.48" y2="909.00" stroke="#1e293b" stroke-width="1.25"/><line x1="581.31" y1="907.86" x2="586.58" y2="906.29" stroke="#1e293b" stroke-width="1.25"/><line x1="590.42" y1="905.15" x2="595.69" y2="903.57" stroke="#1e293b" stroke-width="1.25"/><line x1="599.52" y1="902.43" x2="604.79" y2="900.86" stroke="#1e293b" stroke-width="1.25"/><line x1="608.62" y1="899.72" x2="613.90" y2="898.15" stroke="#1e293b" stroke-width="1.25"/><line x1="617.73" y1="897.00" x2="623.00" y2="895.43" stroke="#1e293b" stroke-width="1.25"/><line x1="626.83" y1="894.29" x2="632.10" y2="892.72" stroke="#1e293b" stroke-width="1.25"/><line x1="635.94" y1="891.58" x2="641.21" y2="890.01" stroke="#1e293b" stroke-width="1.25"/><line x1="645.04" y1="888.86" x2="650.31" y2="887.29" stroke="#1e293b" stroke-width="1.25"/><line x1="654.15" y1="886.15" x2="658.00" y2="885.00" stroke="#1e293b" stroke-width="1.25"/>
+  <polyline points="650.14,891.90 658.00,885.00 647.65,883.53" fill="none" stroke="#1e293b" stroke-width="1.35" stroke-linejoin="round"/>
+  <rect x="567.4" y="888" width="77.3" height="18" fill="#ffffff"/>
+  <text x="606" y="899" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">&lt;&lt;include&gt;&gt;</text>
+  <line x1="565.00" y1="938.00" x2="570.37" y2="939.19" stroke="#1e293b" stroke-width="1.25"/><line x1="574.27" y1="940.06" x2="579.64" y2="941.25" stroke="#1e293b" stroke-width="1.25"/><line x1="583.55" y1="942.12" x2="588.92" y2="943.31" stroke="#1e293b" stroke-width="1.25"/><line x1="592.82" y1="944.18" x2="598.19" y2="945.38" stroke="#1e293b" stroke-width="1.25"/><line x1="602.10" y1="946.24" x2="607.46" y2="947.44" stroke="#1e293b" stroke-width="1.25"/><line x1="611.37" y1="948.30" x2="616.74" y2="949.50" stroke="#1e293b" stroke-width="1.25"/><line x1="620.64" y1="950.37" x2="626.01" y2="951.56" stroke="#1e293b" stroke-width="1.25"/><line x1="629.92" y1="952.43" x2="635.29" y2="953.62" stroke="#1e293b" stroke-width="1.25"/><line x1="639.19" y1="954.49" x2="644.56" y2="955.68" stroke="#1e293b" stroke-width="1.25"/><line x1="648.46" y1="956.55" x2="653.83" y2="957.74" stroke="#1e293b" stroke-width="1.25"/>
+  <polyline points="644.78,960.21 655.00,958.00 646.67,951.67" fill="none" stroke="#1e293b" stroke-width="1.35" stroke-linejoin="round"/>
+  <rect x="569.4" y="941" width="77.3" height="18" fill="#ffffff"/>
+  <text x="608" y="952" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">&lt;&lt;include&gt;&gt;</text>
+  <line x1="790.00" y1="998.00" x2="790.00" y2="1003.50" stroke="#1e293b" stroke-width="1.25"/><line x1="790.00" y1="1007.50" x2="790.00" y2="1013.00" stroke="#1e293b" stroke-width="1.25"/><line x1="790.00" y1="1017.00" x2="790.00" y2="1022.50" stroke="#1e293b" stroke-width="1.25"/><line x1="790.00" y1="1026.50" x2="790.00" y2="1031.00" stroke="#1e293b" stroke-width="1.25"/>
+  <polyline points="785.63,1021.50 790.00,1031.00 794.37,1021.50" fill="none" stroke="#1e293b" stroke-width="1.35" stroke-linejoin="round"/>
+  <rect x="751.4" y="1007" width="77.3" height="18" fill="#ffffff"/>
+  <text x="790" y="1018" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="#0f172a" text-anchor="middle">&lt;&lt;include&gt;&gt;</text>
+</svg>

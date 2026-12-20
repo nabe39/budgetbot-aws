@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="1285" viewBox="0 0 920 1285">
+  <rect width="920" height="1285" fill="#ffffff" />
+  <circle cx="460" cy="26" r="12" fill="#141414" />
+  <polyline points="460.00,38.00 460.00,58.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,65.00 455.40,54.50 460.00,57.20 464.60,54.50" fill="#141414" />
+  <rect x="212.5" y="65.0" width="495" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="90.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">User Submits Question or Taps Dynamic Chip / &#x27;Ask AI Deeper&#x27; (POST /chat)</text>
+  <polyline points="460.00,107.00 460.00,126.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,133.00 455.40,122.50 460.00,125.20 464.60,122.50" fill="#141414" />
+  <rect x="262.5" y="133.0" width="395" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="158.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Ensure User Transactions Indexed in ChromaDB</text>
+  <polyline points="460.00,175.00 460.00,194.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,201.00 455.40,190.50 460.00,193.20 464.60,190.50" fill="#141414" />
+  <rect x="197.5" y="201.0" width="525" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="226.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Rewrite Multi-Turn Follow-Ups via MultiTurnQueryRewriter (rewriter.py)</text>
+  <polyline points="460.00,243.00 460.00,262.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,269.00 455.40,258.50 460.00,261.20 464.60,258.50" fill="#141414" />
+  <rect x="187.5" y="269.0" width="545" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="294.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Normalize Query (Intent, Temporal Scopes, Categories) via VietnameseNormalizer</text>
+  <polyline points="460.00,311.00 460.00,336.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,343.00 455.40,332.50 460.00,335.20 464.60,332.50" fill="#141414" />
+  <rect x="65.0" y="343.0" width="790" height="6" rx="2" fill="#1f2937" />
+  <polyline points="235.00,349.00 235.00,378.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="235.00,385.00 230.40,374.50 235.00,377.20 239.60,374.50" fill="#141414" />
+  <polyline points="685.00,349.00 685.00,378.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="685.00,385.00 680.40,374.50 685.00,377.20 689.60,374.50" fill="#141414" />
+  <rect x="52.5" y="385.0" width="365" height="56" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="235" y="408.00" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Compute Deterministic SQL Metrics, Source</text>
+  <text x="235" y="427.00" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Transactions &amp; Advisor/Goals Context</text>
+  <rect x="502.5" y="385.0" width="365" height="56" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="685" y="408.00" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Embed Query &amp; Search Top-K Aggregated</text>
+  <text x="685" y="427.00" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Chunks in ChromaDB (or Cosine Fallback)</text>
+  <polyline points="235.00,441.00 235.00,470.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="235.00,477.00 230.40,466.50 235.00,469.20 239.60,466.50" fill="#141414" />
+  <polyline points="685.00,441.00 685.00,470.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="685.00,477.00 680.40,466.50 685.00,469.20 689.60,466.50" fill="#141414" />
+  <rect x="65.0" y="477.0" width="790" height="6" rx="2" fill="#1f2937" />
+  <polyline points="460.00,483.00 460.00,512.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,519.00 455.40,508.50 460.00,511.20 464.60,508.50" fill="#141414" />
+  <rect x="192.5" y="519.0" width="535" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="544.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Assemble Grounded Prompt (SQL Metrics + Chunks + Advisor/Goals + History)</text>
+  <polyline points="460.00,561.00 460.00,580.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,587.00 455.40,576.50 460.00,579.20 464.60,576.50" fill="#141414" />
+  <rect x="242.5" y="587.0" width="435" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="612.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Stream / Generate Draft Answer via Configured LLM Provider</text>
+  <polyline points="460.00,629.00 460.00,648.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,655.00 455.40,644.50 460.00,647.20 464.60,644.50" fill="#141414" />
+  <rect x="237.5" y="655.0" width="445" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="680.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Run Faithfulness Verification Gate (FaithfulnessVerifier.verify)</text>
+  <polyline points="460.00,697.00 460.00,715.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,722.00 455.40,711.50 460.00,714.20 464.60,711.50" fill="#141414" />
+  <polygon points="460,722 630,770 460,818 290,770" fill="#ffffff" stroke="#141414" stroke-width="1.5" />
+  <text x="460" y="765.00" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Numbers Verified Against</text>
+  <text x="460" y="784.00" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">SQL &amp; Evidence?</text>
+  <text x="474" y="834" font-family="Times New Roman" font-size="13" fill="#0f172a">No (Retry once)</text>
+  <polyline points="460.00,818.00 460.00,838.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,845.00 455.40,834.50 460.00,837.20 464.60,834.50" fill="#141414" />
+  <rect x="292.5" y="845.0" width="335" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="870.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Re-prompt LLM with Discrepancy Warning</text>
+  <polyline points="460.00,887.00 460.00,905.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,912.00 455.40,901.50 460.00,904.20 464.60,901.50" fill="#141414" />
+  <polygon points="460,912 582,952 460,992 338,952" fill="#ffffff" stroke="#141414" stroke-width="1.5" />
+  <text x="460" y="956.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Retry Verified?</text>
+  <text x="474" y="1008" font-family="Times New Roman" font-size="13" fill="#0f172a">No</text>
+  <polyline points="460.00,992.00 460.00,1010.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,1017.00 455.40,1006.50 460.00,1009.20 464.60,1006.50" fill="#141414" />
+  <rect x="282.5" y="1017.0" width="355" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="1042.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Emit Verified Deterministic Fallback Summary</text>
+  <polyline points="460.00,1059.00 460.00,1075.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,1082.00 455.40,1071.50 460.00,1074.20 464.60,1071.50" fill="#141414" />
+  <polygon points="460,1082 474,1096 460,1110 446,1096" fill="#ffffff" stroke="#141414" stroke-width="1.5" />
+  <text x="635" y="943" font-family="Times New Roman" font-size="13" fill="#0f172a" text-anchor="middle">Yes</text>
+  <polyline points="582.00,952.00 690.00,952.00 690.00,1096.00 480.50,1096.00" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="474.00,1096.00 484.50,1091.40 481.80,1096.00 484.50,1100.60" fill="#141414" />
+  <polyline points="460.00,1110.00 460.00,1123.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,1130.00 455.40,1119.50 460.00,1122.20 464.60,1119.50" fill="#141414" />
+  <polygon points="460,1130 474,1144 460,1158 446,1144" fill="#ffffff" stroke="#141414" stroke-width="1.5" />
+  <text x="692" y="761" font-family="Times New Roman" font-size="13" fill="#0f172a" text-anchor="middle">Yes</text>
+  <polyline points="630.00,770.00 765.00,770.00 765.00,1144.00 480.50,1144.00" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="474.00,1144.00 484.50,1139.40 481.80,1144.00 484.50,1148.60" fill="#141414" />
+  <polyline points="460.00,1158.00 460.00,1173.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,1180.00 455.40,1169.50 460.00,1172.20 464.60,1169.50" fill="#141414" />
+  <rect x="205.0" y="1180.0" width="510" height="42" rx="15" ry="15" fill="#ffffff" stroke="#141414" stroke-width="1.45" />
+  <text x="460" y="1205.50" font-family="Times New Roman" font-size="14" fill="#0f172a" text-anchor="middle">Return Markdown Answer, Summary KPI Cards, Evidence &amp; Faithfulness Score</text>
+  <polyline points="460.00,1222.00 460.00,1236.50" fill="none" stroke="#141414" stroke-width="1.45" stroke-linejoin="round" />
+  <polygon points="460.00,1243.00 455.40,1232.50 460.00,1235.20 464.60,1232.50" fill="#141414" />
+  <circle cx="460" cy="1257" r="14" fill="#ffffff" stroke="#141414" stroke-width="1.7" />
+  <circle cx="460" cy="1257" r="8.5" fill="#141414" />
+</svg>
