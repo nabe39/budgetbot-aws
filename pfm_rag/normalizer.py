@@ -600,6 +600,23 @@ _GOAL_KEYWORDS = [
     "đạt được mục tiêu",
     "bao lâu thì đủ",
     "mấy tháng thì đủ",
+    "mất bao lâu",
+    "mat bao lau",
+    "bao lâu nữa",
+    "bao lau nua",
+    "tháng mấy là đủ",
+    "thang may la du",
+    "tháng mấy thì đủ",
+    "thang may thi du",
+    "đủ mua",
+    "du mua",
+    "đủ tiền mua",
+    "du tien mua",
+    "khi nào đủ",
+    "khi nao du",
+    "how long until",
+    "when will i reach",
+    "when can i afford",
     "save for",
     "savings target",
 ]
@@ -1346,7 +1363,10 @@ class VietnameseNormalizer:
         # Do not treat budget-cap comparisons, amount-range comparisons ("lớn hơn 500k"),
         # weekend-vs-weekday comparisons, or what-if cutbacks ("cắt giảm 50%") as multi-period MoM comparisons.
         q_cmp = re.sub(
-            r"\b(?:so\s+với|so|với|hơn|compared?\s+to|vs\.?|versus)\s+(?:hạn\s+mức|ngân\s+sách|cap|budget|limit)\b",
+            r"\b(?:so\s+với|so|với|hơn|compared?\s+to|vs\.?|versus)\s+"
+            r"(?:hạn\s+mức|ngân\s+sách|ban\s+đầu|ban\s+dau|lúc\s+đầu|luc\s+dau|"
+            r"kế\s+hoạch|ke\s+hoach|mục\s+tiêu|muc\s+tieu|dự\s+kiến|du\s+kien|"
+            r"cap|budget|limit|initial|original|plan|goal|target)\b",
             " ",
             q,
         )

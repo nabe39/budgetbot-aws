@@ -288,6 +288,7 @@ class MultiTurnQueryRewriter:
         has_current_entities = bool(
             current.search_keywords or current.semantic_concepts or current.target_categories
         )
+        had_explicit_scope = current.has_explicit_temporal_scope
         is_drilldown = cls._is_drilldown(question, current)
 
         carried_parts: List[str] = []
@@ -299,10 +300,27 @@ class MultiTurnQueryRewriter:
                 # Keep current comparative scopes if they already have 2 periods, else prepend carried
                 if len(current.temporal_scopes) < 2:
                     current.temporal_scopes = list(carried_scopes)
+            elif not current.is_comparative and len(carried_scopes) > 1:
+                current.temporal_scopes = list(carried_scopes[:1])
             else:
                 current.temporal_scopes = list(carried_scopes)
             current.has_explicit_temporal_scope = True
-            carried_parts.append(carried_scopes[0].label)
+            carried_parts.append(current.temporal_scopes[0].label)
+
+        # 1b. Advisor intent carry-over for follow-ups lacking explicit entity/drilldown cues
+        if (
+            current.advisor_intent is None
+            and not current.is_comparative
+            and current.top_n is None
+            and not has_current_entities
+            and not is_drilldown
+        ):
+            for pn in reversed(prior_norms):
+                if pn.advisor_intent in ("goal", "what_if", "forecast", "leak"):
+                    current.advisor_intent = pn.advisor_intent
+                    if current.intent == "semantic_search":
+                        current.intent = "general_advice"
+                    break
 
         # 2. Entity / category carry-over:
         #    - In drill-down mode ("trong đó", "5 đơn đắt nhất", "chi tiết"), inherit previous entities if none newly named.
@@ -310,7 +328,8 @@ class MultiTurnQueryRewriter:
         should_inherit_entities = (
             latest_entity_turn is not None
             and not has_current_entities
-            and (is_drilldown or current.has_explicit_temporal_scope)
+            and (is_drilldown or had_explicit_scope)
+            and not (current.advisor_intent in ("goal", "forecast") and not is_drilldown)
         )
         if should_inherit_entities and latest_entity_turn is not None:
             if latest_entity_turn.search_keywords:
