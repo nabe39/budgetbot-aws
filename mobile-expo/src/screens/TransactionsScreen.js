@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -39,6 +39,31 @@ const STANDARD_CATEGORIES = [
 
 const CONFIDENCE_OPTIONS = ['high', 'medium', 'low'];
 
+const TWO_WAY_CATEGORIES = ['Transfer', 'Other'];
+
+const normalizeForSearch = (str) =>
+  String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+
+const resolveAmountByCategory = (categoryVal, directionVal, rawAmount) => {
+  const absVal = Math.abs(parseFloat(rawAmount));
+  if (categoryVal === 'Income') return absVal;
+  if (TWO_WAY_CATEGORIES.includes(categoryVal)) {
+    return directionVal === 'in' ? absVal : -absVal;
+  }
+  return -absVal;
+};
+
+const getNextTypeForCategory = (categoryVal, currentType) => {
+  if (categoryVal === 'Income') return 'in';
+  if (TWO_WAY_CATEGORIES.includes(categoryVal)) return currentType || 'out';
+  return 'out';
+};
+
 export default function TransactionsScreen({ route }) {
   const { t, getCategoryName, getConfidenceLabel, language, toggleLanguage } = useLanguage();
   const { refreshTrigger } = useUpload();
@@ -70,6 +95,7 @@ export default function TransactionsScreen({ route }) {
     category: 'Food',
     type: 'out',
     confidence: 'high',
+    originalCategory: null,
   });
   const [submitting, setSubmitting] = useState(false);
 
@@ -122,13 +148,15 @@ export default function TransactionsScreen({ route }) {
   }, [transactions]);
 
   const filteredTransactions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeForSearch(searchQuery.trim());
     const base = q
-      ? transactions.filter(
-          (item) =>
-            (item.description || '').toLowerCase().includes(q) ||
-            getCategoryName(item.category).toLowerCase().includes(q)
-        )
+      ? transactions.filter((item) => {
+          const desc = normalizeForSearch(item.description);
+          const catRaw = normalizeForSearch(item.category);
+          const catLabel = normalizeForSearch(getCategoryName(item.category));
+          const amtStr = String(Math.abs(Number(item.amount) || 0));
+          return desc.includes(q) || catRaw.includes(q) || catLabel.includes(q) || amtStr.includes(q);
+        })
       : transactions;
     return [...base].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }, [transactions, searchQuery, getCategoryName]);
@@ -178,20 +206,23 @@ export default function TransactionsScreen({ route }) {
       category: 'Food',
       type: 'out',
       confidence: 'high',
+      originalCategory: null,
     });
     setFormVisible(true);
   };
 
   const openEditModal = (txn) => {
     const amt = Number(txn.amount) || 0;
+    const cat = txn.category || 'Other';
     setEditingId(txn.id);
     setFormState({
       date: txn.date || new Date().toISOString().split('T')[0],
       description: txn.description || '',
       amount: String(Math.abs(amt)),
-      category: txn.category || 'Other',
-      type: amt >= 0 ? 'in' : 'out',
+      category: cat,
+      type: getNextTypeForCategory(cat, amt >= 0 ? 'in' : 'out'),
       confidence: (txn.confidence || 'high').toLowerCase(),
+      originalCategory: cat,
     });
     setFormVisible(true);
   };
@@ -202,24 +233,27 @@ export default function TransactionsScreen({ route }) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập mô tả và số tiền hợp lệ.');
       return;
     }
-    const finalAmount = formState.type === 'out' ? -Math.abs(num) : Math.abs(num);
+    const cat = formState.category || 'Food';
+    const finalAmount = resolveAmountByCategory(cat, formState.type, formState.amount);
 
     setSubmitting(true);
     try {
       if (editingId) {
+        const categoryChanged = formState.originalCategory && cat !== formState.originalCategory;
         await api.put(`/transactions/${encodeURIComponent(editingId)}`, {
           date: formState.date,
           description: formState.description.trim(),
           amount: finalAmount,
-          category: formState.category,
-          confidence: formState.confidence || 'high',
+          category: cat,
+          confidence: categoryChanged ? 'high' : (formState.confidence || 'high'),
+          ...(categoryChanged ? { engine: 'user_confirmed' } : {}),
         });
       } else {
         await api.post('/transactions', {
           date: formState.date,
           description: formState.description.trim(),
           amount: finalAmount,
-          category: formState.category || 'Food',
+          category: cat,
           confidence: 'high',
         });
       }
@@ -600,7 +634,13 @@ export default function TransactionsScreen({ route }) {
               <View style={styles.typeRow}>
                 <TouchableOpacity
                   style={[styles.typeBtn, formState.type === 'out' && styles.typeBtnOutActive]}
-                  onPress={() => setFormState((s) => ({ ...s, type: 'out' }))}
+                  onPress={() =>
+                    setFormState((s) => ({
+                      ...s,
+                      type: 'out',
+                      category: s.category === 'Income' ? 'Food' : s.category,
+                    }))
+                  }
                 >
                   <Text
                     style={[
@@ -613,7 +653,13 @@ export default function TransactionsScreen({ route }) {
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.typeBtn, formState.type === 'in' && styles.typeBtnInActive]}
-                  onPress={() => setFormState((s) => ({ ...s, type: 'in', category: 'Income' }))}
+                  onPress={() =>
+                    setFormState((s) => ({
+                      ...s,
+                      type: 'in',
+                      category: TWO_WAY_CATEGORIES.includes(s.category) ? s.category : 'Income',
+                    }))
+                  }
                 >
                   <Text
                     style={[
@@ -664,7 +710,13 @@ export default function TransactionsScreen({ route }) {
                         styles.catChip,
                         formState.category === cat && styles.catChipActive,
                       ]}
-                      onPress={() => setFormState((s) => ({ ...s, category: cat }))}
+                      onPress={() =>
+                        setFormState((s) => ({
+                          ...s,
+                          category: cat,
+                          type: getNextTypeForCategory(cat, s.type),
+                        }))
+                      }
                     >
                       <Text
                         style={[

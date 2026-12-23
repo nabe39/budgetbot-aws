@@ -14,7 +14,6 @@ const CATEGORY_OPTIONS = [
   'Entertainment',
   'Health',
   'Subscriptions',
-  'Housing',
   'Transfer',
   'Other'
 ];
