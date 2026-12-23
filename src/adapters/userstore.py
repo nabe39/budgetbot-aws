@@ -9,6 +9,9 @@ import json
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+import threading
+
+from pfm_rag.time_utils import today_local
 
 
 def _now() -> str:
@@ -146,7 +149,7 @@ class PostgresUserStore:
     def add_transaction(self, user_id: str, txn: dict) -> dict:
         date_val = txn.get("date") or txn.get("txn_date")
         if not date_val:
-            date_val = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            date_val = today_local().isoformat()
         description = txn.get("description", "")
         amount = float(txn.get("amount", 0.0))
         category = txn.get("category") or "Other"
@@ -477,6 +480,7 @@ class SQLiteUserStore:
     def __init__(self, db_path: str):
         import sqlite3
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self._init_schema()
 
@@ -521,20 +525,21 @@ class SQLiteUserStore:
     def add_transaction(self, user_id: str, txn: dict) -> dict:
         date_val = txn.get("date") or txn.get("txn_date")
         if not date_val:
-            date_val = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            date_val = today_local().isoformat()
         description = txn.get("description", "")
         amount = float(txn.get("amount", 0.0))
         category = txn.get("category") or "Other"
         confidence = txn.get("confidence") or "high"
         engine = txn.get("engine") or "nlp_linear_svc"
 
-        cur = self.conn.execute(
-            "INSERT INTO transactions (user_id, txn_date, description, amount, category, confidence, engine) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, date_val, description, amount, category, confidence, engine),
-        )
-        self.conn.commit()
-        inserted_id = cur.lastrowid
+        with self._lock:
+            cur = self.conn.execute(
+                "INSERT INTO transactions (user_id, txn_date, description, amount, category, confidence, engine) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user_id, date_val, description, amount, category, confidence, engine),
+            )
+            self.conn.commit()
+            inserted_id = cur.lastrowid
         txn["id"] = inserted_id
         return {
             "id": inserted_id,
@@ -551,12 +556,13 @@ class SQLiteUserStore:
             tid = int(transaction_id)
         except (ValueError, TypeError):
             return None
-        cur = self.conn.execute(
-            "SELECT id, txn_date, description, amount, category, confidence, engine, created_at, updated_at "
-            "FROM transactions WHERE user_id = ? AND id = ?",
-            (user_id, tid),
-        )
-        r = cur.fetchone()
+        with self._lock:
+            cur = self.conn.execute(
+                "SELECT id, txn_date, description, amount, category, confidence, engine, created_at, updated_at "
+                "FROM transactions WHERE user_id = ? AND id = ?",
+                (user_id, tid),
+            )
+            r = cur.fetchone()
         if not r:
             return None
         return {
@@ -595,8 +601,9 @@ class SQLiteUserStore:
             sql += " AND (LOWER(description) LIKE LOWER(?) OR LOWER(category) LIKE LOWER(?))"
             like_val = f"%{search.strip()}%"
             params.extend([like_val, like_val])
-        cur = self.conn.execute(sql, params)
-        r = cur.fetchone()
+        with self._lock:
+            cur = self.conn.execute(sql, params)
+            r = cur.fetchone()
         return int(r[0]) if r else 0
 
     def list_transactions(
@@ -635,7 +642,9 @@ class SQLiteUserStore:
         if offset is not None:
             sql += " OFFSET ?"
             params.append(offset)
-        cur = self.conn.execute(sql, params)
+        with self._lock:
+            cur = self.conn.execute(sql, params)
+            rows = cur.fetchall()
         return [
             {
                 "id": r[0],
@@ -648,7 +657,7 @@ class SQLiteUserStore:
                 "created_at": str(r[7]),
                 "updated_at": str(r[8]),
             }
-            for r in cur.fetchall()
+            for r in rows
         ]
 
     def summary(self, user_id: str, month: str | None = None) -> dict:
@@ -684,10 +693,11 @@ class SQLiteUserStore:
         expr_parts.append("updated_at = CURRENT_TIMESTAMP")
         sql = f"UPDATE transactions SET {', '.join(expr_parts)} WHERE user_id = ? AND id = ?"
         params.extend([user_id, tid])
-        cur = self.conn.execute(sql, params)
-        self.conn.commit()
-        if cur.rowcount == 0:
-            return {}
+        with self._lock:
+            cur = self.conn.execute(sql, params)
+            self.conn.commit()
+            if cur.rowcount == 0:
+                return {}
         return self.get_transaction(user_id, tid) or {}
 
     def delete_transaction(self, user_id: str, transaction_id: str | int) -> bool:
@@ -695,9 +705,10 @@ class SQLiteUserStore:
             tid = int(transaction_id)
         except (ValueError, TypeError):
             return False
-        cur = self.conn.execute("DELETE FROM transactions WHERE user_id = ? AND id = ?", (user_id, tid))
-        self.conn.commit()
-        return cur.rowcount > 0
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM transactions WHERE user_id = ? AND id = ?", (user_id, tid))
+            self.conn.commit()
+            return cur.rowcount > 0
 
     def save_category_override(
         self,
@@ -710,34 +721,36 @@ class SQLiteUserStore:
         if not prepared:
             return None
         norm_key, raw_desc, target_cat, orig_cat = prepared
-        self.conn.execute(
-            """
-            INSERT INTO user_category_overrides
-                (user_id, normalized_desc, raw_description, original_category, corrected_category, hit_count)
-            VALUES (?, ?, ?, ?, ?, 1)
-            ON CONFLICT(user_id, normalized_desc)
-            DO UPDATE SET
-                raw_description = excluded.raw_description,
-                original_category = COALESCE(excluded.original_category, user_category_overrides.original_category),
-                corrected_category = excluded.corrected_category,
-                hit_count = user_category_overrides.hit_count + 1,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (user_id, norm_key, raw_desc, orig_cat, target_cat),
-        )
-        self.conn.commit()
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO user_category_overrides
+                    (user_id, normalized_desc, raw_description, original_category, corrected_category, hit_count)
+                VALUES (?, ?, ?, ?, ?, 1)
+                ON CONFLICT(user_id, normalized_desc)
+                DO UPDATE SET
+                    raw_description = excluded.raw_description,
+                    original_category = COALESCE(excluded.original_category, user_category_overrides.original_category),
+                    corrected_category = excluded.corrected_category,
+                    hit_count = user_category_overrides.hit_count + 1,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, norm_key, raw_desc, orig_cat, target_cat),
+            )
+            self.conn.commit()
         return self.lookup_category_override(user_id, description)
 
     def lookup_category_override(self, user_id: str, description: str) -> dict | None:
         norm_key = _lookup_override_key(description)
         if not norm_key:
             return None
-        cur = self.conn.execute(
-            "SELECT id, normalized_desc, raw_description, original_category, corrected_category, hit_count, updated_at "
-            "FROM user_category_overrides WHERE user_id = ? AND normalized_desc = ?",
-            (user_id, norm_key),
-        )
-        r = cur.fetchone()
+        with self._lock:
+            cur = self.conn.execute(
+                "SELECT id, normalized_desc, raw_description, original_category, corrected_category, hit_count, updated_at "
+                "FROM user_category_overrides WHERE user_id = ? AND normalized_desc = ?",
+                (user_id, norm_key),
+            )
+            r = cur.fetchone()
         if not r:
             return None
         return {
@@ -751,11 +764,13 @@ class SQLiteUserStore:
         }
 
     def list_category_overrides(self, user_id: str) -> list[dict]:
-        cur = self.conn.execute(
-            "SELECT id, normalized_desc, raw_description, original_category, corrected_category, hit_count, updated_at "
-            "FROM user_category_overrides WHERE user_id = ? ORDER BY updated_at DESC, id DESC",
-            (user_id,),
-        )
+        with self._lock:
+            cur = self.conn.execute(
+                "SELECT id, normalized_desc, raw_description, original_category, corrected_category, hit_count, updated_at "
+                "FROM user_category_overrides WHERE user_id = ? ORDER BY updated_at DESC, id DESC",
+                (user_id,),
+            )
+            rows = cur.fetchall()
         return [
             {
                 "id": r[0],
@@ -766,7 +781,7 @@ class SQLiteUserStore:
                 "hit_count": int(r[5]),
                 "updated_at": str(r[6]),
             }
-            for r in cur.fetchall()
+            for r in rows
         ]
 
     def delete_category_override(self, user_id: str, override_id: str | int) -> bool:
@@ -774,12 +789,20 @@ class SQLiteUserStore:
             oid = int(override_id)
         except (ValueError, TypeError):
             return False
-        cur = self.conn.execute(
-            "DELETE FROM user_category_overrides WHERE user_id = ? AND id = ?",
-            (user_id, oid),
-        )
-        self.conn.commit()
-        return cur.rowcount > 0
+        with self._lock:
+            cur = self.conn.execute(
+                "DELETE FROM user_category_overrides WHERE user_id = ? AND id = ?",
+                (user_id, oid),
+            )
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
 
 
 def _aggregate(rows: list) -> dict:

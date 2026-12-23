@@ -68,6 +68,15 @@ class NormalizedQuery(BaseModel):
     is_why_query: bool = False
     what_if_cut_pct: Optional[float] = None
     use_keyword_filter: bool = False
+    is_list_query: bool = False
+    include_all_types: bool = False
+    excluded_categories: List[str] = Field(default_factory=list)
+    excluded_keywords: List[str] = Field(default_factory=list)
+    transaction_type: Optional[Literal["all", "expense", "income"]] = None
+    weekdays: Optional[List[int]] = None
+    sort_by: Optional[Literal["date_desc", "date_asc", "amount_desc", "amount_asc"]] = None
+    group_by: Optional[Literal["category", "month", "day", "merchant"]] = None
+    planner_used: bool = False
 
 
 class AnomalyReport(BaseModel):

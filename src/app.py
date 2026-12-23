@@ -1,4 +1,5 @@
 """FastAPI app for BudgetBot. Runtime-agnostic."""
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -6,6 +7,7 @@ from fastapi import FastAPI, File, Header, HTTPException, UploadFile, Depends
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from pfm_rag.adapters.providers import ProviderError
 
@@ -21,7 +23,17 @@ from src.nlp.predictor import predict_transaction
 from src import handlers
 
 
-app = FastAPI(title="BudgetBot — W7 Capstone Starter")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    yield
+    if hasattr(userstore, "close"):
+        try:
+            userstore.close()
+        except Exception:
+            pass
+
+
+app = FastAPI(title="BudgetBot — W7 Capstone Starter", lifespan=_lifespan)
 
 
 # CORS — allow frontend to live on a different origin (CloudFront / Amplify / separate ALB).
@@ -185,7 +197,8 @@ async def upload(
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
-    return handlers.handle_upload(
+    return await run_in_threadpool(
+        handlers.handle_upload,
         user_id=user_id,
         filename=file.filename or "statement.csv",
         data=data,
@@ -221,7 +234,8 @@ async def upload_batch(
             errors.append({"filename": fname, "error": "Empty file"})
             continue
 
-        res = handlers.handle_upload(
+        res = await run_in_threadpool(
+            handlers.handle_upload,
             user_id=user_id,
             filename=fname,
             data=data,

@@ -10,13 +10,19 @@ def _use_postgres() -> bool:
     return config.userstore_backend == "postgres"
 
 
+_pg_table_initialized = False
+
+
 def _get_postgres_conn():
+    global _pg_table_initialized
     import psycopg2
     if not config.userstore_postgres_url:
         raise ValueError("USERSTORE_POSTGRES_URL must be set for Postgres backend")
     conn = psycopg2.connect(config.userstore_postgres_url)
     conn.autocommit = True
-    _ensure_postgres_table(conn)
+    if not _pg_table_initialized:
+        _ensure_postgres_table(conn)
+        _pg_table_initialized = True
     return conn
 
 

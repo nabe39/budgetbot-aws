@@ -76,11 +76,14 @@ def get_user_by_username(username: str) -> Optional[dict]:
 
     # SQLite fallback
     conn = _get_sqlite_conn()
-    cur = conn.execute(
-        "SELECT id, username, full_name, password_hash, created_at FROM users WHERE username = ?",
-        (username,),
-    )
-    row = cur.fetchone()
+    try:
+        cur = conn.execute(
+            "SELECT id, username, full_name, password_hash, created_at FROM users WHERE username = ?",
+            (username,),
+        )
+        row = cur.fetchone()
+    finally:
+        conn.close()
     if not row:
         return None
     return {
@@ -121,11 +124,14 @@ def get_user_by_id(user_id: str) -> Optional[dict]:
 
     # SQLite fallback
     conn = _get_sqlite_conn()
-    cur = conn.execute(
-        "SELECT id, username, full_name, password_hash, created_at FROM users WHERE id = ?",
-        (user_id,),
-    )
-    row = cur.fetchone()
+    try:
+        cur = conn.execute(
+            "SELECT id, username, full_name, password_hash, created_at FROM users WHERE id = ?",
+            (user_id,),
+        )
+        row = cur.fetchone()
+    finally:
+        conn.close()
     if not row:
         return None
     return {
@@ -156,11 +162,14 @@ def create_user(user_id: str, username: str, full_name: str, password_hash: str)
             conn.close()
     else:
         conn = _get_sqlite_conn()
-        conn.execute(
-            "INSERT INTO users (id, username, full_name, password_hash) VALUES (?, ?, ?, ?)",
-            (user_id, username, full_name, password_hash),
-        )
-        conn.commit()
+        try:
+            conn.execute(
+                "INSERT INTO users (id, username, full_name, password_hash) VALUES (?, ?, ?, ?)",
+                (user_id, username, full_name, password_hash),
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
     return {"user_id": user_id, "username": username, "full_name": full_name}
 

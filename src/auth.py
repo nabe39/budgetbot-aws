@@ -142,12 +142,18 @@ def login_user(username: str, password: str) -> dict:
 
 def get_current_user(request: Request) -> str:
     """FastAPI dependency that extracts and validates the user_id from:
-    1. Authorization: Bearer <token>
-    2. X-User-Id header (for internal testing/backward compatibility)
+    1. Authorization: Bearer <token> (required in production)
+    2. X-User-Id header (ONLY allowed when ALLOW_INSECURE_X_USER_ID=true for internal/legacy tests)
     """
-    x_user_id = request.headers.get("X-User-Id")
-    if x_user_id:
-        return x_user_id
+    import os
+
+    allow_x_user_id = config.allow_insecure_x_user_id or os.getenv(
+        "ALLOW_INSECURE_X_USER_ID", ""
+    ).strip().lower() in ("1", "true", "yes")
+    if allow_x_user_id:
+        x_user_id = request.headers.get("X-User-Id")
+        if x_user_id:
+            return x_user_id
 
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.lower().startswith("bearer "):

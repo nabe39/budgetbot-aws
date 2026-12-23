@@ -57,8 +57,11 @@ def get_caps(user_id: str) -> dict:
 
     # SQLite
     conn = _get_sqlite_conn()
-    cur = conn.execute("SELECT category, amount FROM budget_caps WHERE user_id = ?", (user_id,))
-    return {r[0]: float(r[1]) for r in cur.fetchall()}
+    try:
+        cur = conn.execute("SELECT category, amount FROM budget_caps WHERE user_id = ?", (user_id,))
+        return {r[0]: float(r[1]) for r in cur.fetchall()}
+    finally:
+        conn.close()
 
 
 def set_cap(user_id: str, category: str, amount: float) -> dict:
@@ -81,16 +84,19 @@ def set_cap(user_id: str, category: str, amount: float) -> dict:
             conn.close()
 
     conn = _get_sqlite_conn()
-    conn.execute(
-        """
-        INSERT INTO budget_caps (user_id, category, amount, updated_at)
-        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(user_id, category)
-        DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP;
-        """,
-        (user_id, category, float(amount)),
-    )
-    conn.commit()
+    try:
+        conn.execute(
+            """
+            INSERT INTO budget_caps (user_id, category, amount, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id, category)
+            DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP;
+            """,
+            (user_id, category, float(amount)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     return get_caps(user_id)
 
 
@@ -106,7 +112,10 @@ def delete_cap(user_id: str, category: str) -> dict:
             conn.close()
 
     conn = _get_sqlite_conn()
-    conn.execute("DELETE FROM budget_caps WHERE user_id = ? AND category = ?", (user_id, category))
-    conn.commit()
+    try:
+        conn.execute("DELETE FROM budget_caps WHERE user_id = ? AND category = ?", (user_id, category))
+        conn.commit()
+    finally:
+        conn.close()
     return get_caps(user_id)
 
