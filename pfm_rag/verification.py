@@ -84,6 +84,15 @@ class FaithfulnessVerifier:
             found.append(float(amt))
         sanitized = re.sub(explicit_curr_pattern, " ", sanitized, flags=re.IGNORECASE)
 
+        # 5b. Transaction / item counts (catches small-integer hallucinations like '3 giao dịch' vs 47)
+        count_pattern = (
+            r"(?<!\d)(\d{1,4})\s*(?:giao\s*dịch|giao\s*dich|khoản\s*chi|khoan\s*chi|"
+            r"khoản\s*thu|khoan\s*thu|transactions?|txns?)\b"
+        )
+        for cnt in re.findall(count_pattern, sanitized, re.IGNORECASE):
+            found.append(float(cnt))
+        sanitized = re.sub(count_pattern, " ", sanitized, flags=re.IGNORECASE)
+
         # 6. Plain integers (>= 4 digits), excluding bare calendar years (1900-2100)
         for pi in re.findall(r"\b\d{4,}\b", sanitized):
             val = float(pi)
@@ -164,8 +173,13 @@ class FaithfulnessVerifier:
         discrepancies: List[str] = []
 
         for num in extracted_numbers:
-            # Check for close match (within 1% or delta <= 1 to handle rounding)
-            is_matched = any(abs(num - fact) <= max(1.0, 0.01 * abs(fact)) for fact in known_facts)
+            # Strict tolerance for small integer counts (< 100) so '41 giao dịch' vs '42' or '3' vs '47' is caught;
+            # Keep 1% / >=1.0 tolerance for monetary amounts and percentages.
+            is_small_int = abs(num) < 100.0 and float(num).is_integer()
+            if is_small_int:
+                is_matched = any(abs(num - fact) <= 0.5 for fact in known_facts)
+            else:
+                is_matched = any(abs(num - fact) <= max(1.0, 0.01 * abs(fact)) for fact in known_facts)
             if is_matched:
                 verified_count += 1
             else:

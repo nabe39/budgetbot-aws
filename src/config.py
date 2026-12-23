@@ -40,12 +40,14 @@ class Config:
     userstore_sqlite_path: str = _env("USERSTORE_SQLITE_PATH", "./_data/transactions.db")
 
     default_user_id: str = _env("DEFAULT_USER_ID", "test-user-001")
+    app_timezone: str = _env("APP_TIMEZONE", "Asia/Ho_Chi_Minh")
     log_level: str = _env("LOG_LEVEL", "INFO")
 
 
     # Frontend serving (opt-out so backend can be pure API for split deploys)
     serve_frontend: bool = _env("SERVE_FRONTEND", "true").lower() == "true"
     cors_origins: str = _env("CORS_ORIGINS", "*")
+    allow_insecure_x_user_id: bool = _env("ALLOW_INSECURE_X_USER_ID", "false").strip().lower() in ("1", "true", "yes")
     jwt_secret: str = _env("JWT_SECRET", "budgetbot-secure-jwt-secret-key-32bytes-auth-token")
     jwt_algorithm: str = _env("JWT_ALGORITHM", "HS256")
     jwt_exp_minutes: int = int(_env("JWT_EXP_MINUTES", "60"))
@@ -62,6 +64,9 @@ class Config:
     rag_llm_streaming: bool = _env_any(("PFM_RAG_LLM_STREAMING", "RAG_LLM_STREAMING"), "true").strip().lower() not in ("0", "false", "no")
     rag_llm_max_tokens: str = _env_any(("PFM_RAG_LLM_MAX_TOKENS", "RAG_LLM_MAX_TOKENS"), "")
     rag_llm_enable_thinking: str = _env_any(("PFM_RAG_LLM_ENABLE_THINKING", "RAG_LLM_ENABLE_THINKING"), "")
+    rag_llm_max_retries: str = _env_any(("PFM_RAG_LLM_MAX_RETRIES", "RAG_LLM_MAX_RETRIES"), "")
+    rag_llm_fallback_models: str = _env_any(("PFM_RAG_LLM_FALLBACK_MODELS", "RAG_LLM_FALLBACK_MODELS"), "")
+    rag_llm_error_fallback: bool = _env_any(("PFM_RAG_LLM_ERROR_FALLBACK", "RAG_LLM_ERROR_FALLBACK"), "false").strip().lower() in ("1", "true", "yes")
     gemini_api_key: str = _env_any(("GEMINI_API_KEY", "GOOGLE_API_KEY"), "")
     ollama_base_url: str = _env("OLLAMA_BASE_URL", "")
     rag_embedding_base_url: str = _env_any(("PFM_RAG_EMBEDDING_BASE_URL", "RAG_EMBEDDING_BASE_URL"), "")

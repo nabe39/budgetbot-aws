@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
+from pfm_rag.time_utils import today_local
 from src.adapters.statement_parser import normalize_date, parse_vietnamese_amount
 from src.config import config
 
@@ -45,6 +46,7 @@ STANDARD_CATEGORIES = (
 )
 _CATEGORY_MAP = {c.lower(): c for c in STANDARD_CATEGORIES}
 _THINK_BLOCK_RE = re.compile(r"<(?:think|thought)>.*?</(?:think|thought)>", re.DOTALL | re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"<(?:think|thought)>.*$", re.DOTALL | re.IGNORECASE)
 
 RECEIPT_SYSTEM_PROMPT = """You are a precise Vietnamese personal finance document parser for BudgetBot.
 Extract transaction(s) from the provided receipt image, bank transfer screenshot, or bank statement text/page.
@@ -241,7 +243,8 @@ def render_pdf_pages_to_data_uris(
 
 
 def _clean_json_text(raw_text: str) -> str:
-    text = _THINK_BLOCK_RE.sub("", raw_text or "").strip()
+    text = _THINK_BLOCK_RE.sub("", raw_text or "")
+    text = _UNCLOSED_THINK_RE.sub("", text).strip()
     if "```" in text:
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
     return text
@@ -290,7 +293,7 @@ def normalize_extracted_payload(
     fallback_filename: str = "",
 ) -> list[dict[str, Any]]:
     """Convert raw ExtractionPayload into normalized transaction dicts ready for BudgetBot."""
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = today_local().isoformat()
     doc_type = (payload.doc_type or "receipt").strip().lower()
     merchant = (payload.merchant or "").strip()
 
@@ -430,11 +433,26 @@ class VisionReceiptExtractor:
             logger.debug("Could not auto-detect active Vision model from %s/models: %s", self.base_url, exc)
         return "default"
 
-    def _call_vision_llm(self, image_data_uri: str, user_prompt: str) -> str:
+    def _create_completion(self, **kwargs: Any) -> Any:
         client = self._get_client()
+        raw_thinking = (getattr(config, "rag_llm_enable_thinking", "") or "").strip().lower()
+        if raw_thinking in ("0", "false", "no"):
+            req_kwargs = dict(kwargs)
+            req_kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+            try:
+                return client.chat.completions.create(**req_kwargs)
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "extra_body" in msg or "chat_template_kwargs" in msg or "400" in msg or "422" in msg:
+                    logger.debug("Vision endpoint rejected chat_template_kwargs; retrying without extra_body: %s", exc)
+                    return client.chat.completions.create(**kwargs)
+                raise
+        return client.chat.completions.create(**kwargs)
+
+    def _call_vision_llm(self, image_data_uri: str, user_prompt: str) -> str:
         target_model = self._resolve_model()
         try:
-            res = client.chat.completions.create(
+            res = self._create_completion(
                 model=target_model,
                 temperature=0.1,
                 messages=[
@@ -456,7 +474,6 @@ class VisionReceiptExtractor:
             raise ReceiptExtractionError(f"Lỗi khi gọi Vision LLM ({target_model}): {exc}") from exc
 
     def _call_text_llm(self, text: str, filename: str) -> str:
-        client = self._get_client()
         target_model = self._resolve_model()
         prompt = (
             f"Filename: {filename}\n"
@@ -465,7 +482,7 @@ class VisionReceiptExtractor:
             f"--- DOCUMENT TEXT ---\n{text[:24000]}"
         )
         try:
-            res = client.chat.completions.create(
+            res = self._create_completion(
                 model=target_model,
                 temperature=0.1,
                 messages=[

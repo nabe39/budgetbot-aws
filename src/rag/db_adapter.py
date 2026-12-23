@@ -6,6 +6,7 @@ from datetime import date, datetime
 import threading
 from typing import Any, Dict, List, Optional
 
+from pfm_rag.time_utils import now_local_naive
 from pfm_rag.adapters.db import (
     DatabaseAdapter,
     aggregate_transactions_metrics,
@@ -39,7 +40,10 @@ def parse_txn_date(raw: Any) -> datetime:
     try:
         return datetime.fromisoformat(text).replace(tzinfo=None)
     except ValueError:
-        return datetime.now()
+        import logging
+
+        logging.getLogger(__name__).warning("Invalid transaction date %r; defaulting to local now.", raw)
+        return now_local_naive()
 
 
 class BudgetBotDatabaseAdapter(DatabaseAdapter):
@@ -55,7 +59,11 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
     @staticmethod
     def row_to_transaction(user_id: str, row: Dict[str, Any]) -> Transaction:
         """Maps a BudgetBot userstore row dict to a canonical pfm_rag Transaction."""
-        raw_amount = float(row.get("amount", 0.0))
+        raw_val = row.get("amount")
+        try:
+            raw_amount = float(raw_val) if raw_val is not None else 0.0
+        except (TypeError, ValueError):
+            raw_amount = 0.0
         category = canonicalize_category(row.get("category"))
         is_income = (category == "Income") or (raw_amount > 0)
         tx_date = parse_txn_date(row.get("date") or row.get("txn_date"))
@@ -142,10 +150,13 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
         keywords: Optional[List[str]] = None,
+        excluded_categories: Optional[List[str]] = None,
+        excluded_keywords: Optional[List[str]] = None,
         transaction_ids: Optional[List[str]] = None,
         min_amount: Optional[float] = None,
         max_amount: Optional[float] = None,
         day_type: Optional[str] = None,
+        weekdays: Optional[List[int]] = None,
         order_by: Optional[str] = None,
         limit: Optional[int] = None,
         expenses_only: bool = False,
@@ -166,10 +177,13 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         return filter_transactions(
             txs,
             keywords=keywords,
+            excluded_categories=excluded_categories,
+            excluded_keywords=excluded_keywords,
             transaction_ids=transaction_ids,
             min_amount=min_amount,
             max_amount=max_amount,
             day_type=day_type,
+            weekdays=weekdays,
             order_by=order_by,
             limit=limit,
             expenses_only=expenses_only,
@@ -294,10 +308,13 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         category: Optional[str] = None,
         categories: Optional[List[str]] = None,
         keywords: Optional[List[str]] = None,
+        excluded_categories: Optional[List[str]] = None,
+        excluded_keywords: Optional[List[str]] = None,
         transaction_ids: Optional[List[str]] = None,
         min_amount: Optional[float] = None,
         max_amount: Optional[float] = None,
         day_type: Optional[str] = None,
+        weekdays: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
         """
         Computes exact verified financial metrics across mapped transactions,
@@ -308,11 +325,14 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         return aggregate_transactions_metrics(
             period_txs,
             target_cats=target_cats,
+            excluded_categories=excluded_categories,
             keywords=keywords,
+            excluded_keywords=excluded_keywords,
             transaction_ids=transaction_ids,
             min_amount=min_amount,
             max_amount=max_amount,
             day_type=day_type,
+            weekdays=weekdays,
         )
 
     def delete_transaction(self, user_id: str, transaction_id: str) -> bool:

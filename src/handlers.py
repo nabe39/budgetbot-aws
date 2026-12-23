@@ -8,6 +8,14 @@ from src.adapters.statement_parser import parse_statement
 
 logger = logging.getLogger(__name__)
 _local_jobs = {}
+_MAX_LOCAL_JOBS = 200
+
+
+def _store_local_job(job_id: str, payload: dict) -> None:
+    _local_jobs[job_id] = payload
+    while len(_local_jobs) > _MAX_LOCAL_JOBS:
+        oldest_key = next(iter(_local_jobs))
+        _local_jobs.pop(oldest_key, None)
 
 
 def _parse_csv(data: bytes) -> list:
@@ -114,15 +122,16 @@ def handle_upload(
             extracted = extractor.extract_from_file(filename, data)
         except ReceiptExtractionError as exc:
             err_msg = str(exc)
-            _local_jobs[job_id] = {
+            _store_local_job(job_id, {
                 "job_id": job_id,
+                "user_id": user_id,
                 "status": "FAILED",
                 "filename": filename,
                 "created_at": now,
                 "completed_at": datetime.now(timezone.utc).isoformat(),
                 "error": err_msg,
                 "error_message": err_msg,
-            }
+            })
             return {
                 "job_id": job_id,
                 "filename": filename,
@@ -137,15 +146,16 @@ def handle_upload(
         rows = extracted.get("transactions") or []
         if not rows:
             err_msg = "Không tìm thấy giao dịch nào trong tệp ảnh/PDF này. Vui lòng thử ảnh rõ nét hơn."
-            _local_jobs[job_id] = {
+            _store_local_job(job_id, {
                 "job_id": job_id,
+                "user_id": user_id,
                 "status": "FAILED",
                 "filename": filename,
                 "created_at": now,
                 "completed_at": datetime.now(timezone.utc).isoformat(),
                 "error": err_msg,
                 "error_message": err_msg,
-            }
+            })
             return {
                 "job_id": job_id,
                 "filename": filename,
@@ -269,9 +279,10 @@ def handle_upload(
     if rag_service is not None and inserted_txns:
         rag_service.sync_after_batch(user_id, inserted_txns)
 
-    # Store completed job status locally
-    _local_jobs[job_id] = {
+    # Store completed job status locally (bounded + scoped to user_id)
+    _store_local_job(job_id, {
         "job_id": job_id,
+        "user_id": user_id,
         "status": "COMPLETED",
         "filename": filename,
         "created_at": now,
@@ -281,7 +292,7 @@ def handle_upload(
         "needs_review": needs_review,
         "all_transactions": all_transactions,
         "sample_categorized": samples,
-    }
+    })
 
     return {
         "job_id": job_id,
@@ -300,9 +311,9 @@ def handle_upload(
 
 
 def handle_upload_status(user_id: str, job_id: str, userstore) -> dict:
-    """Check the status of a local upload job."""
+    """Check the status of a local upload job (enforces per-user ownership)."""
     job = _local_jobs.get(job_id)
-    if not job:
+    if not job or job.get("user_id") != user_id:
         return {"status": "NOT_FOUND", "job_id": job_id}
     return job
 
@@ -339,7 +350,8 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
     if hasattr(userstore, "list_transactions"):
         try:
             period_txns = userstore.list_transactions(user_id=user_id, month=month) or []
-        except Exception:
+        except Exception as exc:
+            logger.warning("handle_summary could not list period transactions for user '%s': %s", user_id, exc)
             period_txns = []
 
     total_income = 0.0
@@ -350,7 +362,7 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
         # contribute '+' to total_income and '-' to total_expense without cancelling out.
         for t in period_txns:
             canonical = CATEGORY_CANONICAL.get(str(t.get("category", "")).strip().lower(), "Other")
-            amt = float(t.get("amount", 0.0))
+            amt = float(t.get("amount") or 0.0)
             if canonical == "Income" or amt > 0:
                 total_income += abs(amt)
             elif amt < 0:
@@ -442,7 +454,8 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
                 "expense": exp,
                 "net": round(inc - exp, 2),
             })
-    except Exception:
+    except Exception as exc:
+        logger.warning("handle_summary could not compute monthly trends for user '%s': %s", user_id, exc)
         monthly_trends = []
 
     return {
@@ -581,7 +594,9 @@ def _extract_txn_parts(
     if not msg:
         return {"date": None, "explicit_date": None, "description": "", "amount": None, "explicit_sign": None}
 
-    today = datetime.date.today()
+    from pfm_rag.time_utils import today_local
+
+    today = today_local()
     explicit_date: Optional[str] = None
     date_iso = fallback_date or (today.isoformat() if default_today else None)
 
@@ -1159,10 +1174,11 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
     """Generate budget insights based on the user's spending data, income, caps, forecast, and goals."""
     from datetime import datetime, timezone
     import json
+    from pfm_rag.time_utils import now_local_aware
     from src.adapters import caps as caps_store, goals as goals_store
     from src import advisor
 
-    now = datetime.now(timezone.utc)
+    now = now_local_aware()
     current_month_str = now.strftime("%Y-%m")
     if now.month == 1:
         prev_month_str = f"{now.year - 1}-12"

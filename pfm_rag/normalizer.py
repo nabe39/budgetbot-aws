@@ -12,6 +12,7 @@ import unicodedata
 from typing import Dict, List, Optional, Tuple
 
 from pfm_rag.schema import NormalizedQuery, TemporalScope
+from pfm_rag.time_utils import now_local_naive
 
 
 def strip_vietnamese_diacritics(text: str) -> str:
@@ -336,16 +337,39 @@ _SUPERLATIVE_KEYWORDS = ["lớn nhất", "cao nhất", "nhiều nhất", "đắt
 
 _METRIC_KEYWORDS = [
     "bao nhiêu",
+    "bao nhieu",
     "tổng",
+    "tong",
     "hết",
     "mất",
     "chi bao nhiêu",
+    "chi bao nhieu",
     "tốn bao nhiêu",
+    "ton bao nhieu",
     "mấy chuyến",
+    "may chuyen",
     "bao nhiêu lần",
+    "bao nhieu lan",
+    "số giao dịch",
+    "so giao dich",
+    "số lượng",
+    "so luong",
+    "bao nhiêu giao dịch",
+    "bao nhieu giao dich",
+    "mấy giao dịch",
+    "may giao dich",
+    "liệt kê",
+    "liet ke",
+    "danh sách",
+    "danh sach",
+    "giao dịch nào",
+    "giao dich nao",
     "thống kê",
+    "thong ke",
     "hạn mức",
+    "han muc",
     "ngân sách",
+    "ngan sach",
     "how much",
     "how many",
     "total",
@@ -357,6 +381,48 @@ _METRIC_KEYWORDS = [
     "cap",
     "limit",
     "top ",
+]
+
+_LIST_QUERY_KEYWORDS = [
+    "so giao dich",
+    "so luong giao dich",
+    "bao nhieu giao dich",
+    "may giao dich",
+    "liet ke",
+    "danh sach",
+    "tat ca giao dich",
+    "toan bo giao dich",
+    "cac giao dich",
+    "nhung giao dich",
+    "giao dich nao",
+    "list transactions",
+    "all transactions",
+    "how many transactions",
+    "number of transactions",
+    "transaction count",
+    "show transactions",
+]
+
+_EXPENSE_ONLY_LIST_CUES = [
+    "khoan chi",
+    "chi tieu",
+    "da chi",
+    "giao dich chi",
+    "chi ra",
+    "expense",
+    "expenses",
+    "spending",
+    "spent",
+]
+
+_INCOME_ONLY_LIST_CUES = [
+    "khoan thu",
+    "thu nhap",
+    "giao dich thu",
+    "tien vao",
+    "luong",
+    "income",
+    "salary",
 ]
 
 # Known merchant / brand tokens for exact + diacritic-insensitive SQL lookup.
@@ -774,8 +840,8 @@ class VietnameseNormalizer:
 
     @property
     def reference_time(self) -> datetime:
-        """Returns the fixed reference time if configured, otherwise the live current time."""
-        return self._fixed_reference_time or datetime.now()
+        """Returns the fixed reference time if configured, otherwise the live local time (APP_TIMEZONE)."""
+        return self._fixed_reference_time or now_local_naive()
 
     def parse_temporal_scopes_with_meta(
         self,
@@ -783,6 +849,7 @@ class VietnameseNormalizer:
         now: Optional[datetime] = None,
     ) -> Tuple[List[TemporalScope], bool]:
         q = query.lower()
+        q_ascii = strip_vietnamese_diacritics(query)
         ref = now or self.reference_time
         scopes: List[TemporalScope] = []
 
@@ -790,11 +857,11 @@ class VietnameseNormalizer:
             if not any(sc.period_key == scope.period_key for sc in scopes):
                 scopes.append(scope)
 
-        # 1. Multi-month rolling windows: "3 tháng gần nhất", "last 3 months", "past 2 months"
+        # 1. Multi-month rolling windows: "3 tháng gần nhất", "3 thang gan day", "last 3 months"
         multi_month_match = re.search(
-            r"\b(\d{1,2})\s*tháng\s*(?:gần nhất|gần đây|vừa qua|qua)\b", q
+            r"\b(\d{1,2})\s*thang\s*(?:gan nhat|gan day|vua qua|qua)\b", q_ascii
         )
-        en_multi_month_match = re.search(r"\b(?:last|past)\s+(\d{1,2})\s+months?\b", q)
+        en_multi_month_match = re.search(r"\b(?:last|past)\s+(\d{1,2})\s+months?\b", q_ascii)
         active_multi_match = multi_month_match or en_multi_month_match
         matched_multi_month = False
         if active_multi_match:
@@ -802,12 +869,12 @@ class VietnameseNormalizer:
             if 2 <= n_months <= 24:
                 matched_multi_month = True
                 wants_breakdown = any(
-                    kw in q
+                    kw in q_ascii
                     for kw in [
-                        "so sánh",
-                        "xu hướng",
-                        "từng tháng",
-                        "qua các tháng",
+                        "so sanh",
+                        "xu huong",
+                        "tung thang",
+                        "qua cac thang",
                         "compare",
                         "trend",
                         "monthly",
@@ -840,8 +907,8 @@ class VietnameseNormalizer:
                         )
                     )
 
-        # 2. Explicit quarters: "quý 2/2026", "quý 1", "q2/2026"
-        quarter_matches = re.findall(r"\b(?:quý|q)\s*([1-4])(?:[\/\-](\d{4}))?\b", q)
+        # 2. Explicit quarters: "quý 2/2026", "quy 1", "q2/2026"
+        quarter_matches = re.findall(r"\b(?:quy|q)\s*([1-4])(?:[\/\-](\d{4}))?\b", q_ascii)
         for q_str, y_str in quarter_matches:
             q_num = int(q_str)
             year = int(y_str) if y_str else ref.year
@@ -855,9 +922,9 @@ class VietnameseNormalizer:
                 )
             )
 
-        # Relative quarters: "quý này", "quý trước"
+        # Relative quarters: "quý này", "quý trước" (accent-insensitive)
         curr_q = (ref.month - 1) // 3 + 1
-        if "quý này" in q or "quý hiện tại" in q or "this quarter" in q:
+        if "quy nay" in q_ascii or "quy hien tai" in q_ascii or "this quarter" in q_ascii:
             s, e = get_quarter_range(ref.year, curr_q)
             _add_scope(
                 TemporalScope(
@@ -867,7 +934,7 @@ class VietnameseNormalizer:
                     period_key=f"{ref.year}-Q{curr_q}",
                 )
             )
-        if "quý trước" in q or "quý vừa rồi" in q or "last quarter" in q or "previous quarter" in q:
+        if "quy truoc" in q_ascii or "quy vua roi" in q_ascii or "last quarter" in q_ascii or "previous quarter" in q_ascii:
             prev_q = 4 if curr_q == 1 else curr_q - 1
             prev_q_y = ref.year - 1 if curr_q == 1 else ref.year
             s, e = get_quarter_range(prev_q_y, prev_q)
@@ -880,14 +947,14 @@ class VietnameseNormalizer:
                 )
             )
 
-        # 3. Explicit months: "tháng 5/2026", "t4", bare "2026-05", bare "05/2026", English month names
-        pattern_month_year = re.findall(r"\b(?:tháng|t)\s*(\d{1,2})(?:[\/\-](\d{4}))?\b", q)
+        # 3. Explicit months: "tháng 5/2026", "thang 5", "t4", bare "2026-05", bare "05/2026", English month names
+        pattern_month_year = re.findall(r"\b(?:thang|t)\s*(\d{1,2})(?:[\/\-](\d{4}))?\b", q_ascii)
         if pattern_month_year:
             for m_str, y_str in pattern_month_year:
                 month = int(m_str)
                 if 1 <= month <= 12:
                     year = int(y_str) if y_str else ref.year
-                    if f"tháng {m_str}" in q or f"tháng {month}" in q or f"t{m_str}" in q:
+                    if f"thang {m_str}" in q_ascii or f"thang {month}" in q_ascii or f"t{m_str}" in q_ascii:
                         s, e = get_month_range(year, month)
                         _add_scope(
                             TemporalScope(
@@ -899,7 +966,7 @@ class VietnameseNormalizer:
                         )
 
         # Mask full dates and quarter strings before matching bare YYYY-MM / MM/YYYY
-        q_bare = re.sub(r"\b(?:quý|q)\s*[1-4](?:[\/\-]\d{4})?\b", " ", q)
+        q_bare = re.sub(r"\b(?:quy|q)\s*[1-4](?:[\/\-]\d{4})?\b", " ", q_ascii)
         q_bare = re.sub(r"\b\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}\b", " ", q_bare)
         q_bare = re.sub(r"\b\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}\b", " ", q_bare)
 
@@ -957,12 +1024,18 @@ class VietnameseNormalizer:
                 )
             )
 
-        # 4. Relative month terms (skip "tháng qua" if already consumed by "N tháng qua")
+        # 4. Relative month terms (accent-insensitive; skip "thang qua" if already consumed by "N thang qua")
+        has_explicit_month_number = bool(pattern_month_year) or bool(re.search(r"\b(?:trong|cua)\s+thang\s+(?:truoc|vua|qua|\d)", q_ascii))
         if (
-            "tháng này" in q
-            or "tháng hiện tại" in q
-            or "this month" in q
-            or "current month" in q
+            "thang nay" in q_ascii
+            or "thang hien tai" in q_ascii
+            or "this month" in q_ascii
+            or "current month" in q_ascii
+            or (
+                not scopes
+                and not has_explicit_month_number
+                and re.search(r"\b(?:trong|cua)\s+thang\b", q_ascii)
+            )
         ):
             s, e = get_month_range(ref.year, ref.month)
             _add_scope(
@@ -975,11 +1048,11 @@ class VietnameseNormalizer:
             )
 
         has_prev_month = (
-            "tháng trước" in q
-            or "tháng vừa rồi" in q
-            or ("tháng qua" in q and not matched_multi_month)
-            or "last month" in q
-            or "previous month" in q
+            "thang truoc" in q_ascii
+            or "thang vua roi" in q_ascii
+            or ("thang qua" in q_ascii and not matched_multi_month)
+            or "last month" in q_ascii
+            or "previous month" in q_ascii
         )
         if has_prev_month:
             prev_y, prev_m = _shift_months(ref.year, ref.month, -1)
@@ -993,8 +1066,8 @@ class VietnameseNormalizer:
                 )
             )
 
-        # 5. Relative week terms
-        if "tuần này" in q or "this week" in q or "current week" in q:
+        # 5. Relative week terms (accent-insensitive)
+        if "tuan nay" in q_ascii or "this week" in q_ascii or "current week" in q_ascii:
             start_of_week = ref - timedelta(days=ref.weekday())
             start_of_week = datetime(start_of_week.year, start_of_week.month, start_of_week.day, 0, 0, 0)
             end_of_week = start_of_week + timedelta(days=7) - timedelta(microseconds=1)
@@ -1007,7 +1080,7 @@ class VietnameseNormalizer:
                 )
             )
 
-        if "tuần trước" in q or "tuần rồi" in q or "last week" in q or "previous week" in q:
+        if "tuan truoc" in q_ascii or "tuan roi" in q_ascii or "last week" in q_ascii or "previous week" in q_ascii:
             start_of_week = ref - timedelta(days=ref.weekday() + 7)
             start_of_week = datetime(start_of_week.year, start_of_week.month, start_of_week.day, 0, 0, 0)
             end_of_week = start_of_week + timedelta(days=7) - timedelta(microseconds=1)
@@ -1020,8 +1093,8 @@ class VietnameseNormalizer:
                 )
             )
 
-        # 6. Relative day terms: "hôm nay", "hôm qua", "today", "yesterday"
-        if "hôm nay" in q or re.search(r"\btoday\b", q):
+        # 6. Relative day terms: "hôm nay", "hôm qua", "today", "yesterday" (accent-insensitive)
+        if "hom nay" in q_ascii or re.search(r"\btoday\b", q_ascii):
             day_start = datetime(ref.year, ref.month, ref.day, 0, 0, 0)
             day_end = day_start + timedelta(days=1) - timedelta(microseconds=1)
             _add_scope(
@@ -1033,7 +1106,7 @@ class VietnameseNormalizer:
                 )
             )
 
-        if "hôm qua" in q or re.search(r"\byesterday\b", q):
+        if "hom qua" in q_ascii or re.search(r"\byesterday\b", q_ascii):
             yest = ref - timedelta(days=1)
             day_start = datetime(yest.year, yest.month, yest.day, 0, 0, 0)
             day_end = day_start + timedelta(days=1) - timedelta(microseconds=1)
@@ -1048,7 +1121,7 @@ class VietnameseNormalizer:
 
         # 7. Yearly scopes (only if no narrower month/quarter/day scope already matched)
         if not scopes:
-            if "năm nay" in q or "năm hiện tại" in q or "this year" in q:
+            if "nam nay" in q_ascii or "nam hien tai" in q_ascii or "this year" in q_ascii:
                 s, e = get_year_range(ref.year)
                 _add_scope(
                     TemporalScope(
@@ -1058,7 +1131,7 @@ class VietnameseNormalizer:
                         period_key=str(ref.year),
                     )
                 )
-            if "năm ngoái" in q or "năm trước" in q or "last year" in q or "previous year" in q:
+            if "nam ngoai" in q_ascii or "nam truoc" in q_ascii or "last year" in q_ascii or "previous year" in q_ascii:
                 s, e = get_year_range(ref.year - 1)
                 _add_scope(
                     TemporalScope(
@@ -1068,7 +1141,7 @@ class VietnameseNormalizer:
                         period_key=str(ref.year - 1),
                     )
                 )
-            for y_str in re.findall(r"\b(?:năm|in)\s+(\d{4})\b", q):
+            for y_str in re.findall(r"\b(?:nam|in)\s+(\d{4})\b", q_ascii):
                 yr = int(y_str)
                 if 1990 <= yr <= 2100:
                     s, e = get_year_range(yr)
@@ -1083,18 +1156,15 @@ class VietnameseNormalizer:
 
         # 8. Explicit all-time scope when no narrower scope matched
         if not scopes and any(
-            kw in q
+            kw in q_ascii
             for kw in (
                 "all time",
                 "all-time",
-                "toàn bộ",
                 "toan bo",
-                "tất cả các tháng",
                 "tat ca cac thang",
-                "từ trước đến nay",
                 "tu truoc den nay",
             )
-        ):
+        ) and not re.search(r"\b(?:toan bo|tat ca)\s+giao\s+dich\b", q_ascii):
             _add_scope(
                 TemporalScope(
                     start_date=datetime(2000, 1, 1, 0, 0, 0),
@@ -1128,14 +1198,90 @@ class VietnameseNormalizer:
         scopes, _ = self.parse_temporal_scopes_with_meta(query, now=now)
         return scopes
 
-    def extract_categories(self, query: str) -> List[str]:
+    def extract_categories_with_exclusions(self, query: str) -> Tuple[List[str], List[str]]:
+        """Extracts (included_categories, excluded_categories), honoring VN/EN negation phrases."""
         q = query.lower()
-        matched: List[str] = []
+        # Mask non-category phrases that contain category alias substrings (e.g., "danh sách" -> "sách")
+        q_masked = re.sub(r"\bdanh\s+s[aá]ch\b", " ", q)
+        q_ascii = strip_vietnamese_diacritics(q_masked)
+
+        neg_preamble = (
+            r"(?:^|\s)(?:khong\s+nam\s+trong|ko\s+nam\s+trong|k\s+nam\s+trong|"
+            r"khong\s+thuoc|ko\s+thuoc|k\s+thuoc|"
+            r"khong\s+phai|ko\s+phai|"
+            r"ngoai\s+tru|ngoai|"
+            r"tru\s+ra|tru|"
+            r"khong|ko|"
+            r"not\s+in|other\s+than|excluding|exclude|except|without)"
+            r"(?:\s+(?:cac|nhung|the|muc|danh\s+muc|nhom|loai|category|categories))*\s*$"
+        )
+
+        included: List[str] = []
+        excluded: List[str] = []
         for alias, canonical in self.category_aliases.items():
-            if re.search(r"\b" + re.escape(alias) + r"\b", q):
-                if canonical not in matched:
-                    matched.append(canonical)
-        return matched
+            alias_low = alias.lower()
+            alias_ascii = strip_vietnamese_diacritics(alias_low)
+            match_spans: List[Tuple[int, int]] = []
+            for m in re.finditer(r"\b" + re.escape(alias_low) + r"\b", q_masked):
+                match_spans.append((m.start(), m.end()))
+            if not match_spans:
+                if (
+                    (" " in alias_ascii and len(alias_ascii) >= 5)
+                    or len(alias_ascii) >= 4
+                ) and alias_ascii not in ("sach", "nhau", "xang", "diem", "luot", "tien", "ngan", "tiet"):
+                    for m in re.finditer(r"\b" + re.escape(alias_ascii) + r"\b", q_ascii):
+                        match_spans.append((m.start(), m.end()))
+            if not match_spans:
+                continue
+
+            # Determine if ANY match of this alias is immediately preceded by a negation preamble
+            is_negated = False
+            for start_idx, _end_idx in match_spans:
+                # Inspect up to 50 chars before the match in normalized ASCII space
+                prefix_raw = q_masked[max(0, start_idx - 55) : start_idx]
+                prefix_ascii = strip_vietnamese_diacritics(prefix_raw)
+                # Ensure prefix wasn't matched against q_ascii indices
+                if len(q_ascii) == len(q_masked):
+                    prefix_check = q_ascii[max(0, start_idx - 55) : start_idx]
+                else:
+                    prefix_check = prefix_ascii
+                if re.search(neg_preamble, prefix_check):
+                    is_negated = True
+                    break
+
+            if is_negated:
+                if canonical not in excluded:
+                    excluded.append(canonical)
+            elif canonical not in included:
+                included.append(canonical)
+
+        included = [c for c in included if c not in excluded]
+        return included, excluded
+
+    def extract_categories(self, query: str) -> List[str]:
+        included, _excluded = self.extract_categories_with_exclusions(query)
+        return included
+
+    def extract_list_intent(self, query: str, target_categories: List[str]) -> Tuple[bool, bool]:
+        """Detects listing/counting queries and whether both expenses and income should be included."""
+        q_ascii = strip_vietnamese_diacritics(query)
+        list_regex_patterns = (
+            r"\b(?:list|show|display|get)\b(?:\s+\w+){0,4}\s+\b(?:transactions?|expenses?|items?|records?|spending)\b",
+            r"\ball\b(?:\s+\w+){0,3}\s+\b(?:transactions?|expenses?)\b",
+            r"\b(?:how\s+many|number\s+of|count\s+of)\b(?:\s+\w+){0,3}\s+\b(?:transactions?|expenses?)\b",
+            r"\b(?:liet\s+ke|danh\s+sach|hien\s+thi|xem\s+tat\s+ca)\b",
+        )
+        is_list = self._has_keyword(q_ascii, _LIST_QUERY_KEYWORDS) or any(
+            re.search(pat, q_ascii) for pat in list_regex_patterns
+        )
+        if not is_list:
+            return False, False
+        if target_categories:
+            return True, False
+        only_expense = self._has_keyword(q_ascii, _EXPENSE_ONLY_LIST_CUES)
+        only_income = self._has_keyword(q_ascii, _INCOME_ONLY_LIST_CUES)
+        include_all = not (only_expense or only_income)
+        return True, include_all
 
     @staticmethod
     def _has_keyword(q: str, keywords: List[str]) -> bool:
@@ -1349,6 +1495,7 @@ class VietnameseNormalizer:
         day_type: Optional[str] = None,
         advisor_intent: Optional[str] = None,
         top_n: Optional[int] = None,
+        is_list_query: bool = False,
     ) -> Tuple[str, bool]:
         """
         Intent precedence (first match wins):
@@ -1393,13 +1540,14 @@ class VietnameseNormalizer:
         if self._has_keyword(q_cmp, _COMPARATIVE_KEYWORDS):
             return "comparison", True
 
-        if top_n is not None:
+        if top_n is not None or is_list_query:
             return "metric_lookup", False
 
         if self._has_keyword(q, _SUPERLATIVE_KEYWORDS):
             return "anomaly_check", False
 
-        if self._has_keyword(q, _METRIC_KEYWORDS):
+        q_ascii = strip_vietnamese_diacritics(q)
+        if self._has_keyword(q, _METRIC_KEYWORDS) or self._has_keyword(q_ascii, _METRIC_KEYWORDS):
             return "metric_lookup", False
 
         return "semantic_search", False
@@ -1407,7 +1555,7 @@ class VietnameseNormalizer:
     def normalize(self, query: str) -> NormalizedQuery:
         now = self.reference_time
         scopes, has_explicit = self.parse_temporal_scopes_with_meta(query, now=now)
-        categories = self.extract_categories(query)
+        categories, excluded_categories = self.extract_categories_with_exclusions(query)
         min_amount, max_amount = self.extract_amount_range(query)
         top_n = self.extract_top_n(query)
         day_type = self.extract_day_type(query)
@@ -1415,6 +1563,7 @@ class VietnameseNormalizer:
         search_keywords, semantic_concepts, use_keyword_filter = self.extract_keywords_and_concepts(
             query, categories
         )
+        is_list_query, include_all_types = self.extract_list_intent(query, categories)
 
         intent, is_comparative = self.detect_intent(
             query,
@@ -1422,6 +1571,7 @@ class VietnameseNormalizer:
             day_type=day_type,
             advisor_intent=advisor_intent,
             top_n=top_n,
+            is_list_query=is_list_query,
         )
 
         # If comparative but only 1 scope parsed (e.g. "so với tháng trước" when current month is implied)
@@ -1454,6 +1604,7 @@ class VietnameseNormalizer:
             temporal_scopes=scopes,
             has_explicit_temporal_scope=has_explicit,
             target_categories=categories,
+            excluded_categories=excluded_categories,
             search_keywords=search_keywords,
             semantic_concepts=semantic_concepts,
             min_amount=min_amount,
@@ -1464,4 +1615,6 @@ class VietnameseNormalizer:
             is_why_query=is_why_query,
             what_if_cut_pct=what_if_cut_pct,
             use_keyword_filter=use_keyword_filter,
+            is_list_query=is_list_query,
+            include_all_types=include_all_types,
         )

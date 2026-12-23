@@ -60,7 +60,19 @@ class VectorStoreAdapter(ABC):
     def delete_chunk(self, user_id: str, chunk_id: str) -> None:
         pass
 
+    def delete_user_chunks(self, user_id: str) -> None:
+        return None
+
+    def delete_period_chunks(self, user_id: str, period: str) -> None:
+        self.delete_chunk(user_id, f"{user_id}:{period}:overview")
+
+    def delete_stale_chunks(self, user_id: str, keep_chunk_ids: List[str], keep_tx_chunk_ids: List[str]) -> None:
+        return None
+
     def has_user_chunks(self, user_id: str) -> bool:
+        return False
+
+    def has_user_tx_chunks(self, user_id: str) -> bool:
         return False
 
     def upsert_transaction_chunks(self, user_id: str, chunks: List[AggregatedChunk]) -> None:
@@ -148,6 +160,12 @@ class ChromaVectorAdapter(VectorStoreAdapter):
         embeddings = self.embedding_provider.embed_batch(texts)
         ids = [c.id for c in chunks]
 
+        emb_model_name = str(
+            getattr(self.embedding_provider, "resolved_model_name", None)
+            or getattr(self.embedding_provider, "model", None)
+            or getattr(self.embedding_provider, "model_name", None)
+            or ""
+        ).strip()
         metadatas = [
             {
                 "user_id": user_id,  # Mandatory tenant isolation
@@ -156,6 +174,7 @@ class ChromaVectorAdapter(VectorStoreAdapter):
                 "category": c.category or "none",
                 "metrics_json": json.dumps(c.metrics, ensure_ascii=False),
                 "transaction_ids": json.dumps(c.transaction_ids),
+                "embedding_model": emb_model_name,
             }
             for c in chunks
         ]
@@ -384,10 +403,53 @@ class ChromaVectorAdapter(VectorStoreAdapter):
             where={"user_id": user_id},
         )
 
+    def delete_user_chunks(self, user_id: str) -> None:
+        for coll in (self.collection, self.tx_collection):
+            try:
+                if coll.count() > 0:
+                    coll.delete(where={"user_id": user_id})
+            except Exception as exc:
+                logger.debug("Non-fatal delete_user_chunks error: %s", exc)
+
+    def delete_period_chunks(self, user_id: str, period: str) -> None:
+        try:
+            if self.collection.count() > 0:
+                self.collection.delete(
+                    where={"$and": [{"user_id": user_id}, {"period": period}]}
+                )
+        except Exception as exc:
+            logger.debug("Non-fatal delete_period_chunks error for %s/%s: %s", user_id, period, exc)
+
+    def delete_stale_chunks(
+        self,
+        user_id: str,
+        keep_chunk_ids: List[str],
+        keep_tx_chunk_ids: List[str],
+    ) -> None:
+        keep_agg = set(keep_chunk_ids)
+        keep_tx = set(keep_tx_chunk_ids)
+        for coll, keep_set in ((self.collection, keep_agg), (self.tx_collection, keep_tx)):
+            try:
+                if coll.count() == 0:
+                    continue
+                existing = coll.get(where={"user_id": user_id}, include=[])
+                existing_ids = list((existing or {}).get("ids") or [])
+                stale = [cid for cid in existing_ids if cid not in keep_set]
+                if stale:
+                    coll.delete(ids=stale, where={"user_id": user_id})
+            except Exception as exc:
+                logger.debug("Non-fatal delete_stale_chunks error for %s: %s", user_id, exc)
+
     def has_user_chunks(self, user_id: str) -> bool:
         if self.collection.count() == 0:
             return False
         res = self.collection.get(where={"user_id": user_id}, limit=1, include=[])
+        return bool(res and res.get("ids"))
+
+    def has_user_tx_chunks(self, user_id: str) -> bool:
+        if self.tx_collection.count() == 0:
+            return False
+        res = self.tx_collection.get(where={"user_id": user_id}, limit=1, include=[])
         return bool(res and res.get("ids"))
 
     def upsert_transaction_chunks(self, user_id: str, chunks: List[AggregatedChunk]) -> None:

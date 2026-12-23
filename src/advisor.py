@@ -6,6 +6,7 @@ import math
 import re
 from typing import Optional
 
+from pfm_rag.time_utils import today_local
 from src.handlers import CATEGORY_CANONICAL, STANDARD_CATEGORIES
 
 
@@ -201,7 +202,7 @@ def build_forecast(
     today: Optional[date] = None,
 ) -> dict:
     """Build run-rate spending forecast, cap risk alerts, leaks, anomalies, and 3-month baseline."""
-    ref_today = today or datetime.now(timezone.utc).date()
+    ref_today = today or today_local()
     current_month_str = ref_today.strftime("%Y-%m")
     target_month = month or current_month_str
 

@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Type
 
 logger = logging.getLogger(__name__)
@@ -196,6 +197,14 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
             logger.debug("Could not auto-detect active embedding model from %s/models: %s", self.base_url, exc)
         return "default"
 
+    @property
+    def resolved_model_name(self) -> str:
+        if self.model and self.model.lower() != "auto":
+            return self.model
+        if self._cached_model:
+            return self._cached_model[1]
+        return "auto"
+
     def embed_text(self, text: str) -> List[float]:
         target_model = self._resolve_model()
         try:
@@ -236,7 +245,11 @@ class OpenAILLMProvider(LLMProvider):
     """
 
     _THINK_BLOCK_RE = re.compile(
-        r"<(?:think|thought|\|think\||\|thought\|)>.*?</(?:think|thought|\|think\||\|thought\|)>",
+        r"<\|?(?:think|thought)\|?>.*?<(?:/\|?|\|/)(?:think|thought)\|?>",
+        re.DOTALL | re.IGNORECASE,
+    )
+    _UNCLOSED_THINK_RE = re.compile(
+        r"<\|?(?:think|thought)\|?>.*$",
         re.DOTALL | re.IGNORECASE,
     )
 
@@ -307,6 +320,7 @@ class OpenAILLMProvider(LLMProvider):
     @classmethod
     def _clean_output(cls, text: str) -> str:
         cleaned = cls._THINK_BLOCK_RE.sub("", text or "")
+        cleaned = cls._UNCLOSED_THINK_RE.sub("", cleaned)
         return cleaned.strip()
 
     def generate(self, prompt: str, system_prompt: Optional[str] = None) -> str:
@@ -446,6 +460,7 @@ class LangChainLLMProvider(LLMProvider):
         streaming: Optional[bool] = None,
         max_tokens: Optional[int] = None,
         enable_thinking: Optional[bool] = None,
+        fallback_models: Optional[List[str]] = None,
         model_resolver: Optional[Callable[[], str]] = None,
     ):
         try:
@@ -471,6 +486,7 @@ class LangChainLLMProvider(LLMProvider):
         self.use_streaming: bool = self._resolve_streaming(streaming)
         self.max_tokens: Optional[int] = self._resolve_max_tokens(max_tokens)
         self.enable_thinking: Optional[bool] = self._resolve_enable_thinking(enable_thinking)
+        self.fallback_models: List[str] = self._resolve_fallback_models(fallback_models)
         self._model_resolver = model_resolver
 
         self.provider_name: str = "custom"
@@ -568,6 +584,68 @@ class LangChainLLMProvider(LLMProvider):
         if raw in ("1", "true", "yes"):
             return True
         return None
+
+    @staticmethod
+    def _resolve_fallback_models(fallback_models: Optional[List[str]]) -> List[str]:
+        if fallback_models is not None:
+            return [m.strip() for m in fallback_models if m and m.strip()]
+        raw = (
+            os.getenv("PFM_RAG_LLM_FALLBACK_MODELS")
+            or os.getenv("RAG_LLM_FALLBACK_MODELS")
+            or ""
+        ).strip()
+        if not raw:
+            return []
+        return [m.strip() for m in raw.split(",") if m.strip()]
+
+    @staticmethod
+    def _is_known_cloud_llm_url(base_url: Optional[str]) -> bool:
+        if not base_url:
+            return False
+        low = base_url.lower()
+        return any(
+            h in low
+            for h in (
+                "integrate.api.nvidia.com",
+                "api.openai.com",
+                "openrouter.ai",
+                "generativelanguage.googleapis.com",
+                "api.groq.com",
+                "api.together.xyz",
+                "api.deepseek.com",
+            )
+        )
+
+    @staticmethod
+    def _extract_status_code(exc: Exception) -> Optional[int]:
+        code = getattr(exc, "status_code", None)
+        if isinstance(code, int):
+            return code
+        resp = getattr(exc, "response", None)
+        if resp is not None:
+            r_code = getattr(resp, "status_code", None)
+            if isinstance(r_code, int):
+                return r_code
+        msg = str(exc).lower()
+        for c in (400, 404, 410, 422, 429, 500, 502, 503, 504):
+            if f"error code: {c}" in msg or f"status {c}" in msg or f"http {c}" in msg:
+                return c
+        return None
+
+    @classmethod
+    def _is_model_unavailable_error(cls, exc: Exception) -> bool:
+        return cls._extract_status_code(exc) in (404, 410)
+
+    @classmethod
+    def _is_transient_error(cls, exc: Exception) -> bool:
+        code = cls._extract_status_code(exc)
+        if code in (429, 500, 502, 503, 504):
+            return True
+        name = type(exc).__name__.lower()
+        if any(tok in name for tok in ("timeout", "connectionerror", "ratelimit", "internalserver")):
+            return True
+        msg = str(exc).lower()
+        return any(tok in msg for tok in ("timed out", "timeout", "rate limit", "temporarily unavailable", "connection reset"))
 
     @classmethod
     def from_config(
@@ -712,18 +790,23 @@ class LangChainLLMProvider(LLMProvider):
         self.base_url = resolved_base_url or None
 
         if self._explicit_max_retries is not None:
-            self.max_retries = int(self._explicit_max_retries)
+            self.max_retries = max(0, int(self._explicit_max_retries))
         else:
             env_retries = (
                 os.getenv("PFM_RAG_LLM_MAX_RETRIES") or os.getenv("RAG_LLM_MAX_RETRIES") or ""
             ).strip()
+            default_retries = (
+                1
+                if not self.base_url
+                else (2 if self._is_known_cloud_llm_url(self.base_url) else 0)
+            )
             if env_retries:
                 try:
                     self.max_retries = max(0, int(env_retries))
                 except ValueError:
-                    self.max_retries = 0 if self.base_url else 1
+                    self.max_retries = default_retries
             else:
-                self.max_retries = 0 if self.base_url else 1
+                self.max_retries = default_retries
 
         resolved_api_key = (
             api_key
@@ -895,10 +978,112 @@ class LangChainLLMProvider(LLMProvider):
             raise ValueError(f"Expected JSON object, got {type(parsed).__name__}")
         return parsed
 
+    def _next_fallback_model(self, failed_model: str) -> Optional[str]:
+        if not self.fallback_models or self.provider_name not in ("openai", "openai_compatible"):
+            return None
+        for candidate in self.fallback_models:
+            if candidate and candidate != failed_model:
+                return candidate
+        return None
+
+    def _switch_to_model(self, new_model: str) -> None:
+        with self._lock:
+            self.chat_model = self._build_openai_chat_model(new_model)
+            self.active_model = new_model
+            self._auto_model = False
+            self._build_chains(self.chat_model)
+
+    def _invoke_with_resilience(
+        self,
+        prompt: str,
+        system_prompt: Optional[str],
+        *,
+        json_mode: bool = False,
+    ) -> str:
+        tried_models: set[str] = set()
+        use_json_mode = json_mode and self.provider_name in ("openai", "openai_compatible")
+
+        while True:
+            raw_chain, payload = self._select_raw_chain(prompt, system_prompt)
+            current_model = str(self.active_model or self.model)
+
+            active_chain = raw_chain
+            if use_json_mode and self.chat_model is not None and hasattr(self.chat_model, "bind"):
+                try:
+                    json_chat = self.chat_model.bind(response_format={"type": "json_object"})
+                    prompt_tpl = (
+                        self._ChatPromptTemplate.from_messages(
+                            [("system", "{system_prompt}"), ("human", "{user_prompt}")]
+                        )
+                        if system_prompt
+                        else self._ChatPromptTemplate.from_messages([("human", "{user_prompt}")])
+                    )
+                    active_chain = prompt_tpl | json_chat | self._StrOutputParser()
+                except Exception:
+                    use_json_mode = False
+                    active_chain = raw_chain
+
+            max_attempts = max(1, int(self.max_retries) + 1)
+            restart_without_json_mode = False
+            for attempt in range(max_attempts):
+                try:
+                    return self._invoke_text(active_chain, payload)
+                except Exception as exc:
+                    # Fallback if upstream endpoint rejects response_format=json_object
+                    if use_json_mode and self._extract_status_code(exc) in (400, 422):
+                        logger.warning(
+                            "Endpoint rejected response_format=json_object (model=%s); retrying without JSON mode.",
+                            current_model,
+                        )
+                        use_json_mode = False
+                        restart_without_json_mode = True
+                        break
+
+                    # Model retired / missing (HTTP 404/410) -> switch to fallback model
+                    if self._is_model_unavailable_error(exc):
+                        tried_models.add(current_model)
+                        fallback = next(
+                            (m for m in self.fallback_models if m and m not in tried_models),
+                            None,
+                        )
+                        if fallback and self.provider_name in ("openai", "openai_compatible"):
+                            logger.warning(
+                                "Model '%s' unavailable (HTTP %s) on %s; failing over to '%s'.",
+                                current_model,
+                                self._extract_status_code(exc),
+                                self.base_url,
+                                fallback,
+                            )
+                            self._switch_to_model(fallback)
+                            break
+                        code = self._extract_status_code(exc)
+                        raise ProviderError(
+                            f"Model '{current_model}' is unavailable (HTTP {code}) at {self.base_url or 'OpenAI'}. "
+                            f"Check PFM_RAG_LLM_MODEL or query GET {(self.base_url or '').rstrip('/')}/models."
+                        ) from exc
+
+                    # Transient error (429/5xx/timeout/network) -> exponential backoff retry
+                    if self._is_transient_error(exc) and attempt + 1 < max_attempts:
+                        delay = 0.8 * (2 ** attempt)
+                        logger.warning(
+                            "Transient LLM error (attempt %d/%d, model=%s): %s. Retrying in %.1fs...",
+                            attempt + 1,
+                            max_attempts,
+                            current_model,
+                            exc,
+                            delay,
+                        )
+                        time.sleep(delay)
+                        continue
+                    raise
+            if restart_without_json_mode:
+                continue
+
     def generate(self, prompt: str, system_prompt: Optional[str] = None) -> str:
         try:
-            raw_chain, payload = self._select_raw_chain(prompt, system_prompt)
-            return self._invoke_text(raw_chain, payload)
+            return self._invoke_with_resilience(prompt, system_prompt, json_mode=False)
+        except ProviderError:
+            raise
         except Exception as exc:
             logger.exception(
                 "LangChain LLM invocation failed (provider=%s, model=%s, base_url=%s)",
@@ -915,13 +1100,14 @@ class LangChainLLMProvider(LLMProvider):
         schema: Optional[Type[Any]] = None,
     ) -> Dict[str, Any]:
         try:
-            raw_chain, payload = self._select_raw_chain(prompt, system_prompt)
-            cleaned_text = self._invoke_text(raw_chain, payload)
+            cleaned_text = self._invoke_with_resilience(prompt, system_prompt, json_mode=True)
             parsed = self._parse_json_object(cleaned_text)
             if schema is not None:
                 validated = schema.model_validate(parsed)
                 return validated.model_dump()
             return parsed
+        except ProviderError:
+            raise
         except Exception as exc:
             logger.exception(
                 "LangChain structured JSON invocation failed (provider=%s, model=%s, base_url=%s)",

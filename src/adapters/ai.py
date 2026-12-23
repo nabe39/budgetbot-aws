@@ -232,12 +232,16 @@ class LocalAI:
             return json.dumps({"insights": insights, "suggested_caps": suggested_caps}, ensure_ascii=False)
 
         def _previous_month() -> str:
-            today = datetime.date.today().replace(day=1)
+            from pfm_rag.time_utils import today_local
+
+            today = today_local().replace(day=1)
             last_day_previous_month = today - datetime.timedelta(days=1)
             return last_day_previous_month.strftime("%Y-%m")
 
         def _current_month() -> str:
-            return datetime.date.today().strftime("%Y-%m")
+            from pfm_rag.time_utils import today_local
+
+            return today_local().strftime("%Y-%m")
 
         if any(kw in msg for kw in ("tháng trước", "last month", "previous month")):
             month = _previous_month()

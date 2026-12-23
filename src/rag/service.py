@@ -99,6 +99,7 @@ class BudgetBotRAGService:
         self.userstore = userstore
         self.db_adapter = BudgetBotDatabaseAdapter(userstore)
         self._index_lock = threading.RLock()
+        self._dirty_users: Set[str] = set()
 
         resolved_chroma_dir = config.rag_chroma_dir if chroma_dir is None else chroma_dir
         resolved_allow_mock = config.rag_allow_mock if allow_mock is None else allow_mock
@@ -135,6 +136,7 @@ class BudgetBotRAGService:
             embedding_provider=emb_provider,
             normalizer=normalizer,
             allow_mock_fallback=resolved_allow_mock,
+            fallback_on_llm_error=bool(getattr(config, "rag_llm_error_fallback", False)),
             budget_caps_provider=self._safe_get_caps,
             advisor_context_provider=self._safe_get_advisor_context,
         )
@@ -213,11 +215,24 @@ class BudgetBotRAGService:
         elif raw_thinking in ("1", "true", "yes"):
             parsed_enable_thinking = True
 
+        parsed_max_retries: Optional[int] = None
+        raw_max_retries = (getattr(config, "rag_llm_max_retries", "") or "").strip()
+        if raw_max_retries:
+            try:
+                parsed_max_retries = max(0, int(raw_max_retries))
+            except ValueError:
+                pass
+
+        raw_fallbacks = (getattr(config, "rag_llm_fallback_models", "") or "").strip()
+        parsed_fallbacks = [m.strip() for m in raw_fallbacks.split(",") if m.strip()] if raw_fallbacks else None
+
         lc_kwargs: Dict[str, Any] = {
             "timeout": float(getattr(config, "rag_llm_timeout", 120.0) or 120.0),
             "streaming": bool(getattr(config, "rag_llm_streaming", True)),
             "max_tokens": parsed_max_tokens,
             "enable_thinking": parsed_enable_thinking,
+            "max_retries": parsed_max_retries,
+            "fallback_models": parsed_fallbacks,
         }
 
         if provider_cfg == "openai_raw" and (llm_base_url or llm_api_key):
@@ -302,7 +317,9 @@ class BudgetBotRAGService:
             with self._index_lock:
                 self.engine.vector_store.upsert_transaction_chunks(user_id, chunks)
         except Exception as exc:
-            logger.debug("Non-fatal tx chunk upsert skipped for user '%s': %s", user_id, exc)
+            with self._index_lock:
+                self._dirty_users.add(user_id)
+            logger.warning("Non-fatal tx chunk upsert skipped for user '%s' (marked dirty): %s", user_id, exc)
 
     def _safe_delete_tx_chunk(self, user_id: str, txn: Optional[Dict[str, Any]]) -> None:
         if not txn or txn.get("id") is None:
@@ -311,7 +328,9 @@ class BudgetBotRAGService:
             with self._index_lock:
                 self.engine.vector_store.delete_transaction_chunk(user_id, str(txn["id"]))
         except Exception as exc:
-            logger.debug("Non-fatal tx chunk delete skipped for user '%s': %s", user_id, exc)
+            with self._index_lock:
+                self._dirty_users.add(user_id)
+            logger.warning("Non-fatal tx chunk delete skipped for user '%s' (marked dirty): %s", user_id, exc)
 
     @staticmethod
     def _extract_period_and_category(txn: Optional[Dict[str, Any]]) -> Optional[Tuple[str, Optional[str]]]:
@@ -325,16 +344,25 @@ class BudgetBotRAGService:
         return period, (None if is_income else cat)
 
     def ensure_user_indexed(self, user_id: str) -> None:
-        """Lazily backfills ChromaDB chunks for users with existing DB rows."""
+        """Lazily backfills or repairs ChromaDB chunks for users with missing/dirty index state."""
         with self._index_lock:
-            if not self.engine.vector_store.has_user_chunks(user_id):
+            is_dirty = user_id in self._dirty_users
+            has_chunks = self.engine.vector_store.has_user_chunks(user_id)
+            has_tx_chunks = (
+                self.engine.vector_store.has_user_tx_chunks(user_id)
+                if hasattr(self.engine.vector_store, "has_user_tx_chunks")
+                else True
+            )
+            if is_dirty or not has_chunks or not has_tx_chunks:
                 txs = self.db_adapter.get_transactions(user_id)
-                if txs:
+                if txs or is_dirty:
                     try:
                         self.engine.reindex_user(user_id)
+                        self._dirty_users.discard(user_id)
                     except (ProviderError, TimeoutError) as exc:
+                        self._dirty_users.add(user_id)
                         logger.warning(
-                            "Non-fatal lazy RAG backfill skipped for user '%s': %s",
+                            "Non-fatal lazy RAG backfill skipped for user '%s' (remains dirty): %s",
                             user_id,
                             exc,
                         )
@@ -410,12 +438,16 @@ class BudgetBotRAGService:
                     )
                 return True
         except Exception as exc:
-            logger.warning("Non-fatal RAG incremental sync failure for user '%s': %s", user_id, exc)
+            with self._index_lock:
+                self._dirty_users.add(user_id)
+            logger.warning("Non-fatal RAG incremental sync failure for user '%s' (marked dirty): %s", user_id, exc)
             return False
 
     def reindex_user(self, user_id: str) -> int:
         with self._index_lock:
-            return self.engine.reindex_user(user_id)
+            count = self.engine.reindex_user(user_id)
+            self._dirty_users.discard(user_id)
+            return count
 
     def chat(
         self,
