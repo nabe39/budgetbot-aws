@@ -20,7 +20,7 @@ export default function Login() {
     setError('');
     const result = await login(username.trim(), password);
     if (result.success) {
-      navigate('/transactions');
+      navigate('/overview');
     } else {
       setError(result.error);
     }
