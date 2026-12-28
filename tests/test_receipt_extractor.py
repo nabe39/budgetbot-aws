@@ -12,6 +12,7 @@ from src.adapters.ai import LocalAI
 from src.adapters.receipt_extractor import (
     ReceiptExtractionError,
     VisionReceiptExtractor,
+    _format_ocr_lines,
     preprocess_image_to_data_uri,
 )
 from src.adapters.storage import LocalStorage
@@ -264,3 +265,249 @@ def test_handle_upload_image_unconfigured_vision_returns_failed_gracefully(tmp_p
     )
     assert res["status"] == "FAILED"
     assert "VISION_LLM_BASE_URL" in res["error"]
+
+
+class _FakeAPIError(Exception):
+    def __init__(self, message: str, status_code: int):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class _SelectiveOpenAIClient:
+    """Mock OpenAI client that can fail Vision calls or specific models."""
+
+    def __init__(self, handler):
+        self.calls: list[dict] = []
+        self._handler = handler
+
+        class _Models:
+            def list(_self):
+                return SimpleNamespace(data=[])
+
+        class _Completions:
+            def create(_self, **kwargs):
+                self.calls.append(kwargs)
+                reply = self._handler(kwargs)
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=reply))]
+                )
+
+        self.models = _Models()
+        self.chat = SimpleNamespace(completions=_Completions())
+
+
+def _has_image_url(kwargs: dict) -> bool:
+    for msg in kwargs.get("messages", []):
+        content = msg.get("content")
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") == "image_url" for part in content
+        ):
+            return True
+    return False
+
+
+def _make_multipage_scan_pdf_bytes(num_pages: int = 2) -> bytes:
+    import pymupdf
+
+    doc = pymupdf.open()
+    img_bytes = _make_png_bytes(300, 200, mode="RGB")
+    for _ in range(num_pages):
+        page = doc.new_page()
+        page.insert_image(pymupdf.Rect(20, 20, 300, 200), stream=img_bytes)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    return pdf_bytes
+
+
+def test_extract_from_image_falls_back_to_ocr_on_vision_503():
+    reply = json.dumps(
+        {
+            "doc_type": "receipt",
+            "merchant": "Highlands Coffee",
+            "transactions": [
+                {
+                    "date": "2026-12-28",
+                    "description": "Highlands Coffee - Phin Sua Da",
+                    "amount": -108000,
+                    "suggested_category": "Food",
+                }
+            ],
+        }
+    )
+
+    def _handler(kwargs: dict) -> str:
+        if _has_image_url(kwargs):
+            raise _FakeAPIError(
+                "Error code: 503 - content safety screening is temporarily unavailable",
+                status_code=503,
+            )
+        return reply
+
+    client = _SelectiveOpenAIClient(_handler)
+    ocr_calls: list[int] = []
+
+    def _fake_ocr(img_bytes: bytes) -> str:
+        ocr_calls.append(len(img_bytes))
+        return "Highlands Coffee\nNgay: 28/12/2026\nTong cong: 108.000d"
+
+    extractor = VisionReceiptExtractor(
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="nvidia/nemotron-3.5-super-vl-120b-a12b",
+        client=client,
+        ocr_fn=_fake_ocr,
+    )
+
+    res = extractor.extract_from_image(_make_png_bytes(), filename="highlands.jpg")
+    assert res["source_mode"] == "vision_ocr_fallback"
+    assert len(res["transactions"]) == 1
+    assert res["transactions"][0]["amount"] == -108000.0
+    assert len(ocr_calls) == 1
+    assert len(client.calls) == 2
+    assert _has_image_url(client.calls[0]) is True
+    assert _has_image_url(client.calls[1]) is False
+
+
+def test_extract_from_image_does_not_fallback_on_401_auth_error():
+    def _handler(kwargs: dict) -> str:
+        raise _FakeAPIError("Error code: 401 - invalid api key", status_code=401)
+
+    ocr_called = False
+
+    def _fake_ocr(img_bytes: bytes) -> str:
+        nonlocal ocr_called
+        ocr_called = True
+        return "Highlands Coffee\nTong cong: 108.000d"
+
+    extractor = VisionReceiptExtractor(
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="test-vlm",
+        client=_SelectiveOpenAIClient(_handler),
+        ocr_fn=_fake_ocr,
+    )
+
+    with pytest.raises(ReceiptExtractionError):
+        extractor.extract_from_image(_make_png_bytes(), filename="highlands.jpg")
+    assert ocr_called is False
+
+
+def test_extract_from_image_ocr_fallback_can_be_disabled():
+    def _handler(kwargs: dict) -> str:
+        raise _FakeAPIError(
+            "Error code: 503 - content safety screening is temporarily unavailable",
+            status_code=503,
+        )
+
+    ocr_called = False
+
+    def _fake_ocr(img_bytes: bytes) -> str:
+        nonlocal ocr_called
+        ocr_called = True
+        return "Highlands Coffee\nTong cong: 108.000d"
+
+    extractor = VisionReceiptExtractor(
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="test-vlm",
+        client=_SelectiveOpenAIClient(_handler),
+        enable_ocr_fallback=False,
+        ocr_fn=_fake_ocr,
+    )
+
+    with pytest.raises(ReceiptExtractionError):
+        extractor.extract_from_image(_make_png_bytes(), filename="highlands.jpg")
+    assert ocr_called is False
+
+
+def test_extract_from_pdf_scan_falls_back_to_ocr_and_stays_in_ocr_mode():
+    page_counter = {"n": 0}
+
+    def _handler(kwargs: dict) -> str:
+        if _has_image_url(kwargs):
+            raise _FakeAPIError(
+                "Error code: 503 - content safety screening is temporarily unavailable",
+                status_code=503,
+            )
+        page_counter["n"] += 1
+        return json.dumps(
+            {
+                "doc_type": "bank_statement",
+                "transactions": [
+                    {
+                        "date": f"2026-12-0{page_counter['n']}",
+                        "description": f"Giao dich trang {page_counter['n']}",
+                        "amount": -50000 * page_counter["n"],
+                        "suggested_category": "Food",
+                    }
+                ],
+            }
+        )
+
+    client = _SelectiveOpenAIClient(_handler)
+    ocr_calls: list[int] = []
+
+    def _fake_ocr(img_bytes: bytes) -> str:
+        ocr_calls.append(len(img_bytes))
+        return "01/12/2026 Giao dich -50.000d"
+
+    extractor = VisionReceiptExtractor(
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="test-vlm",
+        client=client,
+        ocr_fn=_fake_ocr,
+    )
+
+    res = extractor.extract_from_pdf(_make_multipage_scan_pdf_bytes(num_pages=2), filename="scan_2p.pdf")
+    assert res["source_mode"] == "pdf_scan_ocr_fallback"
+    assert len(res["transactions"]) == 2
+    assert len(ocr_calls) == 2
+    vision_calls = [c for c in client.calls if _has_image_url(c)]
+    text_calls = [c for c in client.calls if not _has_image_url(c)]
+    assert len(vision_calls) == 1
+    assert len(text_calls) == 2
+
+
+def test_format_ocr_lines_clusters_receipt_columns_into_rows():
+    boxes = [
+        [[10, 10], [200, 10], [200, 40], [10, 40]],   # Row 1: store
+        [[10, 60], [180, 60], [180, 90], [10, 90]],   # Row 2: left item
+        [[300, 64], [420, 64], [420, 94], [300, 94]], # Row 2: right price (slightly lower Y)
+        [[300, 118], [420, 118], [420, 148], [300, 148]], # Row 3: right total (listed before left)
+        [[10, 115], [160, 115], [160, 145], [10, 145]],   # Row 3: left label
+    ]
+    txts = ["Highlands Coffee", "Phin Sua Da", "55.000d", "108.000d", "Tong cong"]
+    formatted = _format_ocr_lines(boxes, txts)
+    assert formatted.splitlines() == [
+        "Highlands Coffee",
+        "Phin Sua Da   55.000d",
+        "Tong cong   108.000d",
+    ]
+
+
+def test_text_llm_uses_text_fallback_model_when_primary_model_fails():
+    def _handler(kwargs: dict) -> str:
+        if kwargs["model"] == "primary-model":
+            raise _FakeAPIError("Error code: 503 - unavailable", status_code=503)
+        return json.dumps(
+            {
+                "doc_type": "receipt",
+                "merchant": "Phuc Long",
+                "transactions": [
+                    {
+                        "date": "2026-12-28",
+                        "description": "Phuc Long - Tra Dao",
+                        "amount": -65000,
+                        "suggested_category": "Food",
+                    }
+                ],
+            }
+        )
+
+    client = _SelectiveOpenAIClient(_handler)
+    extractor = VisionReceiptExtractor(
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="primary-model",
+        text_fallback_model="fallback-text-model",
+        client=client,
+    )
+    reply = extractor._call_text_llm("Phuc Long\nTra Dao 65.000d", filename="bill.jpg", is_ocr=True)
+    assert "Phuc Long" in reply
+    assert [c["model"] for c in client.calls] == ["primary-model", "fallback-text-model"]

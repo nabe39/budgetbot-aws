@@ -90,6 +90,7 @@ class Config:
     vision_image_max_dim: int = int(_env("VISION_IMAGE_MAX_DIM", "1600"))
     vision_max_pdf_pages: int = int(_env("VISION_MAX_PDF_PAGES", "8"))
     vision_timeout_seconds: float = float(_env("VISION_TIMEOUT_SECONDS", "120"))
+    vision_ocr_fallback: bool = _env("VISION_OCR_FALLBACK", "true").strip().lower() not in ("0", "false", "no")
     upload_max_file_mb: int = int(_env("UPLOAD_MAX_FILE_MB", "10"))
 
 config = Config()
