@@ -1,0 +1,1244 @@
+﻿
+VIETNAM-KOREA UNIVERSITY OF INFORMATION AND COMMUNICATION TECHNOLOGY
+Faculty of Computer Science
+
+
+
+GRADUATION PROJECT
+Developing a personal expense management support system based on NLP transaction classification and RAG-based Q&A
+
+
+Student: 	VÕ HỒNG ĐỨC
+	PHAN NGUYỄN HUY HOÀNG
+Class: 	22GIT
+Supervisor: 	THS. DƯƠNG THỊ MAI NGA
+
+
+
+Da Nang, December – 2026
+
+VIETNAM-KOREA UNIVERSITY OF INFORMATION AND COMMUNICATION TECHNOLOGY
+Faculty of Computer Science
+
+
+
+GRADUATION PROJECT
+Developing a personal expense management support system based on NLP transaction classification and RAG-based Q&A
+
+
+Student: 	VÕ HỒNG ĐỨC
+	PHAN NGUYỄN HUY HOÀNG
+Class: 	22GIT
+Supervisor: 	THS. DƯƠNG THỊ MAI NGA
+
+
+
+Da Nang, December – 2026
+
+SUPERVISOR’S COMMENT
+																										
+	
+	
+	
+	
+	
+	
+	
+	
+ACKNOWLEDGEMENTS 
+First of all, we would like to express our deepest gratitude and sincere appreciation to our supervisor, ThS. Dương Thị Mai Nga, Lecturer at the Faculty of Computer Science, Vietnam - Korea University of Information and Communication Technology. Her dedicated mentorship, invaluable academic advice, insightful feedback, and continuous encouragement have been instrumental in guiding our research methodology, refining the system architecture, and successfully completing this graduation thesis.
+We would like to thank all the esteemed lecturers and faculty members of the Faculty of Computer Science and Vietnam - Korea University of Information and Communication Technology for imparting profound knowledge, scientific mindset, and practical engineering foundations throughout our undergraduate studies.
+Many thanks to our fellow classmates of class 22GIT and close friends for their companionship, fruitful technical discussions, constructive feedback, and mutual encouragement throughout our academic journey.
+Finally, we want to express our wholehearted thanks to our beloved families and parents for their unconditional love, endless patience, and constant sacrifices. Their unwavering belief and moral support have been our greatest pillar of strength, enabling us to overcome all obstacles and accomplish this graduation milestone.
+STATEMENT OF AUTHORSHIP
+	
+We hereby declare that this graduation thesis, entitled "Developing a personal expense management support system based on NLP transaction classification and RAG-based Q&A", is our own original work carried out under the supervision of ThS. Dương Thị Mai Nga. All source code, experimental datasets, and system implementations have been developed and verified by our team, and all external references have been properly cited.
+	
+	
+	
+	
+	
+Da Nang, December – 2026
+
+Võ Hồng Đức – Phan Nguyễn Huy Hoàng
+TABLE OF CONTENTS
+ TOC \o "1-3" \h \z \u CHAPTER 1.	INTRODUCTION	 PAGEREF _Toc249292394 \h 2
+1.1	Motivation	 PAGEREF _Toc249292395 \h 2
+1.1.1	Digital Transformation and the Growth of Cashless Payments	 PAGEREF _Toc249292396 \h 2
+1.1.2	Practical Challenges in Personal Financial Management	 PAGEREF _Toc249292397 \h 2
+1.1.3	Market and User Needs	 PAGEREF _Toc249292398 \h 3
+1.1.4	Relevant Technological Trends	 PAGEREF _Toc249292399 \h 4
+1.2	Objectives & Contributions	 PAGEREF _Toc249292400 \h 5
+1.2.1	General Objective	 PAGEREF _Toc249292401 \h 5
+1.2.2	Specific objectives	 PAGEREF _Toc249292402 \h 5
+1.3	Scopes	 PAGEREF _Toc249292403 \h 6
+1.3.1	Research Subjects:	 PAGEREF _Toc249292404 \h 6
+1.3.2	Scope of the Study:	 PAGEREF _Toc249292405 \h 6
+1.4	Scientific and Practical Significance	 PAGEREF _Toc249292406 \h 8
+1.4.1	Scientific Significance:	 PAGEREF _Toc249292407 \h 8
+1.4.2	Practical Significance:	 PAGEREF _Toc249292408 \h 8
+CHAPTER 2.	LITERATURE REVIEW & BACKGROUND	 PAGEREF _Toc249292409 \h 10
+2.1	Overview of the PFM sector and market	 PAGEREF _Toc249292410 \h 10
+2.1.1	Digital Transformation in Personal Financial Management:	 PAGEREF _Toc249292411 \h 10
+2.1.2	Market Demand Analysis Based on Reputable Research Reports:	 PAGEREF _Toc249292412 \h 11
+2.2	Detailed functional comparison of related products	 PAGEREF _Toc249292413 \h 12
+2.3	Startup Environment and Strategic Analysis	 PAGEREF _Toc249292414 \h 17
+2.3.1	Porter's Five Forces Analysis:	 PAGEREF _Toc249292415 \h 17
+2.3.2	SWOT Matrix Analysis:	 PAGEREF _Toc249292416 \h 18
+2.4	System Requirements Identification	 PAGEREF _Toc249292417 \h 19
+2.4.1	Functional Requirements:	 PAGEREF _Toc249292418 \h 19
+2.4.2	Non-Functional Requirements:	 PAGEREF _Toc249292419 \h 22
+2.5	Theoretical Foundations	 PAGEREF _Toc249292420 \h 22
+2.5.1	Natural Language Processing for Short Vietnamese Text Classification:	 PAGEREF _Toc249292421 \h 22
+2.5.2	RAG Techniques for Financial Data:	 PAGEREF _Toc249292422 \h 25
+2.5.3	System Evaluation Methods and Metrics:	 PAGEREF _Toc249292423 \h 26
+CHAPTER 3.	PRODUCT DESIGN AND DEVELOPMENT	 PAGEREF _Toc249292424 \h 29
+3.1	System Architecture	 PAGEREF _Toc249292425 \h 29
+3.2	Use-case Diagram	 PAGEREF _Toc249292426 \h 29
+3.3	Activity Diagram	 PAGEREF _Toc249292427 \h 35
+3.3.1	Activity Diagram for User Registration	 PAGEREF _Toc249292428 \h 35
+3.3.2	Activity Diagram for User Login	 PAGEREF _Toc249292429 \h 35
+3.3.3	Activity Diagram for Importing Transactions from File	 PAGEREF _Toc249292430 \h 36
+3.3.4	Activity Diagram for Adding a Transaction	 PAGEREF _Toc249292431 \h 37
+3.3.5	Activity Diagram for Viewing, Searching, and Filtering Transactions	 PAGEREF _Toc249292432 \h 38
+3.3.6	Activity Diagram for Editing a Transaction	 PAGEREF _Toc249292433 \h 39
+3.3.7	Activity Diagram for Deleting a Transaction	 PAGEREF _Toc249292434 \h 40
+3.3.8	Activity Diagram for Viewing Statistics & Dashboard Charts	 PAGEREF _Toc249292435 \h 41
+3.3.9	Activity Diagram for Automatic Classification Using NLP	 PAGEREF _Toc249292436 \h 42
+3.3.10	Activity Diagram for Correcting & Saving HITL Feedback	 PAGEREF _Toc249292437 \h 43
+3.3.11	Activity Diagram for RAG-Based Financial Data Q&A	 PAGEREF _Toc249292438 \h 44
+3.3.12	Activity Diagram for Budget Limits and Spending Alerts	 PAGEREF _Toc249292439 \h 45
+3.4	Sequence Diagram	 PAGEREF _Toc249292440 \h 46
+3.4.1	Sequence Diagram for User Registration	 PAGEREF _Toc249292441 \h 46
+3.4.2	Sequence Diagram for User Login	 PAGEREF _Toc249292442 \h 47
+3.4.3	Sequence Diagram for Importing Transactions from File	 PAGEREF _Toc249292443 \h 47
+3.4.4	Sequence Diagram for Adding a Transaction	 PAGEREF _Toc249292444 \h 48
+3.4.5	Sequence Diagram for Viewing, Searching & Filtering	 PAGEREF _Toc249292445 \h 48
+3.4.6	Sequence Diagram for Editing a Transaction	 PAGEREF _Toc249292446 \h 49
+3.4.7	Sequence Diagram for Deleting a Transaction	 PAGEREF _Toc249292447 \h 49
+3.4.8	Sequence Diagram for Viewing Statistics & Dashboard Charts	 PAGEREF _Toc249292448 \h 50
+3.4.9	Sequence Diagram for Automatic Classification Using NLP	 PAGEREF _Toc249292449 \h 50
+3.4.10	Sequence Diagram for Correcting & Saving HITL Feedback	 PAGEREF _Toc249292450 \h 51
+3.4.11	Sequence Diagram for RAG-Based Financial Data Q&A	 PAGEREF _Toc249292451 \h 51
+3.4.12	Sequence Diagram for Budget Limits and Spending Alerts	 PAGEREF _Toc249292452 \h 52
+3.5	Class Diagram	 PAGEREF _Toc249292453 \h 52
+3.6	Database Design	 PAGEREF _Toc249292454 \h 53
+3.6.1	Entity Relationship Diagram	 PAGEREF _Toc249292455 \h 54
+3.6.2	Table users	 PAGEREF _Toc249292456 \h 54
+3.6.3	Table transactions	 PAGEREF _Toc249292457 \h 55
+3.6.4	Table budget_caps	 PAGEREF _Toc249292458 \h 56
+3.6.5	Table savings_goals	 PAGEREF _Toc249292459 \h 56
+3.6.6	Table user_category_overrides	 PAGEREF _Toc249292460 \h 57
+3.7	UI/UX Design & User Workflows	 PAGEREF _Toc249292461 \h 57
+3.7.1	Overview Analytics Dashboard	 PAGEREF _Toc249292462 \h 57
+3.7.2	Transaction Management	 PAGEREF _Toc249292463 \h 58
+3.7.3	Human-in-the-Loop Review Modal	 PAGEREF _Toc249292464 \h 58
+3.7.4	Budget Limits & Capping Screen	 PAGEREF _Toc249292465 \h 58
+3.7.5	RAG Q&A & Natural Language Chat	 PAGEREF _Toc249292466 \h 58
+3.7.6	AI Financial Coach & Savings Goals	 PAGEREF _Toc249292467 \h 59
+3.8	Minimum Viable Product Prototype Development	 PAGEREF _Toc249292468 \h 59
+3.8.1	Scope and Core Functional Modules	 PAGEREF _Toc249292469 \h 59
+3.8.2	MVP Prototype & Testing Setup	 PAGEREF _Toc249292470 \h 60
+3.8.3	Distinctive Value Proposition & Competitive Advantages	 PAGEREF _Toc249292471 \h 60
+CHAPTER 4.	DEPLOYMENT AND BUSINESS MODELS	 PAGEREF _Toc249292472 \h 61
+4.1	System Deployment and Functional Walkthrough	 PAGEREF _Toc249292473 \h 61
+4.1.1	Multi-Platform Deployment Summary	 PAGEREF _Toc249292474 \h 61
+4.1.2	End-to-End Usage Case Study	 PAGEREF _Toc249292475 \h 75
+4.2	Testing, Experimental Evaluation, and Performance Analysis	 PAGEREF _Toc249292476 \h 76
+4.2.1	Automated Software Verification (pytest)	 PAGEREF _Toc249292477 \h 76
+4.2.2	NLP Transaction Classification Benchmark	 PAGEREF _Toc249292478 \h 76
+4.2.3	RAG Investigative Q&A Benchmark	 PAGEREF _Toc249292479 \h 78
+4.3	Efficiency Impact Analysis (Time, Productivity, Cost, and Accuracy)	 PAGEREF _Toc249292480 \h 78
+4.4	Startup Orientation and Commercialization Strategy	 PAGEREF _Toc249292481 \h 79
+4.4.1	Business Model Canvas (9 Building Blocks)	 PAGEREF _Toc249292482 \h 79
+4.4.2	Design Thinking Application	 PAGEREF _Toc249292483 \h 80
+CHAPTER 5.	CONCLUSIONS AND PRODUCT ROADMAP	 PAGEREF _Toc249292484 \h 82
+5.1	Conclusions	 PAGEREF _Toc249292485 \h 82
+5.2	Limitations	 PAGEREF _Toc249292486 \h 82
+5.3	Suggestions and Future Product Roadmap	 PAGEREF _Toc249292487 \h 83
+
+ABBREVIATIONS 
+ABBREVIATIONS
+MEANING
+AI
+Artificial Intelligence
+API
+Application Programming Interface
+CRUD
+Create, Read, Update, Delete
+FR
+Functional Requirements
+HITL
+Human-in-the-Loop
+JWT
+JSON Web Token
+LLM
+Large Language Model
+MNB
+Multinomial Naive Bayes
+MVP
+Minimum Viable Product
+NFR
+Non-Functional Requirements
+NLP
+Natural Language Processing
+OCR
+Optical Character Recognition
+PFM
+Personal Financial Management
+RAG
+Retrieval-Augmented Generation
+REST
+Representational State Transfer
+SVM / SVC
+Support Vector Machine / Support Vector Classifier
+SWOT
+Strengths, Weaknesses, Opportunities, Threats
+TF-IDF
+Term Frequency – Inverse Document Frequency
+UI/UX
+User Interface / User Experience
+VLM
+Vision-Language Model
+LIST OF FIGURES
+ TOC \h \z \c "figure" Figure 3.1: BudgetBot System Use-case Diagram	 PAGEREF _Toc249292488 \h 30
+Figure 3.2: Activity Diagram for User Registration	 PAGEREF _Toc249292489 \h 35
+Figure 3.3: Activity Diagram for User Login	 PAGEREF _Toc249292490 \h 36
+Figure 3.4: Activity Diagram for Importing Transactions from File	 PAGEREF _Toc249292491 \h 37
+Figure 3.5: Activity Diagram for Adding a Transaction	 PAGEREF _Toc249292492 \h 38
+Figure 3.6: Activity Diagram for Viewing, Searching, and Filtering Transactions	 PAGEREF _Toc249292493 \h 39
+Figure 3.7: Activity Diagram for Editing a Transaction	 PAGEREF _Toc249292494 \h 40
+Figure 3.8: Activity Diagram for Deleting a Transaction	 PAGEREF _Toc249292495 \h 41
+Figure 3.9: Activity Diagram for Viewing Income and Expense Statistics and Charts	 PAGEREF _Toc249292496 \h 42
+Figure 3.10: Activity Diagram for Automatic Classification Using NLP	 PAGEREF _Toc249292497 \h 43
+Figure 3.11: Activity Diagram for Correcting AI-Suggested Category and Saving Feedback	 PAGEREF _Toc249292498 \h 44
+Figure 3.12: Activity Diagram for RAG-Based Financial Data Q&A	 PAGEREF _Toc249292499 \h 45
+Figure 3.13: Activity Diagram for Budget Limits and Spending Alerts	 PAGEREF _Toc249292500 \h 46
+Figure 3.14: Sequence Diagram for User Registration	 PAGEREF _Toc249292501 \h 47
+Figure 3.15: Sequence Diagram for User Login	 PAGEREF _Toc249292502 \h 47
+Figure 3.16: Sequence Diagram for Importing Transactions from File	 PAGEREF _Toc249292503 \h 48
+Figure 3.17: Sequence Diagram for Adding a Transaction	 PAGEREF _Toc249292504 \h 48
+Figure 3.18: Sequence Diagram for Viewing, Searching, and Filtering Transactions	 PAGEREF _Toc249292505 \h 49
+Figure 3.19: Sequence Diagram for Editing a Transaction	 PAGEREF _Toc249292506 \h 49
+Figure 3.20: Sequence Diagram for Deleting a Transaction	 PAGEREF _Toc249292507 \h 50
+Figure 3.21: Sequence Diagram for Viewing Income and Expense Statistics and Charts	 PAGEREF _Toc249292508 \h 50
+Figure 3.22: Sequence Diagram for Automatic Classification Using NLP	 PAGEREF _Toc249292509 \h 51
+Figure 3.23: Sequence Diagram for Correcting AI-Suggested Category and Saving Feedback	 PAGEREF _Toc249292510 \h 51
+Figure 3.24: Sequence Diagram for RAG-Based Financial Data Q&A	 PAGEREF _Toc249292511 \h 52
+Figure 3.25: Sequence Diagram for Budget Limits and Spending Alerts	 PAGEREF _Toc249292512 \h 52
+Figure 3.26: BudgetBot System Class Diagram	 PAGEREF _Toc249292513 \h 53
+Figure 3.27: Entity Relationship Diagram	 PAGEREF _Toc249292514 \h 54
+Figure 4.1: Login Web Screen	 PAGEREF _Toc249292515 \h 61
+Figure 4.2: Login App Screen	 PAGEREF _Toc249292516 \h 62
+Figure 4.3: Registration Web Screen	 PAGEREF _Toc249292517 \h 62
+Figure 4.4: Registration App Screen	 PAGEREF _Toc249292518 \h 63
+Figure 4.5: Overview Analytics Dashboard Web Screen	 PAGEREF _Toc249292519 \h 64
+Figure 4.6: Overview Analytics Dashboard App Screen	 PAGEREF _Toc249292520 \h 65
+Figure 4.7: Transaction Management Web Screen	 PAGEREF _Toc249292521 \h 66
+Figure 4.8: Add Transaction Web Screen	 PAGEREF _Toc249292522 \h 66
+Figure 4.9: Transaction Management App Screen	 PAGEREF _Toc249292523 \h 67
+Figure 4.10: Add Transaction App Screen	 PAGEREF _Toc249292524 \h 67
+Figure 4.11: AI Money Assistant Web - Natural-Language Transaction Entry	 PAGEREF _Toc249292525 \h 68
+Figure 4.12: AI Money Assistant Web - Ask AI	 PAGEREF _Toc249292526 \h 69
+Figure 4.13: AI Money Assistant App - Natural-Language Transaction Entry	 PAGEREF _Toc249292527 \h 70
+Figure 4.14: AI Money Assistant App - Ask AI	 PAGEREF _Toc249292528 \h 71
+Figure 4.15: AI Budget Coach Web Screen	 PAGEREF _Toc249292529 \h 72
+Figure 4.16: AI Budget Coach App Screen	 PAGEREF _Toc249292530 \h 74
+Figure 4.17: Spending Caps & Alerts Web Screen	 PAGEREF _Toc249292531 \h 74
+Figure 4.18: Spending Caps & Alerts App Screen	 PAGEREF _Toc249292532 \h 75
+
+LIST OF TABLES 
+ TOC \h \z \c "table" Table 2.1: Comparison of Existing Personal Finance Management Applications	 PAGEREF _Toc249292533 \h 16
+Table 2.2: SWOT Matrix Analysis of BudgetBot	 PAGEREF _Toc249292534 \h 19
+Table 3.1: Summary of Primary System Use Cases	 PAGEREF _Toc249292535 \h 31
+Table 3.2: Import Bank Statement & HITL Review Use Case	 PAGEREF _Toc249292536 \h 32
+Table 3.3: Automatic NLP Classification & HITL Override Use Case	 PAGEREF _Toc249292537 \h 33
+Table 3.4: RAG-Based Financial Data Q&A Use Case	 PAGEREF _Toc249292538 \h 33
+Table 3.5: Budget Limits & AI Financial Coach Use Case	 PAGEREF _Toc249292539 \h 35
+Table 3.6: Schema Specification for users	 PAGEREF _Toc249292540 \h 55
+Table 3.7: Schema Specification for transactions	 PAGEREF _Toc249292541 \h 56
+Table 3.8: Schema Specification for budget_caps	 PAGEREF _Toc249292542 \h 56
+Table 3.9: Schema Specification for savings_goals	 PAGEREF _Toc249292543 \h 57
+Table 3.10: Schema Specification for user_category_overrides	 PAGEREF _Toc249292544 \h 57
+Table 4.1: Five-Fold CV and Independent Test Comparison of ML Classifiers	 PAGEREF _Toc249292545 \h 77
+Table 4.2: Confidence-Stratified Accuracy & Error Analysis	 PAGEREF _Toc249292546 \h 78
+Table 4.3: Quantitative RAG Evaluation Results (Deterministic / Mock Verification)	 PAGEREF _Toc249292547 \h 78
+Table 4.4: BudgetBot Nine-Block Business Model Canvas	 PAGEREF _Toc249292548 \h 80
+
+
+EXECUTIVE SUMMARY
+Summary: The rapid expansion of digital banking and cashless payments in Vietnam has heightened challenges of mindless spending and manual expense-tracking fatigue among young consumers. Existing Personal Financial Management applications struggle to accurately categorize short, informal, unaccented Vietnamese transaction descriptions and leave historical financial data underutilized. To address these gaps, this project presents BudgetBot, an intelligent personal finance support platform combining Vietnamese NLP transaction classification, Human-in-the-Loop personalization, proactive budget coaching, and an evidence-backed Retrieval-Augmented Generation assistant.
+Methodology: BudgetBot adopts a locally deployed decoupled client-server architecture spanning a React 19 Web SPA and a React Native mobile client. A unified Python FastAPI backend coordinates PostgreSQL 15+ (five relational tables) and ChromaDB. Short Vietnamese descriptions undergo Unicode NFC normalization, noise removal, abbreviation expansion, and pyvi word segmentation before TF-IDF vectorization and Logistic Regression classification (selected after benchmarking against calibrated Linear SVC and Multinomial Naive Bayes), complemented by intent-priority rules and per-user HITL overrides. For conversational Q&A, ChromaDB hybrid chunks (monthly overview, category, and recent-highlight summaries paired with lightweight transaction-level chunks) work alongside deterministic SQL metrics, pluggable LangChain LLM/embedding providers, and a Faithfulness Verification Gate to prevent numerical hallucinations.
+Findings: The completed MVP delivers bcrypt/JWT authentication, multi-file statement and receipt ingestion (CSV, Excel, TXT, text/scanned PDFs, and receipt or bank-transfer images via Vision LLM extraction) with an interactive HITL Review Modal, 50/30/20 budget jar analytics, three-tier budget cap alerts (<80%, 80–100%, >100%), an AI Financial Coach, and grounded RAG Q&A with clickable transaction evidence tables. On the 174-sample independent test set, the standalone Logistic Regression classifier achieves 86.78% Accuracy and 86.64% Macro F1, while the full deployed hybrid pipeline achieves 83.33% Accuracy and 83.29% Macro F1 at 2.13 ms/sample average CPU latency (with high-confidence accuracy reaching 89.81%), and deterministic RAG verification achieves 100% numerical grounding across all benchmark scenarios.
+Recommendations: Future enhancements include Open Banking API / webhook integration for automatic real-time bank sync, Telegram Bot and Zalo Official Account deployment, fine-tuning Vietnamese Transformer models as user-corrected datasets grow, and distilling lightweight on-device OCR/VLM models for fully offline receipt scanning.
+INTRODUCTION
+Motivation
+Digital Transformation and the Growth of Cashless Payments
+In recent years, digital transformation in Vietnam has made significant progress, particularly in the finance and banking sectors. The widespread adoption of digital banking services, electronic wallets, and QR code payment methods has contributed to changes in consumers' payment habits and spending behavior. According to statistics released by the State Bank of Vietnam in 2026, the number of cashless payment transactions grew at an average annual rate of 58.86% during the 2021–2025 period, while the total transaction value increased by an average of 24.36% per year. Furthermore, in the first eight months of 2026, the number of cashless payment transactions continued to grow by more than 34% compared to the same period in the previous year. These figures reflect the rapid expansion of electronic payments and the increasing digitalization of financial activities in everyday life.
+Alongside these developments, personal financial transactions have become increasingly diverse, covering various categories such as food and beverages, online shopping, bill payments, transportation, and digital services. The ability to conduct transactions quickly, conveniently, and without relying on cash provides numerous benefits to users. However, as the volume of transactions increases and payments are conducted across multiple platforms, tracking, summarizing, and controlling personal income and expenses also present significant challenges.
+In this context, the application of technology to support personal financial management has become increasingly important, particularly solutions capable of automating the recording, categorization, and analysis of financial transactions and spending data.
+Practical Challenges in Personal Financial Management
+The convenience of electronic payments has also contributed to a significant concern: mindless spending. Users may gradually lose control over their personal finances, struggle to identify where their money is being spent, and face difficulties in achieving their savings goals.
+Although many users recognize the importance of Personal Financial Management, they may discontinue tracking their finances after a relatively short period due to several limitations and challenges associated with existing personal finance management applications:
+Limitations in Automatically Categorizing Short Vietnamese Transaction Descriptions: 
+In practice, Vietnamese transaction descriptions often contain abbreviations, slang, unaccented text, or informal bank transfer messages, such as "ck tien tro t5", "cf sang voi b", "grab di lam", and "bun bo hue 35k". These characteristics make it challenging for Artificial Intelligence models to accurately interpret transaction contexts and assign appropriate spending categories. Furthermore, some existing applications lack a systematic feedback loop that records user corrections and incorporates them into subsequent predictions, potentially resulting in repeated classification errors.
+Limitations in Utilizing and Analyzing Accumulated Financial Data:
+The growing adoption of AI in personal finance applications in the Vietnamese market has primarily focused on simplifying transaction recording and data entry, commonly referred to as Smart Input. Once financial data has been recorded, users often continue to rely on conventional spreadsheets, statistical reports, and static charts to understand their spending patterns.
+When users need answers to more complex financial questions, such as "How much more did I spend on dining out this month compared to last month?", "What were my largest expenses last week?", or "Which spending categories should I adjust to achieve my savings goals?", they may still need to manually filter transaction records, perform calculations, and interpret the results.
+There is currently no solution that enables conversational, analytical Q&A directly based on one’s personal data, complete with citations of verifiable evidence.
+Market and User Needs
+There is an urgent market demand for a financial management tool that is “comprehensively intelligent, personalized, and proactively interactive”. Modern users increasingly seek more than just quick transaction recording; they need a Smart Financial Assistant capable of supporting effective financial management through two core components:
+Smart Input – Intelligent Transaction Categorization
+This component focuses on automatically understanding and categorizing real-world Vietnamese transaction descriptions, including informal expressions, abbreviations, and unstructured text. It aims to simplify the transaction recording process, enhance the user experience, and incorporate a systematic feedback mechanism that captures user corrections to support continuous improvements in categorization accuracy.
+Smart Insight – Intelligent Financial Data Analysis
+Enables users to interact with, retrieve, verify, and analyze historical spending data through natural language conversations in Vietnamese. Leveraging RAG technology paired with SQL-backed numerical verification, the system provides intuitive and accurate insights supported by specific transaction records, preventing numerical hallucinations.
+Relevant Technological Trends
+The rapid advancement of Artificial Intelligence has created significant opportunities for developing intelligent personal financial management systems, particularly through the following technologies:
+Natural Language Processing 
+Feature extraction techniques, such as Term Frequency–Inverse Document Frequency, combined with machine learning algorithms for text classification, including Logistic Regression, Linear Support Vector Classification, and Multinomial Naive Bayes, as well as Vietnamese Transformer-based models such as PhoBERT, have demonstrated promising performance in short-text classification tasks. These approaches offer different advantages in terms of classification accuracy, computational efficiency, and resource requirements, making them potential solutions for automatically categorizing Vietnamese financial transaction descriptions.
+Retrieval-Augmented Generation 
+Retrieval-Augmented Generation combines Large Language Models, such as GPT-4o-mini, with vector databases, such as ChromaDB, and semantic search techniques to retrieve relevant information and generate context-aware responses. By grounding generated answers in users' actual financial transaction data, RAG can improve the relevance and reliability of responses while reducing the risk of hallucinations commonly associated with LLMs. Furthermore, RAG enables systems to incorporate updated financial information without requiring frequent model fine-tuning, potentially reducing maintenance costs and improving adaptability as users' financial data changes over time.
+Based on the practical challenges and technological opportunities discussed above, the research team has selected the topic "Developing a personal expense management support system based on NLP transaction classification and RAG-based Q&A".
+Objectives & Contributions
+General Objective
+To research, design, and develop a comprehensive AI-powered personal expense management assistant that operates reliably on local infrastructure, accessible seamlessly via both web and mobile client interfaces. The system aims to effectively address the challenges of automatically categorizing financial transactions based on real-world Vietnamese descriptions and providing intuitive, natural language question-answering capabilities for personal financial data through Retrieval-Augmented Generation technology.
+Furthermore, the project seeks to develop a practical and applicable product model while proposing potential commercialization and startup development strategies within the Financial Technology sector.
+Specific objectives
+Problem Analysis and Market Research: 
+Investigate personal expense management behaviors among young users in Vietnam; analyze the strengths and weaknesses of domestic and international Personal Financial Management applications; and apply strategic analysis frameworks, including Porter's Five Forces and SWOT, to evaluate market conditions, competitive dynamics, and potential business opportunities.
+System Architecture and Database Design:
+Design a web-based system architecture incorporating RESTful backend APIs developed using Python FastAPI, a normalized relational database for storing financial transaction data, and a vector database for storing semantic embeddings to support information retrieval.
+Development of an NLP-Based Automatic Transaction Classification Module:
+Develop a preprocessing pipeline for short Vietnamese transaction descriptions; conduct experiments and compare text classification approaches, including TF-IDF combined with Logistic Regression, Linear Support Vector Classification, and Multinomial Naive Bayes; and integrate a supplementary rule-based fallback mechanism to improve transaction categorization.
+Development of a Minimum Viable Product:
+Develop a modern, user-friendly, and intuitive web interface using React 19 alongside a cross-platform mobile interface using React Native, providing essential functionalities such as transaction entry and management, financial statistics visualization through an interactive dashboard, and a conversational AI interface for querying and analyzing personal financial data.
+Quantitative Performance Evaluation:
+Evaluate the performance of the transaction classification module using standard classification metrics, including Accuracy, Precision, Recall, and Macro F1-score. Additionally, assess the quality of the RAG-based question-answering system using the RAGAS evaluation framework, focusing on Context Precision, Context Recall, and Faithfulness.
+Business Model Development and Startup Strategy:
+Develop a comprehensive Business Model Canvas covering all nine building blocks to assess the feasibility of transforming BudgetBot into an independent Financial Technology startup, while identifying potential commercialization opportunities and long-term business development strategies.
+Scopes
+Research Subjects:
+Target Users: Individual users who need to regularly track, categorize, and manage their personal expenses, particularly university students, office workers, and young adults who frequently use cashless payment methods.
+Research Data: Personal financial transaction data, including transaction date, amount, spending category, and transaction notes or descriptions.
+Technological Focus: Natural Language Processing techniques for short Vietnamese texts, Retrieval-Augmented Generation, vector database architectures, Large Language Models, and modern web development frameworks.
+Scope of the Study:
+Functional Scope:
+Implement Create, Read, Update, and Delete operations for personal expense transactions and provide an overview dashboard with statistical charts and financial visualizations.
+Automatically predict appropriate spending categories when users enter new transaction descriptions.
+Allow users to manually correct predicted spending categories, record their feedback, and utilize these corrections to support improvements in the machine learning model.
+Provide an interactive conversational AI assistant that answers users' questions about their spending within specified time periods, supported by relevant transaction records as verifiable evidence.
+Data Scope:
+The system utilizes personal financial transaction data entered manually or via natural-language chat across the Web and Mobile interfaces, as well as batch-imported from standardized bank statement files (CSV, Excel .xlsx, TXT, and text-based or scanned PDF documents) and retail receipt or mobile bank-transfer images (.png, .jpg, .jpeg, .webp) selected from the device file system, photo library, or mobile camera.
+Deployment Environment:
+During the thesis MVP phase, the system uses a local-first setup on the development server: PostgreSQL 15, ChromaDB, CPU NLP classification, and local BGE-M3 (GGUF Q8_0) embeddings on Unsloth Studio run locally with zero hosting costs, while LLM/VLM tasks call NVIDIA NIM via an OpenAI-compatible API. For B2C commercialization, the backend and AI services will be centrally cloud-hosted so end users simply access the Web or Mobile app without self-hosting.
+System Limitations:
+Open Banking Integration: The system does not support direct integration with Open Banking APIs provided by Vietnamese banks due to legal constraints and security requirements associated with banking API access and sandbox environments.
+Vision-Based Receipt Extraction Dependency: Rather than training a standalone offline OCR engine from scratch, receipt image and scanned PDF extraction relies on an OpenAI-compatible Vision-Language Model endpoint (local Unsloth Studio / Ollama VLM or external API). Consequently, extraction speed and accuracy depend on image legibility and the availability of the configured VLM service.
+Professional Financial Investment Advisory: The system does not provide specialized investment advice related to stocks, cryptocurrencies, or real estate, in order to maintain ethical standards, promote responsible financial management, and minimize potential financial risks for users.
+Scientific and Practical Significance
+Scientific Significance:
+Application of NLP to Short, Unstructured Vietnamese Text: This project contributes empirical benchmarking of lightweight machine learning models—Logistic Regression, calibrated Linear Support Vector Classification, and Multinomial Naive Bayes—theoretically contrasted with a Vietnamese Transformer-based language model (PhoBERT) for future scaling. The evaluation focuses on short financial transaction descriptions characterized by abbreviations, missing diacritics, slang, and real-world category skew.
+Retrieval-Augmented Generation Strategy for Structured Data: The project proposes and evaluates a logical chunking strategy based on monthly and category-level transaction aggregation, rather than relying on fixed-length character-based chunking. This approach aims to improve the effectiveness of RAG in retrieving and analyzing structured financial transaction data while reducing the risk of hallucinations in generated responses.
+Transparent Quantitative Evaluation Framework: The project adopts rigorous academic evaluation metrics, including Macro F1-score for transaction classification and Context Precision, Context Recall, and Faithfulness for RAG-based question answering. These metrics provide an objective and systematic framework for assessing model performance and response quality rather than relying solely on subjective evaluations.
+Practical Significance:
+Enhancing Personal Financial Management Capabilities: The project aims to provide a free or low-cost solution that enables young users to conveniently track their income and expenses, develop more responsible spending habits, improve financial awareness, and reduce the risk of excessive spending and problematic personal debt.
+Optimizing User Experience: The system aims to reduce the time required for manual transaction categorization by more than 80% and simplify financial data retrieval through natural language conversations in Vietnamese. By enabling users to ask questions directly about their spending history, BudgetBot seeks to minimize the complexity of navigating traditional financial reports and statistical dashboards.
+Commercialization Potential and Startup Scalability: The project adopts a clearly defined modular architecture, providing opportunities for future expansion into a Software-as-a-Service product. Potential development directions include integration with messaging platforms such as Telegram and Zalo Official Account, as well as offering transaction classification APIs for electronic wallets and digital banking applications in Vietnam.
+LITERATURE REVIEW & BACKGROUND
+Overview of the PFM sector and market
+Digital Transformation in Personal Financial Management:
+Personal Financial Management refers to the process of planning, monitoring, organizing, and controlling an individual's or household's financial resources, including income, expenses, savings, budgets, and financial obligations. Effective personal financial management enables individuals to understand their financial situation, monitor spending habits, establish financial goals, and make more informed financial decisions.
+Traditionally, personal financial management relied on handwritten records, notebooks, and spreadsheet applications such as Microsoft Excel. Although these methods allow users to record and organize financial information, they often require considerable manual effort. Users must enter transaction details, assign spending categories, calculate totals, and maintain their records regularly.
+The development of digital banking, mobile payment systems, cloud computing, and financial technology has gradually transformed personal financial management into a more automated and accessible process.
+For the purpose of this study, PFM applications are categorized into three generations based on their technological capabilities:
+Generation 1: Traditional Record-Keeping Applications: These applications primarily rely on manual data entry and local data storage, offering basic functionalities such as financial spreadsheets and simple pie charts for expense visualization.
+Generation 2 – Cloud-Based and Cross-Platform Applications: These applications utilize cloud storage and enable data synchronization across multiple devices. They also provide automated budgeting features, spending reminders, and notifications to help users manage their finances more efficiently.
+Generation 3 – AI-Powered Personal Financial Management Applications: This generation integrates Artificial Intelligence and Natural Language Processing technologies to automatically categorize financial transactions, detect recurring expenses, identify unusual spending patterns, and provide AI-powered virtual assistants capable of interacting with users through natural language conversations.
+Market Demand Analysis Based on Reputable Research Reports:
+The assessment of market demand is based on findings from the following reputable market research reports:
+Visa Consumer Payment Attitudes Study 2023–2024 (Visa Inc.):
+56% of Vietnamese consumers reported carrying less cash than in the previous year, reflecting a significant shift toward digital payment methods in everyday transactions.
+89% of young consumers belonging to Generation Z and Generation Y have adopted cashless payment methods in their daily lives.
+Four out of five consumers use electronic wallets or mobile wallets as their primary payment method.
+By the end of 2024, more than 75% of in-person Visa card transactions in Vietnam were contactless, highlighting the rapid adoption of digital payment technologies and changing consumer payment behaviors.
+Financial Trends Report 2023 (Decision Lab – Survey of Over 1,000 Vietnamese Consumers):
+50% of survey participants identified "saving for unexpected financial difficulties" as their top financial priority, representing an increase of nearly 10% compared to 2022. This finding reflects growing financial concerns and the increasing importance of personal expense management.
+The proportion of consumers actively opening savings accounts or accumulating savings increased substantially, from 37% in 2022 to 62% in 2023. This trend suggests that Vietnamese consumers are becoming more conscious of financial planning and the importance of managing their personal cash flow effectively.
+Vietnam FinTech Market Report (Robocash Group, 2023):
+Vietnam was identified as the second-fastest-growing FinTech market in the ASEAN region, following Singapore, driven by high smartphone penetration and a substantial population with limited access to traditional banking services.
+The Vietnamese FinTech market was projected to reach approximately USD 18 billion by 2024, indicating significant growth potential within the country's digital financial ecosystem.
+Notably, more than 90% of FinTech investment capital was reportedly concentrated in digital payments and electronic wallets. This concentration suggests potential opportunities in relatively underserved segments, including Personal Financial Management, digital lending, and alternative credit scoring.
+Overall Assessment:
+The statistics presented above indicate that young consumers in Vietnam are increasingly adopting digital payment methods while demonstrating a growing interest in personal expense management and savings. However, opportunities remain for further innovation in the Personal Financial Management sector, particularly in developing intelligent solutions capable of automatically interpreting real-world Vietnamese transaction descriptions and enabling users to interact directly with their personal spending data through natural language conversations.
+Detailed functional comparison of related products
+To clarify the functional capabilities provided by existing applications and precisely identify solution gaps, the research team conducted a detailed analysis of the core functions of various applications—both in Vietnam and globally:
+Product Category
+Application
+Main Features
+Key Strengths
+Limitations
+Vietnamese Applications
+Money Lover
+- Multi-wallet management.
+- Budget planning and overspending alerts.
+- Loan tracking, savings accounts, and recurring bill reminders.
+- AI Chatbot "MoneyLover Assistant": Enter transactions through natural language messages - the AI automatically separates them into 2 transactions, categorizes them, and deducts the amounts from the correct wallet.
+- Smart receipt scanning: Take photos of supermarket/restaurant receipts; the AI automatically reads and extracts line items, dates, and total amounts.
+- Cross-platform synchronization.
+- A pioneer in integrating conversational AI data entry in Vietnam - significantly reduces typing operations.
+- The most comprehensive financial management feature ecosystem in the domestic market.
+- AI-powered data entry focuses on input recording - after transactions are saved, users still have to manually search through filters/static charts for analysis.
+- No reverse-query question-answering feature: Users cannot ask questions such as "Which category did I spend the most on this month?" and receive answers with supporting transaction evidence.
+- No quantitative classification accuracy evaluation mechanism.
+Vietnamese Applications
+Mona AI
+- A purely AI chat-based interface - no traditional data entry screen.
+- Record expenses through text messages or photos of receipts; the AI automatically "understands" the context and categorizes them into the corresponding financial "jars".
+- A system of spending "jars" organized by purpose.
+- Weekly/monthly expense summary reports.
+- Completely distinctive positioning: an "AI-first" PFM application in Vietnam, without a traditional data entry UI.
+- An extremely natural recording experience - feels like messaging a personal assistant.
+- No historical data querying/question-answering feature: Mona's AI handles input well but does not yet support users in analyzing, comparing, and re-examining saved spending data through conversation.
+- The product is still new, and its feature ecosystem is not as complete as those of established competitors.
+Vietnamese Applications
+MISA MoneyKeeper
+- Manual income and expense recording with detailed category classification.
+- Set spending limits by day/month/category and by event/trip.
+- Receipt scanning: Photograph vouchers and income/expense receipts for automatic recording.
+- AI-powered intelligent search: Search vouchers, receipts, and expenses using natural language commands instead of manual filters.
+- Export Excel/PDF reports; separate books for personal/family/work use.
+- A long-established, widely trusted brand; a fully Vietnamese-language interface.
+- The MISA AVA ecosystem is gradually being integrated across all products.
+- AI mainly supports searching/lookup - it is not yet sufficiently advanced for trend analysis, monthly comparisons, or financial advice through conversation.
+- The traditional manual data entry interface remains the primary workflow, with AI as a supplementary feature.
+- A high density of advertisements in the free version.
+Vietnamese Applications
+Digital Banking Applications 
+- 24/7 virtual chatbot assistants: support balance inquiries, transaction history, transfers, and scheduling banking appointments through conversation.
+- Automated AI OCR: Scan electricity/water bills to fill in customer codes and amounts; eKYC uses photos of national ID cards/passports for automated identity verification.
+- Real-time alerts for account balance changes or unusual transactions.
+- Basic expense categorization by group.
+- Built directly into banking platforms - 100% accurate transaction data, with no manual entry required.
+- Bank-grade security and high reliability.
+- Not dedicated PFM tools: Banking chatbots are optimized for transactions and do not analyze personal spending based on real-world Vietnamese context.
+- Do not allow users to ask aggregated analytical questions such as "Did I spend more or less last month than this month?" with specific supporting transaction evidence.
+- Each bank only sees its own data - it cannot aggregate the user's entire cash flow from multiple sources.
+International Applications
+YNAB (You Need A Budget)
+- "Zero-based Budgeting" budget allocation method.
+- Automatic synchronization with thousands of international bank accounts.
+- Long-term financial goal management; Net Worth and Cash Flow reports.
+- Shared accounts for couples/families.
+- Its proactive budgeting philosophy is rated the most effective in the world.
+- Approximately $14.99/month - too expensive for Vietnamese students/users.
+- Very steep learning curve.
+- Does not connect to Vietnamese banks; does not support Vietnamese.
+International Applications
+Copilot Money
+- Multi-account synchronization.
+- Automatic transaction categorization and relearning based on user corrections.
+- Recurring subscription detection; real-time net worth reporting.
+- The most outstanding UI/UX in the market.
+- Exclusive to iOS/macOS; only supports banks in the US/Canada.
+- No conversational question-answering feature.
+International Applications
+Cleo / Bilance
+- Conversational chatbot for spending analysis, wasteful spending alerts, and financial health scoring.
+- Answer spending questions via chat messages; weekly budget planning.
+- Turns financial management into an enjoyable conversation.
+- Integrates conversational analysis of personal data.
+- Only supports English and banks in Europe/North America.
+- Sometimes makes numerical errors when answering complex questions.
+Table 2. SEQ Table \* ARABIC 1: Comparison of Existing Personal Finance Management Applications
+Identifying the Innovation Gap - BudgetBot's Unique Value Proposition:
+Based on an analysis of the competitive landscape during 2025-2026, the Vietnamese Personal Financial Management market is currently experiencing the First Wave of AI: Intelligent Input Processing. Money Lover, Mona AI, and MISA are all competing intensively to address the challenge of "how to make financial recording faster and easier" through AI-powered chatbots for transaction entry and Optical Character Recognition for receipt scanning.
+This represents significant progress, but it also highlights a current limitation: These applications have only solved the first half of the user journey, while the equally important second half remains unresolved - "What should I do with the accumulated spending data?"
+BudgetBot positions itself as a pioneer in the Second Wave of AI: Intelligent Data Utilization, aiming to address a gap that has not yet been comprehensively resolved in the domestic market:
+Technical Gap - Measurable NLP-Based Classification with a User Feedback Mechanism: Existing applications have integrated AI-based transaction classification. However, two technical limitations need to be highlighted:
+Regarding User Experience: When AI incorrectly classifies a transaction, users may manually correct the category. However, the system lacks a systematic feedback loop for learning from these corrections, meaning that similar transactions may continue to be misclassified in the future. BudgetBot develops a mechanism for storing users' correction histories to improve the training dataset over time.
+Regarding the Academic Contribution of the Study: Unlike commercial products that do not publicly disclose their methodologies, BudgetBot develops an NLP pipeline with a standardized academic quantitative evaluation process (Accuracy and Macro F1-score on an independent test set) and conducts experimental comparisons among different models (Logistic Regression, Linear SVC, and Multinomial Naive Bayes). This represents a contribution to research reproducibility and transparency, providing value to the academic community and establishing a foundation for future product optimization, rather than being a feature directly visible to end users.
+Product Gap - Evidence-Based Analytical Question Answering: Currently, no domestic PFM application provides a feature that allows users to ask analytical questions in natural Vietnamese, such as "By what percentage did my spending in September exceed that in August?" or "What were my three largest transactions last week?", and receive answers accompanied by a list of original transaction records serving as verifiable evidence, without fabricated numerical data. This is precisely the core contribution of the Retrieval-Augmented Generation pipeline in BudgetBot.
+Academic Gap - RAG for Structured Financial Data: While international RAG research has primarily focused on unstructured text, BudgetBot proposes and validates a chunking strategy based on monthly and category-level aggregation - a specialized RAG approach for structured financial transaction databases, quantitatively evaluated using the RAGAS framework (Faithfulness, Context Precision, and Context Recall). This represents an academic contribution with independent research value.
+In summary: While Money Lover and Mona AI are addressing the question "How can users record their financial transactions more quickly?", BudgetBot addresses the next question - "How can users understand and effectively utilize the spending data they have recorded?" - through a measurable, evidence-based AI architecture that can be scaled into a commercial product.
+Startup Environment and Strategic Analysis
+Porter's Five Forces Analysis:
+Competitive Rivalry (High): Major applications such as Money Lover, MISA MoneyKeeper, and the newcomer Mona AI have already established market shares and are actively promoting Wave 1 - "Smart Input". However, these products have not yet entered Wave 2 - "Smart Insight", creating a strategic competitive gap that BudgetBot could potentially capture.
+Threat of Substitutes (Moderate): Excel/Google Sheets spreadsheets or expense management features integrated into digital banking applications represent alternative solutions. However, these solutions are often rigid, fragment financial cash flows across different banks, and lack intelligent conversational analytical capabilities.
+Bargaining Power of Customers (High): Users have numerous free alternatives and are willing to abandon an application if its operations are complicated, transaction classifications are frequently incorrect, or the AI model provides inaccurate numerical responses.
+Bargaining Power of Suppliers (Low–Moderate): Supplier pressure stems mainly from LLM/VLM inference API costs. Running storage, CPU NLP, and BGE-M3 embeddings locally on Unsloth Studio eliminates cloud hosting and embedding fees during the MVP phase, while the pluggable OpenAI-compatible API lets BudgetBot switch providers (NVIDIA NIM, OpenAI, Gemini) or self-host open-source models (Unsloth/Ollama) with minimal lock-in.
+Threat of New Entrants (High): The technical barriers to developing a simple AI chat application are continuously decreasing. Therefore, BudgetBot's competitive advantage must be based on the quality of its Vietnamese transaction classification model, evaluated using standardized metrics, and an optimized RAG chunking algorithm for structured data.
+SWOT Matrix Analysis:
+Based on the analyses presented above, the research team develops a SWOT matrix to position the BudgetBot product:
+Internal
+Strengths - S
+Weaknesses - W
+
+- Lightweight NLP algorithm, specifically optimized for short Vietnamese transaction descriptions.
+- RAG architecture with structured-data chunking (month/category) prevents numerical hallucinations.
+- Provides citations to original transaction records as evidence.
+- Low infrastructure operating costs.
+- The initial training dataset needs to be developed and manually labeled.
+- No automatic connection to the APIs of major banking systems.
+- Dependence on internet quality and text-generation APIs from external LLMs.
+External
+Opportunities - O
+Threats - T
+
+- The rate of cashless payments is growing explosively in Vietnam.
+- Young users have high demand for personalized AI tools.
+- Potential to collaborate with/sell transaction classification APIs to digital banking applications/e-wallets.
+- Information security issues, strict personal data protection compliance (Decree No. 13/2023/ND-CP), and users’ concerns about financial data leaks.
+- Intense competition from major competitors if they accelerate the integration of similar AI features.
+- Changes in the API pricing policies of LLM providers.
+Table 2. SEQ Table \* ARABIC 2: SWOT Matrix Analysis of BudgetBot
+System Requirements Identification
+Based on the detailed project proposal and project specification documents, the BudgetBot system is designed with a comprehensive set of Functional Requirements and Non-Functional Requirements.
+Functional Requirements:
+Transaction Management and Statistics Module:
+FR-01 (Add Transaction): Allows users to enter new transactions with the following fields: date, amount, category, and description.
+FR-02 (View Transaction List): Displays a list of recorded transactions in chronological order, with support for pagination and searching.
+FR-03 (Edit Transaction): Allows users to modify previously entered transaction information.
+FR-04 (Delete Transaction): Allows users to delete an incorrectly entered transaction with explicit user confirmation (consistent with Figure 3.8).
+FR-05 (Expense Statistics): Aggregates total income, total expenses, and balances across All Time, Day, Month, and Year scopes as well as by category.
+FR-06 (Visual Dashboard): Visually presents financial analytics through 50/30/20 budget allocation jars (with custom jar ratios stored locally per device), Top-3 expense driver charts, category doughnut/pie charts, and 12-month income vs. expense bar charts using Recharts on Web and react-native-gifted-charts on Mobile.
+FR-07 (RESTful API System): Develops standard CRUD API endpoints for transaction management, enabling secure connections to and data storage in the PostgreSQL database.
+FR-08 (User Account Management): Provides user registration, login, and JWT-based authorization functionalities to ensure data isolation between users.
+NLP-Based Transaction Classification Module:
+FR-09 (Text Preprocessing): Automatically normalizes Vietnamese text from transaction descriptions: converts text to lowercase, removes special characters and unnecessary numbers, and performs Vietnamese word segmentation.
+FR-10 (Automatic Classification Prediction): Identifies input transaction descriptions and automatically assigns category labels.
+FR-11 (Model Training and Comparison): Applies TF-IDF vectorization, trains and benchmarks Logistic Regression, calibrated Linear SVC, and Multinomial Naive Bayes, selecting Logistic Regression as the deployed model.
+FR-12 (Classification Integration into Transaction Workflow): Invokes automatic NLP categorization seamlessly during statement/receipt ingestion, natural-language chat logging, and transaction creation when no category is supplied. In the manual Add Transaction modal on Web and Mobile, users explicitly select a category (defaulting to Food) before submission.
+FR-13 (Hybrid Intent Rules & Confidence Scoring): Combines intent-priority keyword/regex rules (for clear cashflow, transfer, food, shopping, and utility patterns), income-sign heuristics, calibrated ML confidence tiers (High ≥ 0.70, Medium 0.45–0.70, Low < 0.45), and out-of-vocabulary (OOV) fallback rules.
+FR-14 (User Category Correction Mechanism): Allows users to override incorrect AI-predicted categories and persists each correction for immediate per-user personalization. The backend also supports inspecting and deleting learned HITL rules, with a dedicated self-service management screen planned as a future UI enhancement.
+RAG-Based Question Answering Module:
+FR-15 (Structured Data Aggregation & Hybrid Chunking): Aggregates transaction data from PostgreSQL into monthly overview, category, and recent-highlight summary documents alongside lightweight transaction-level chunks for fine-grained merchant and item lookups.
+FR-16 (Vector Embedding Generation and Storage): Converts the summarized documents into vector embeddings and stores them in the ChromaDB vector database.
+FR-17 (Semantic Retrieval): Performs Semantic Search on ChromaDB based on users' questions to retrieve the Top-K most relevant documents.
+FR-18 (LLM-Based Answer Generation): Combines the user's question with the retrieved contextual data and incorporates them into an optimized prompt for the configured LLM, validated by the Faithfulness Verification Gate.
+FR-19 (Conversational Chatbot Interface): Provides a user-friendly conversational interface that displays answers accompanied by tables/lists of source transactions as supporting evidence.
+FR-20 (Exception Handling / Edge Cases): Establishes guardrails to refuse questions outside the scope of personal finance or provide warnings when insufficient data is available.
+FR-21 (Event-Driven Synchronization and Re-indexing): Automatically updates and re-embeds affected hybrid chunks in ChromaDB whenever transactions are added, edited, or deleted, with an on-demand full re-indexing endpoint when needed.
+System Evaluation Module:
+FR-22 (NLP Module Evaluation): Measures and reports evaluation metrics, including Accuracy, Precision, Recall, F1-score, and particularly Macro F1, on an independent test set.
+FR-23 (RAG Module Evaluation): Evaluates retrieval and answer quality along RAGAS-aligned dimensions—Context Precision, Context Recall, and Faithfulness—using deterministic SQL/trace verification in the MVP benchmark, with optional native RAGAS LLM-as-a-judge support.
+FR-24 (Testing and Optimization): Conducts comprehensive integration testing and prompt/pipeline tuning to meet a minimum Faithfulness target of ≥ 80% (with the runtime Verification Gate enforcing ≥ 85% numerical match and zero numerical discrepancies before fallback).
+FR-25 (Budget Limits & Threshold Alerts): Allows users to configure recurring monthly category spending caps (also viewable in yearly mode scaled ×12) and displays real-time utilization progress with Green (<80%), Yellow Warning (80–100%), and Red Exceeded (>100%) alerts.
+FR-26 (AI Financial Coach & Savings Goals): Provides end-of-month run-rate spending forecasts, recurring spending leak detection, Z-score and 3-month category-baseline anomaly detection, Quick-Cap recommendations, savings goal planning, and purchase impact simulation.
+Non-Functional Requirements:
+Performance & Response Time:
+The NLP classification API target response time is under 300 ms end-to-end (with local CPU model inference measured at ~2.13 ms/sample, well below 5 ms).
+The RAG retrieval and answer generation design target is 2–4 seconds under normal LLM API conditions (actual latency depends on the configured external LLM provider).
+Accuracy & Reliability: The standalone NLP classifier targets a minimum Macro F1 score of ≥ 85% (and ≥ 80% Macro F1 across the full rule-augmented hybrid pipeline, with an internal quality gate of ≥ 90% accuracy on the High-confidence tier); the RAG Faithfulness score exceeds 80% with SQL-verified numerical grounding.
+Security & Privacy: User passwords are securely hashed using the bcrypt algorithm; authentication is performed through JWT; financial data does not store sensitive information.
+Usability: The web interface follows Responsive design standards, adheres to modern design principles, and features intuitive colors and dynamic charts.
+Scalability & Portability: The system adopts a Decoupled Architecture, ready for Docker containerization and efficient local deployment across developer workstations or dedicated on-premise local servers.
+ Theoretical Foundations
+Natural Language Processing for Short Vietnamese Text Classification:
+Characteristics of Vietnamese Transaction Descriptions:
+Personal financial transaction texts in Vietnam have several distinctive characteristics:
+Very Short Text Length: Typically consisting of only 1 to 5 words.
+Missing Diacritics, Abbreviations, and Slang: Users often type without Vietnamese diacritics to save time.
+Class Imbalance: Food and beverage transactions often account for 50–70% of total transactions, while categories such as "Health" and "Subscriptions" occur very infrequently.
+Vietnamese Text Preprocessing Procedure:
+Text Normalization: Converts all characters to lowercase; removes punctuation marks, special characters, emojis, and numerical digits that do not carry classification-related semantic meaning.
+Vietnamese Word Segmentation: Unlike English, Vietnamese contains compound words consisting of two or more syllables. This study utilizes specialized open-source libraries such as pyvi to perform morphological analysis and accurate word segmentation:
+Illustration of the Word Segmentation Process: 
+     "đi siêu thị mua bánh kẹo" ⟶ ["đi", "siêu_thị", "mua", "bánh_kẹo"]
+TF-IDF Feature Extraction Technique:
+TF-IDF is a statistical method used to evaluate the importance of a word in a document relative to the entire dataset:
+TF-IDF(t,d,D)=TF(t,d)×IDF(t,D)
+      With: 
+TF(t,d) is the frequency of occurrence of term t in transaction description d.
+IDF(t,D) is the inverse frequency of occurrence of the term t across the entire document D.
+TF-IDF helps highlight highly discriminative words while reducing the weights of words that occur too frequently but have little significance in identifying categories.
+Machine Learning Algorithms for Text Classification:
+Logistic Regression:
+A regularized linear probabilistic classifier modeling multi-class category probabilities via softmax over high-dimensional TF-IDF n-gram features. Configured with C=5.0, it delivers fast CPU inference (~2.13 ms/sample on the deployed pipeline), calibrated confidence scores (High ≥ 0.70, Medium 0.45–0.70, Low < 0.45) for HITL review routing, and the highest standalone Macro F1-score (86.64%, with the deployed rule-augmented hybrid pipeline achieving 83.29% Macro F1) across benchmarked models.
+Linear Support Vector Classifier:
+The algorithm searches for an optimal hyperplane in a multidimensional feature space to separate data classes with the maximum margin.
+Linear SVC is particularly powerful and efficient for high-dimensional sparse data generated by TF-IDF, while also providing extremely fast inference speeds.
+Multinomial Naive Bayes:
+A probabilistic classification algorithm based on Bayes' theorem, with the naive assumption of independence among features:
+Pc|d∝Pci=1nPti|cfi
+MNB is well-suited for word frequency count data, offers fast training times, and performs robustly even when the initial sample dataset is limited.
+Model Selection & Comparison with PhoBERT:
+PhoBERT is a pre-trained Transformer model specifically designed for Vietnamese. Although it provides strong semantic representations for long text, fine-tuning it on very short expense descriptions and compact datasets requires substantial compute, risks overfitting, and increases latency. In this project, three lightweight models—Logistic Regression, calibrated Linear SVC, and Multinomial Naive Bayes—are compared via 5-fold cross-validation and an independent test set, with Logistic Regression achieving the highest standalone Macro F1-score (86.64% standalone; 83.29% in the deployed rule-augmented hybrid pipeline) and selected for production. PhoBERT is retained as a theoretical reference for future scaling.
+Rule-Based Fallback Mechanism:
+To ensure that the actual user experience is not interrupted when the machine learning model has low confidence, the system integrates a set of keyword-based rules that map clearly identifiable keywords.
+RAG Techniques for Financial Data:
+Concept and Overall RAG Architecture:
+RAG is an AI architecture that combines two processes: Information Retrieval from a separate knowledge base and Text Generation through a Large Language Model.
+The standard RAG process consists of three steps:
+Indexing: Source data is divided into chunks, converted into vector embeddings, and stored in a Vector Database.
+Retrieval: When a user asks a question, the question is converted into a vector embedding. The system performs a similarity search in the Vector Database to select the K most relevant data chunks.
+Generation: The user's question, together with the K retrieved context chunks, is incorporated into a Prompt template and provided to the LLM to synthesize and generate a natural language response.
+Structured Data Chunking Strategy:
+Relying solely on raw individual transaction rows as disconnected chunks fragments macro financial context and degrades retrieval quality for trend and multi-month comparison queries.
+In the BudgetBot project, the research team implements a Hybrid Chunking Strategy in ChromaDB, combining monthly overview, category, and recent-highlight summary chunks for accurate macro comparisons with lightweight transaction-level chunks for fine-grained merchant and item lookups (e.g., "coffee / milk tea"):
+Monthly Category-Level Aggregated Chunk:
+"Tháng 05/2026 – Danh mục Ăn uống: 18 giao dịch, tổng chi tiêu 4.250.000 VNĐ, trung bình 236.000 VNĐ/giao dịch. Giao dịch lớn nhất là 850.000 VNĐ tại Nhà hàng Hải sản ngày 15/05/2026."
+Monthly Overall Aggregated Chunk:
+"Tổng kết tài chính Tháng 05/2026: Tổng thu 15.000.000 VNĐ, Tổng chi 10.500.000 VNĐ, Số dư tiết kiệm 4.500.000 VNĐ. Danh mục chiếm tỷ trọng lớn nhất là Ăn uống (40.5%), tiếp theo là Hóa đơn & Tiện ích (28.5%)."
+This strategy fully preserves the structured financial semantics, providing the LLM with sufficient information to compare trends across months or analyze spending proportions without having to process thousands of raw transaction records.
+Vector Database and Embedding Model:
+ChromaDB: A lightweight, open-source vector database that runs directly in memory or on a local server, supporting high-performance Cosine distance search without requiring complex infrastructure configuration.
+Embedding Model: The RAG pipeline uses a pluggable OpenAI-compatible embedding layer (defaulting in code to text-embedding-3-small, 1536 dimensions, with optional local SentenceTransformer support). In the thesis deployment, BudgetBot runs the multilingual BGE-M3 model (GGUF Q8_0, 1024 dimensions) locally on Unsloth Studio for high-accuracy Vietnamese retrieval at zero token cost.
+Cosine Similarity:
+Cosine Similarityu,v=u⋅v‖u‖‖v‖=i=1nuivii=1nui2i=1nvi2
+Controlling Hallucinations Through Verified Data Retrieval:
+To support multi-turn investigative dialogues and guarantee numerical accuracy, the system precedes retrieval with a multi-turn query rewriter that carries over timeframes, categories, and merchant entities across follow-ups. It then executes Dual-Path Hybrid Retrieval paired with a Faithfulness Verification Gate: deterministic SQL metrics, source transactions, and live Advisor/Goal signals are fetched from PostgreSQL alongside ChromaDB Top-K semantic chunks (with batched embeddings and an automatic in-memory cosine fallback). Internal token streaming between the backend and the configured LLM prevents timeouts on long generations; after verifying every numerical figure against SQL ground truth (retrying once or returning a deterministic fallback summary if needed), the chat service returns a single structured JSON response.
+System Evaluation Methods and Metrics:
+Evaluation of the NLP-Based Transaction Classification Module:
+To evaluate the classification model (via 5-fold cross-validation on 1,000 training samples and an independent 174-sample test set), the research team uses the following metrics:
+Accuracy: The proportion of correct predictions across the entire dataset:
+Accuracy=TP+TNTP+TN+FP+FN
+Precision: The proportion of correct predictions among the samples predicted to belong to class c:
+Precisionc=TPcTPc+FPc
+Recall: The proportion of actual samples belonging to class c that are correctly identified:
+Recallc=TPcTPc+FNc
+F1-Score: The harmonic mean of Precision and Recall for each class:
+F1c=2×Precisionc×RecallcPrecisionc+Recallc
+Macro F1: The unweighted arithmetic mean of the F1-Scores across all classes:
+Macro F1=1Cc∈CF1c
+Scientific Reason: In real-world personal expense histories, transaction counts across categories are heavily skewed toward daily essentials such as Food. Accordingly, the training dataset is balanced (1,000 samples across 10 categories) to prevent majority-class bias, and Macro F1 is adopted as the primary metric to evaluate classification quality equally across both frequent and infrequent categories.
+Evaluation of the RAG Module Using the RAGAS Framework:
+The research team develops an expanded evaluation suite consisting of 28 integrated investigative and multi-turn scenarios paired with 37 module-level benchmark scenarios. The suite evaluates retrieval and generation along RAGAS-aligned dimensions using automated deterministic verification against SQL ground truth (with optional native RAGAS LLM-as-a-judge integration for live-LLM field studies):
+Retrieval Layer Evaluation:
+Context Precision: Measures the proportion of retrieved chunks that actually contain information relevant to the question and are ranked highly in the retrieval results.
+Context Recall: Measures the proportion of necessary information contained in the ground truth answer that the system successfully retrieves from the vector database.
+Generation Layer Evaluation:
+Faithfulness: Conceptually measures the proportion of claims in the generated answer supported by retrieved context (|V| / |S|). In the deployed BudgetBot Verification Gate and deterministic benchmark, this is operationalized by extracting every financial figure from the answer and verifying it against PostgreSQL SQL ground truth (requiring ≥ 85% match with zero numerical discrepancies; otherwise retrying once or falling back to a verified SQL summary):
+Faithfulness=VS
+Where:
+∣V∣: The number of claims/statements in the answer that are directly supported by the context retrieved from actual transaction data.
+∣S∣: The total number of claims/statements appearing in the answer generated by the Large Language Model.
+The project's target: To achieve a Faithfulness score of at least 80% (enforced at ≥ 85% with zero numerical discrepancies by the runtime Verification Gate).
+Answer Relevance: Evaluates the extent to which the answer directly and comprehensively addresses the user's question, without being unnecessarily verbose or providing redundant information.
+
+PRODUCT DESIGN AND DEVELOPMENT
+System Architecture
+The BudgetBot system is engineered following a modern decoupled client-server architecture with clear separation of concerns across presentation clients, unified FastAPI business/AI services, hybrid persistence, and local containerized deployment.
+The overall architecture comprises four core functional tiers:
+•  Presentation Tier: Delivers dual-platform access through (1) a Web Single-Page Application built with React 19, Vite, Recharts, and modular CSS, and (2) a cross-platform mobile app built with Expo and React Native using react-native-gifted-charts. Both clients communicate with the backend over RESTful JSON APIs secured by Bearer JWT authentication.
+•  Unified Backend & AI Services Tier: A unified Python FastAPI service coordinating five core domains: (a) bcrypt authentication and stateless JWT session management; (b) transaction CRUD, tabular statement parsing (CSV, Excel, TXT), Vision-LLM receipt and PDF extraction with per-file progress and error isolation, and monthly analytics; (c) monthly category budget caps and proactive financial coaching (forecasts, savings goals, and purchase simulations); (d) a 10-category Vietnamese NLP pipeline combining personal HITL overrides, bilingual keyword/intent rules, and pyvi + TF-IDF + Logistic Regression; and (e) a multi-turn RAG service combining query rewriting, personalized prompt suggestions, deterministic PostgreSQL SQL metrics, live Advisor/Goal context, ChromaDB hybrid retrieval with cosine fallback, internal LLM streaming, and a Faithfulness Verification Gate.
+•  Persistence & Data Storage Tier: Decouples ACID transactional state from semantic search. PostgreSQL 15+ stores five relational tables (users, transactions, budget_caps, savings_goals, and user_category_overrides), while ChromaDB persists hybrid vector chunks (overview, category, recent-highlight, and lightweight transaction chunks) strictly isolated per user.
+•  Local Infrastructure & Deployment Tier: PostgreSQL 15 runs inside Docker with automatic SQL schema initialization and constraint migrations. The FastAPI backend and React frontend run locally on the host workstation alongside local staging storage for uploaded statements.
+Use-case Diagram
+Figure 3.1 illustrates the functional interactions between the primary actor and the BudgetBot system across authentication, multi-channel transaction management, NLP auto-classification with HITL overrides, budget threshold monitoring, proactive AI coaching, and RAG-based financial Q&A.
+
+Figure 3. SEQ figure \r 1 \* ARABIC 1: BudgetBot System Use-case Diagram
+Summary of System Use Cases:
+ID
+Use Case
+Core Responsibility
+UC-01 / UC-02
+User Registration & Login
+Account creation (bcrypt) and JWT session authentication.
+UC-03
+Import Statements & Receipts
+Batch-upload CSV/Excel/TXT/PDF statements or receipt/transfer images, auto-classify via NLP/VLM, and verify in HITL ReviewModal.
+UC-04
+Add Transaction
+Create transactions via modal form or natural-language chat.
+UC-05 – UC-07
+View, Filter, Edit & Delete
+Search, filter by period/category, edit fields (triggering HITL), or delete records.
+UC-08
+NLP Auto-Classification
+Predict 10 standard categories using personal overrides, rules, and pyvi + TF-IDF + Logistic Regression.
+UC-09
+Personalized HITL Override
+Persist user category corrections into user_category_overrides for instant personalization.
+UC-10
+Overview Analytics Dashboard
+Visualize KPI cards, 50/30/20 budget allocation jars, Top-3 expense drivers, 12-month bar chart, and category pie chart.
+UC-11
+Budget Limits & Alerts
+Configure recurring monthly category caps and display 3-tier alerts (<80%, 80–100%, >100%).
+UC-12
+AI Coach & Savings Goals
+Run-rate forecast, anomaly detection, goal planning, purchase simulation, and Quick-Cap.
+UC-13
+RAG Financial Data Q&A
+Natural-language Q&A combining SQL ground truth, ChromaDB chunks, LLM, and verification gate.
+Table 3. SEQ Table \* ARABIC \r 1 1: Summary of Primary System Use Cases
+Import Bank Statement & HITL Review (UC-03 / UC-09):
+Component
+Content
+Actor
+User
+Preconditions
+User is authenticated with a valid JWT token and selects one or more bank statements (.csv, .xlsx, .txt, .pdf) or receipt/transfer images (.png, .jpg, .jpeg, .webp).
+Main Flow
+1. User selects one or more bank statements or receipt/transfer images on the Overview screen; the client uploads each file with live progress and per-file error isolation.
+2. Backend parses tabular statements or extracts receipt/PDF data via Vision LLM, then applies personal overrides and NLP classification.
+3. Client aggregates extracted transactions in the Review Modal with confidence badges (All, Needs Attention, High).
+4. User reviews, adjusts categories, or removes unwanted rows and confirms saving.
+5. Backend saves verified transactions to PostgreSQL, updates personal override rules, and syncs vector chunks in ChromaDB.
+Alternative Flow
+Unreadable or invalid files report per-file errors without discarding valid rows; the user can edit or remove individual rows before saving.
+Postconditions
+Verified transactions are persisted, personal overrides are learned, and RAG vector chunks are up to date.
+Table 3. SEQ Table \* ARABIC 2: Import Bank Statement & HITL Review Use Case
+Automatic NLP Classification & Personalized Override (UC-08 / UC-09):
+Component
+Content
+Actor
+User
+Preconditions
+Trained TF-IDF vectorizer and Logistic Regression model are loaded; user may have prior overrides.
+Main Flow
+1. System normalizes the transaction description and checks the user's saved category overrides. 
+2. If no override matches, the backend combines bilingual intent-priority rules (cashflow, transfer, food, shopping, utilities) with the ML pipeline. 
+3. The preprocessor normalizes Unicode NFC, strips bank noise, expands abbreviations, and segments Vietnamese words with pyvi. 
+4. TF-IDF + Logistic Regression predicts the category and confidence score, refined by intent regex and sign heuristics. 
+5. Any user correction in the Review or Edit Modal is saved as a personal override for future transactions.
+Alternative Flow
+If the description is out-of-vocabulary and matches no fallback rule, the system assigns 'Other' with 'low' confidence for HITL review.
+Postconditions
+Low-latency (~2.13 ms/sample, < 5 ms) CPU classification result is returned; future matching descriptions resolve directly via personal override memory.
+Table 3. SEQ Table \* ARABIC 3: Automatic NLP Classification & HITL Override Use Case
+RAG-Based Financial Data Q&A with Verification (UC-13):
+Component
+Content
+Actor
+User
+Preconditions
+User is authenticated and has recorded transactions indexed in ChromaDB.
+Main Flow
+1. Chat UI loads four personalized prompt suggestions based on spending leaks, cap risks, anomalies, and goals; the user submits a question or launches an 'Ask AI Deeper' prompt from Coach.
+2. The RAG service ensures chunks are indexed, rewrites multi-turn follow-ups, and normalizes intent, timeframe, and categories. 
+3. Dual-Path Retrieval gathers deterministic SQL metrics, source transactions, and Advisor/Goal signals from PostgreSQL alongside Top-K hybrid chunks from ChromaDB. 
+4. The configured LLM streams tokens internally on the backend to prevent timeouts while generating a grounded response. 
+5. The verification gate validates all numerical figures before returning a structured reply with Markdown insights, summary KPI cards, and verifiable transaction evidence.
+Alternative Flow
+If ChromaDB index lookup fails, vector search falls back to in-memory cosine similarity; if numerical verification fails after one retry, the system returns a verified deterministic summary.
+Postconditions
+User receives an accurate, auditable financial answer without numerical hallucinations.
+Table 3. SEQ Table \* ARABIC 4: RAG-Based Financial Data Q&A Use Case
+Budget Limits, Threshold Alerts & AI Financial Coach (UC-11 / UC-12):
+Component
+Content
+Actor
+User
+Preconditions
+User is authenticated and navigates to the Limits & Alerts or AI Coach screen.
+Main Flow
+1. Limits screen fetches active category caps and monthly spending totals to compute utilization P = (Spent / Cap) x 100%.
+2. Progress bars and alerts display three tiers: Green (<80%), Yellow Warning (80% <= P <= 100%), and Red Exceeded (P > 100%).
+3. User creates or updates a recurring monthly category cap (amount > 0), persisted in PostgreSQL.
+4. On the Coach screen, the user views run-rate forecasts, spending anomalies, savings goal plans, purchase simulations, and one-click Quick-Cap suggestions.
+Alternative Flow
+Positive spending limits (amount > 0) are validated on both Web and Mobile before submission, with non-negative constraints enforced in PostgreSQL; users can add or delete savings goals at any time.
+Postconditions
+Monthly spending limits, alerts, and savings goals remain synchronized with live transactions.
+Table 3. SEQ Table \* ARABIC 5: Budget Limits & AI Financial Coach Use Case
+Activity Diagram
+Activity Diagram for User Registration
+Illustrates account creation: validating username, full name, and password, checking for duplicate usernames in PostgreSQL, hashing passwords with bcrypt, and saving the new account.
+
+Figure 3. SEQ figure \* ARABIC 2: Activity Diagram for User Registration
+Activity Diagram for User Login
+Illustrates user authentication: looking up the account in PostgreSQL, verifying the bcrypt password hash, issuing an HS256 JWT token, and redirecting to the dashboard.
+
+Figure 3. SEQ figure \* ARABIC 3: Activity Diagram for User Login
+Activity Diagram for Importing Transactions from File
+Models single and multi-file import for bank statements (CSV, Excel, TXT, PDF) and receipt/transfer images: parsing or Vision-LLM extraction, NLP and personal-override categorization, HITL verification in the Review Modal, batch saving to PostgreSQL, and ChromaDB synchronization.
+
+Figure 3. SEQ figure \* ARABIC 4: Activity Diagram for Importing Transactions from File
+Activity Diagram for Adding a Transaction
+Covers manual transaction entry on Web/Mobile and natural-language chat entry, including input validation, PostgreSQL storage, and incremental ChromaDB re-indexing.
+
+Figure 3. SEQ figure \* ARABIC 5: Activity Diagram for Adding a Transaction
+Activity Diagram for Viewing, Searching, and Filtering Transactions
+Models transaction browsing: filtering by time scope (All, Day, Month, Year) and category, accent-insensitive search, sorting, pagination (10/20/50 rows), and resetting filters.
+
+Figure 3. SEQ figure \* ARABIC 6: Activity Diagram for Viewing, Searching, and Filtering Transactions
+Activity Diagram for Editing a Transaction
+Models updating a transaction's date, description, amount, category, or confidence, including ownership verification, saving HITL category overrides when changed, and re-indexing ChromaDB chunks.
+
+Figure 3. SEQ figure \* ARABIC 7: Activity Diagram for Editing a Transaction
+Activity Diagram for Deleting a Transaction
+Models deleting a transaction after explicit user confirmation, verifying ownership in PostgreSQL, and updating affected monthly chunks in ChromaDB.
+
+Figure 3. SEQ figure \* ARABIC 8: Activity Diagram for Deleting a Transaction
+Activity Diagram for Viewing Statistics & Dashboard Charts
+Models the Overview Dashboard analytics flow on Web and Mobile: aggregating All Time, Month, or Year summaries to compute four KPI tiles, 50/30/20 budget jars, Top-3 expense drivers, 12-month bar charts, and category doughnut charts.
+
+Figure 3. SEQ figure \* ARABIC 9: Activity Diagram for Viewing Income and Expense Statistics and Charts
+Activity Diagram for Automatic Classification Using NLP
+Details the categorization flow: checking personal category overrides first, then combining bilingual intent-priority rules (cashflow, transfer, food, shopping, utilities) with pyvi word segmentation, TF-IDF + Logistic Regression probability scoring (High ≥ 0.70, Medium 0.45–0.70, Low < 0.45), and out-of-vocabulary fallback.
+
+Figure 3. SEQ figure \* ARABIC 10: Activity Diagram for Automatic Classification Using NLP
+Activity Diagram for Correcting & Saving HITL Feedback
+Illustrates the Human-in-the-Loop feedback flow when users correct or confirm low- or medium-confidence categories in the Review or Edit Modal, normalizing the description and upserting the rule for future personalization.
+
+Figure 3. SEQ figure \* ARABIC 11: Activity Diagram for Correcting AI-Suggested Category and Saving Feedback
+Activity Diagram for RAG-Based Financial Data Q&A
+Models the multi-turn RAG pipeline: rewriting and normalizing follow-up queries, running parallel PostgreSQL SQL/Advisor/Goal retrieval and ChromaDB hybrid chunk search (with cosine fallback), streaming LLM generation internally, validating numbers via the verification gate, and returning Markdown insights, summary KPI cards, and transaction evidence.
+
+Figure 3. SEQ figure \* ARABIC 12: Activity Diagram for RAG-Based Financial Data Q&A
+Activity Diagram for Budget Limits and Spending Alerts
+Models monthly budget monitoring on Web and Mobile: fetching category caps and monthly spending, classifying utilization into Green (<80%), Yellow Warning (80%–100%), and Red Exceeded (>100%), and saving cap updates.
+
+Figure 3. SEQ figure \* ARABIC 13: Activity Diagram for Budget Limits and Spending Alerts
+Sequence Diagram
+Sequence Diagram for User Registration
+Chronological interaction across User, Client UI, FastAPI Backend, and PostgreSQL for account registration: input validation, duplicate username check, bcrypt hashing, and user persistence.
+
+Figure 3. SEQ figure \* ARABIC 14: Sequence Diagram for User Registration
+Sequence Diagram for User Login
+Authentication sequence for user login: retrieving the user record from PostgreSQL, verifying the bcrypt password hash, and issuing an HS256 JWT Bearer token.
+
+Figure 3. SEQ figure \* ARABIC 15: Sequence Diagram for User Login
+Sequence Diagram for Importing Transactions from File
+End-to-end single and multi-file ingestion sequence: file upload, tabular parsing or Vision-LLM extraction, NLP and personal-override classification, HITL verification in the Review Modal, batch insertion into PostgreSQL, and ChromaDB synchronization.
+
+Figure 3. SEQ figure \* ARABIC 16: Sequence Diagram for Importing Transactions from File
+Sequence Diagram for Adding a Transaction
+Interactive transaction creation sequence supporting both manual category selection and automatic NLP classification before PostgreSQL persistence and ChromaDB synchronization.
+
+Figure 3. SEQ figure \* ARABIC 17: Sequence Diagram for Adding a Transaction
+Sequence Diagram for Viewing, Searching & Filtering
+Sequence for querying filtered transactions with JWT verification, parameterized PostgreSQL queries, and client-side accent-insensitive search and pagination.
+
+Figure 3. SEQ figure \* ARABIC 18: Sequence Diagram for Viewing, Searching, and Filtering Transactions
+Sequence Diagram for Editing a Transaction
+Transaction update sequence covering ownership verification, PostgreSQL update, conditional HITL override persistence, and ChromaDB re-indexing.
+
+Figure 3. SEQ figure \* ARABIC 19: Sequence Diagram for Editing a Transaction
+Sequence Diagram for Deleting a Transaction
+Transaction deletion sequence with explicit user confirmation, PostgreSQL ownership verification and removal, and incremental ChromaDB cleanup.
+
+Figure 3. SEQ figure \* ARABIC 20: Sequence Diagram for Deleting a Transaction
+Sequence Diagram for Viewing Statistics & Dashboard Charts
+Dashboard analytics sequence aggregating category totals and 12-month trends in PostgreSQL to render KPI cards, 50/30/20 budget jars, Top-3 drivers, and interactive charts on Web and Mobile.
+
+Figure 3. SEQ figure \* ARABIC 21: Sequence Diagram for Viewing Income and Expense Statistics and Charts
+Sequence Diagram for Automatic Classification Using NLP
+Internal NLP inference sequence: Vietnamese preprocessing and pyvi segmentation, TF-IDF vectorization, Logistic Regression probability scoring, intent regex disambiguation, and out-of-vocabulary fallback.
+
+Figure 3. SEQ figure \* ARABIC 22: Sequence Diagram for Automatic Classification Using NLP
+Sequence Diagram for Correcting & Saving HITL Feedback
+HITL feedback sequence triggered during Review Modal confirmation or transaction editing, normalizing the description and upserting the personal category override.
+
+Figure 3. SEQ figure \* ARABIC 23: Sequence Diagram for Correcting AI-Suggested Category and Saving Feedback
+Sequence Diagram for RAG-Based Financial Data Q&A
+End-to-end investigative RAG sequence: personalized prompt suggestions, multi-turn query rewriting and normalization, parallel SQL/Advisor retrieval and ChromaDB semantic search, grounded LLM generation, numerical faithfulness verification, and KPI card plus transaction evidence rendering.
+
+Figure 3. SEQ figure \* ARABIC 24: Sequence Diagram for RAG-Based Financial Data Q&A
+Sequence Diagram for Budget Limits and Spending Alerts
+Budget limits interaction sequence on Web and Mobile: fetching active caps and monthly spending in parallel, evaluating utilization tiers (<80%, 80–100%, >100%), and saving cap updates.
+
+Figure 3. SEQ figure \* ARABIC 25: Sequence Diagram for Budget Limits and Spending Alerts
+Class Diagram
+The Class Diagram models the static architecture of the BudgetBot Python backend and RAG engine, covering six core service modules (AuthService, TransactionService, BudgetCapService, AdvisorService, NLPClassifierService, BudgetBotRAGService), five persistent PostgreSQL entities (User, Transaction, BudgetCap, SavingsGoal, UserCategoryOverride), and two RAG value objects (AggregatedChunk, BudgetResponse). Rather than referencing raw source file paths, these six service classes represent a logical service-layer decomposition implemented across the corresponding Python API handlers, storage adapters, NLP pipeline modules, and BudgetBotRAGService.
+
+Figure 3. SEQ figure \* ARABIC 26: BudgetBot System Class Diagram
+Database Design
+To satisfy all functional requirements with ACID transactional integrity while supporting semantic RAG retrieval, BudgetBot employs a Hybrid Storage Architecture combining PostgreSQL 15+ (five core relational tables) and ChromaDB for hybrid vector chunk indexing.
+Entity Relationship Diagram 
+
+Figure 3. SEQ figure \* ARABIC 27: Entity Relationship Diagram 
+Table users
+Column Name
+Data Type
+Constraints & Description
+id
+varchar(64)
+PK; UUID string identifying user account.
+username
+varchar(100)
+UNIQUE, NOT NULL; normalized login username.
+full_name
+varchar(255)
+NOT NULL; user's display name.
+password_hash
+varchar(255)
+NOT NULL; bcrypt salted password hash.
+email
+varchar(255)
+UNIQUE, nullable; reserved for profile/email support.
+is_active
+boolean
+NOT NULL, DEFAULT TRUE; account activation flag.
+created_at
+timestamptz
+NOT NULL, DEFAULT NOW(); creation timestamp.
+updated_at
+timestamptz
+NOT NULL, DEFAULT NOW(); auto-updated via trigger.
+Table 3. SEQ Table \* ARABIC 6: Schema Specification for users
+Table transactions
+Column Name
+Data Type
+Constraints & Description
+id
+bigserial
+PK; auto-incrementing transaction identifier.
+user_id
+varchar(64)
+FK -> users(id) ON DELETE CASCADE; indexed.
+txn_date
+date
+NOT NULL; ISO transaction date.
+description
+text
+NOT NULL; raw bank or manual description.
+amount
+numeric(14,2)
+NOT NULL; negative = expense, positive = income.
+category
+varchar(50)
+NOT NULL, DEFAULT 'Other'; 1 of 10 standard categories (Food, Transport, Shopping, Utilities, Entertainment, Health, Subscriptions, Income, Transfer, Other).
+confidence
+varchar(20)
+DEFAULT 'high'; prediction level.
+engine
+varchar(50)
+DEFAULT 'nlp_linear_svc' (legacy schema default; runtime always stores the actual source, e.g. logistic_regression, local, *_intent_heuristic, user_memory, user_input, user_confirmed, vision_fallback).
+created_at / updated_at
+timestamptz
+NOT NULL, DEFAULT NOW(); audit timestamps with update trigger.
+Table 3. SEQ Table \* ARABIC 7: Schema Specification for transactions
+Table budget_caps
+Column Name
+Data Type
+Constraints & Description
+id
+bigserial
+PK; auto-incrementing budget cap ID.
+user_id
+varchar(64)
+FK -> users(id) ON DELETE CASCADE; UNIQUE with category.
+category
+varchar(50)
+NOT NULL; target spending category.
+amount
+numeric(14,2)
+NOT NULL, CHECK (amount >= 0); recurring monthly spending cap.
+month
+varchar(7)
+Nullable YYYY-MM; reserved for future per-month overrides (currently unused).
+created_at / updated_at
+timestamptz
+NOT NULL, DEFAULT NOW(); audit timestamps with update trigger.
+Table 3. SEQ Table \* ARABIC 8: Schema Specification for budget_caps
+Table savings_goals
+Column Name
+Data Type
+Constraints & Description
+id
+varchar(64)
+PK; goal identifier.
+user_id
+varchar(64)
+FK -> users(id) ON DELETE CASCADE; indexed.
+name
+varchar(255)
+NOT NULL; savings goal title.
+target_amount
+numeric(14,2)
+NOT NULL, CHECK (target_amount > 0); target amount.
+target_months
+integer
+NOT NULL, CHECK (target_months >= 1); duration in months.
+monthly_required
+numeric(14,2)
+NOT NULL, CHECK (monthly_required >= 0); monthly savings needed.
+created_at
+timestamptz
+NOT NULL, DEFAULT NOW(); goal creation timestamp.
+Table 3. SEQ Table \* ARABIC 9: Schema Specification for savings_goals
+Table user_category_overrides
+Column Name
+Data Type
+Constraints & Description
+id
+bigserial
+PK; auto-incrementing override rule ID.
+user_id
+varchar(64)
+FK -> users(id) ON DELETE CASCADE; UNIQUE with normalized_desc.
+normalized_desc
+text
+NOT NULL; accent-free normalized lookup key.
+raw_description
+text
+NOT NULL; latest raw transaction description.
+original_category
+varchar(50)
+Nullable; AI-predicted category before correction.
+corrected_category
+varchar(50)
+NOT NULL; user-confirmed target category.
+hit_count
+integer
+NOT NULL, DEFAULT 1, CHECK (hit_count >= 1); reinforcement count.
+created_at / updated_at
+timestamptz
+NOT NULL, DEFAULT NOW(); audit timestamps with update trigger.
+Table 3. SEQ Table \* ARABIC 10: Schema Specification for user_category_overrides 
+UI/UX Design & User Workflows
+The user interface spans a responsive Web SPA (React 19, Vite, Recharts) and a cross-platform Expo React Native mobile app (react-native-gifted-charts), unified under the Synex Editorial Wealth Management design language with consistent bilingual (VI/EN) workflows:
+Overview Analytics Dashboard
+Topbar, Multi-Source Uploader & Period Controls: Displays page navigation, API status, and a VI/EN language switcher. The multi-file uploader accepts batch selections of .csv, .txt, .xlsx, text/scanned .pdf statements, and receipt/transfer images (.png, .jpg, .jpeg, .webp)—with direct access to the Photo Library, Camera, and Document Picker on Mobile—alongside quick period tabs (All Time, Current Month, Previous Month) and a multi-mode CalendarPicker (Month and Year scopes).
+Four KPI Cards, 50/30/20 Budget Jars & Top Drivers: Displays Total Income, Total Expenses, Net Savings, and Savings Rate with health badges; an interactive 50/30/20 Budget Allocation module mapping categories into customizable Needs (50%), Wants (30%), and Savings (20%) jars persisted locally per device; and a Top 3 Expense Drivers view (rendered as a 2-1-3 podium chart with a color-coded legend on Mobile).
+Interactive Charts: Renders a 12-month Income vs. Expense BarChart (with hover tooltips on Web and tap-to-inspect monthly summary cards on Mobile) and a Category Breakdown Doughnut/PieChart across the 10 standard categories.
+Transaction Management
+•  Multi-Filter Toolbar: Provides a real-time accent-insensitive keyword search bar, a CalendarPicker (All, Day, Month, Year), a Category dropdown (10 standard categories), and page-size selector (10, 20, 50 rows per page).
+•  Interactive Transaction List & Modals: Displays Date, Description, Category Pill, Confidence Badge (High = green, Medium = amber, Low = red), signed Amount, and Edit/Delete actions. Dedicated modals support adding and editing transactions, automatically recording HITL category overrides whenever a category is changed.
+Human-in-the-Loop Review Modal
+•  Operational Flow: When statements or receipts are uploaded for review, the Review Modal opens automatically with three tabs (All, Needs Attention, High Confidence), showing income/expense totals, predicted categories, and confidence badges. Users can adjust any category, remove unwanted rows, and confirm saving to persist verified transactions and update personal override rules.
+Budget Limits & Capping Screen
+•  Key Components: Displays four summary KPI pills (Total Budget, Total Spent, Net Remaining, Overall Utilization), month/year navigation, real-time Warning (>=80%) and Exceeded (>100%) alert banners, and an active caps list with adaptive progress bars (Green < 80%, Yellow 80%–100%, Red > 100%) plus Add/Edit/Delete cap modals.
+RAG Q&A & Natural Language Chat
+•  Dual-Tab Chat Interface: Provides (1) a Natural Language Transaction tab supporting single and batch entry, edit/delete commands, and Income (+)/Expense (-) clarification for ambiguous descriptions, and (2) an Ask AI Investigative RAG tab featuring personalized prompt chips derived from live leaks, cap risks, anomalies, and goals, multi-turn context, Markdown analytical tables, structured Summary KPI Cards, and SQL-verified transaction evidence across Web and Mobile.
+AI Financial Coach & Savings Goals
+•  Proactive Financial Advisor: Integrates three interactive panels: (1) Monthly Run-Rate Spending Forecast, cap risk indicators, recurring spending leaks, and category-baseline / Z-score anomalies; (2) Savings Goal Planner and Purchase Impact Simulator; and (3) AI Coach Deep Insights featuring one-click Quick-Cap adoption for uncapped high-spend categories and one-tap "Ask AI Deeper" drill-down buttons that route contextual prompts directly into RAG Chat.
+Minimum Viable Product Prototype Development
+Scope and Core Functional Modules
+The BudgetBot MVP addresses both manual expense-logging friction and passive underutilization of financial history through six integrated modules:
+•  1. Security & Data Isolation: Account registration and login secured with bcrypt hashing and HS256 JWT tokens, enforcing per-user isolation across all endpoints and vector queries.
+•  2. Multi-Channel Smart Ingestion: Supports manual modals, single/multi-entry natural-language chat commands, and multi-file statement and receipt uploads (CSV, Excel, TXT, text/scanned PDF, and receipt or bank-transfer images via Vision LLM) powered by pyvi + TF-IDF + Logistic Regression and intent-priority rules.
+•  3. HITL Active Learning Override Loop: Category corrections in the Review Modal and Edit Modal are saved as personal overrides, providing immediate per-user personalization on future matching transactions.
+•  4. Budget Capping & 3-Tier Alert Engine: Configurable category caps with Green (<80%), Yellow (80–100%), and Red (>100%) indicators synced across Web and Mobile.
+•  5. Proactive Financial Coach & Goal Planner: Run-rate end-of-month projections, recurring leak detection, Z-score anomaly detection, savings goal feasibility planning, purchase simulation, and Quick-Cap suggestions.
+•  6. Evidence-Based Multi-Turn Investigative RAG Q&A: Combines multi-turn query rewriting, personalized prompt suggestions, and Dual-Path retrieval (PostgreSQL SQL + Advisor/Goal context + ChromaDB hybrid overview, category, recent-highlight, and transaction chunks) with numerical faithfulness verification, Summary KPI Cards, and verifiable transaction evidence.
+MVP Prototype & Testing Setup
+•  Local Containerized Environment: PostgreSQL 15 runs inside Docker; the unified Python FastAPI server runs on Uvicorn; the React 19 Web SPA runs on Vite; the mobile client runs on Expo; and ChromaDB vector indices and trained NLP models persist locally. Embeddings run locally on Unsloth Studio (BGE-M3 GGUF Q8_0), while RAG/Coach LLM (qwen/qwen4-35b-a3b; fallback nvidia/nemotron-3.5-lightning-30b-a3b) and receipt VLM (nvidia/nemotron-3.5-super-vl-120b-a12b) connect via NVIDIA NIM.
+• NLP Benchmark Dataset: 1,000 balanced synthetic Vietnamese transaction descriptions evaluated via 5-fold Stratified Cross-Validation, plus an independent hand-crafted test set of 174 real-world-style transactions covering unaccented text, slang, and bank codes. The standalone Logistic Regression model achieves 86.78% Accuracy and 86.64% Macro F1, while the full deployed hybrid pipeline achieves 83.33% Accuracy and 83.29% Macro F1 at 2.13 ms/sample average latency.
+•  RAG Evaluation Suite: 28 integrated single-turn, multi-turn, and investigative financial Q&A scenarios alongside 37 module-level benchmark scenarios, supporting deterministic numerical verification and optional RAGAS scoring.
+Distinctive Value Proposition & Competitive Advantages
+•  From Data Recording to Smart Insights: Moves beyond Wave-1 Smart Input by enabling Vietnamese conversational analytics backed by auditable PostgreSQL transaction evidence.
+•  Prevention of Numerical Hallucinations: Dual-Path Hybrid Retrieval computes exact SQL totals and verifies LLM outputs through a Faithfulness Verification Gate with automatic deterministic fallback.
+•  Instant HITL Personalization: User category overrides take effect immediately as high-confidence personal rules without requiring full-model retraining.
+• Low Latency & Cost Efficiency: TF-IDF + Logistic Regression classifies transactions locally on CPU (~2.13 ms/sample, < 5 ms) with zero LLM cost per transaction, while Hybrid Chunking (combining monthly summary chunks with lightweight transaction chunks) keeps ChromaDB vector footprints compact.
+DEPLOYMENT AND BUSINESS MODELS
+System Deployment and Functional Walkthrough
+Multi-Platform Deployment Summary
+The completed BudgetBot MVP has been deployed and verified in a decoupled local client–server setup encompassing three synchronized runtimes:
+Unified Backend & AI Server: Served via Uvicorn/FastAPI on port 8000, exposing over 30 RESTful endpoints secured with bcrypt password hashing and HS256 JWT Bearer tokens. Persistence is split between containerized PostgreSQL 15+ (five relational tables) and local ChromaDB for per-user semantic vector indexing, paired with local Unsloth Studio (BGE-M3) embeddings and NVIDIA NIM (Qwen-4 LLM and Nemotron VLM) inference.
+Responsive Web SPA: Built with React 19, Vite, and Recharts under the Synex Editorial Wealth Management design system with real-time Vietnamese/English (VI/EN) localization.
+Cross-Platform Mobile Application: Built with Expo (SDK 58) and React Native, providing full feature parity with the Web client alongside native Photo Library and Camera receipt capture, multi-file batch upload, and interactive charts.
+
+Figure 4. SEQ figure \* ARABIC \r 1 1: Login Web Screen
+[Web – Login Screen] This screen allows returning users to sign in with their username and password. It includes a show/hide password button and a Vietnamese/English language switcher for convenience. After signing in successfully, the user is taken directly to the Overview Dashboard.
+
+Figure 4. SEQ figure \* ARABIC 2: Login App Screen
+[Mobile App – Login Screen] This screen provides a clean, touch-friendly sign-in experience for mobile users using their username and password. Once signed in, the app remembers the session and switches straight to the main menu starting at the Overview Dashboard.
+
+Figure 4. SEQ figure \* ARABIC 3: Registration Web Screen
+[Web – Registration Screen] This screen lets new users create a personal account by entering their full name, a unique username, and a password of at least 6 characters. After creating the account, the user is guided back to the Login screen to start using their private workspace.
+
+Figure 4. SEQ figure \* ARABIC 4: Registration App Screen
+[Mobile App – Registration Screen] This screen mirrors the Web sign-up process in a compact mobile layout with instant checks for missing or invalid details. Once the account is created successfully, a confirmation message appears and the app returns to the Login screen.
+
+Figure 4. SEQ figure \* ARABIC 5: Overview Analytics Dashboard Web Screen
+[Web – Overview Analytics Dashboard] This main dashboard gives users a clear snapshot of their finances by All Time, Month, or Year, showing Income, Expense, Net Savings, and Savings Rate. It also presents 50/30/20 budget jars, the top three spending categories, and interactive income-versus-expense and category charts. Users can upload multiple bank statements or receipt photos right from this screen to let the AI extract and review transactions before saving.
+
+
+Figure 4. SEQ figure \* ARABIC 6: Overview Analytics Dashboard App Screen
+[Mobile App – Overview Analytics Dashboard] This screen brings the same financial overview to mobile, including period filters, four key summary cards, 50/30/20 budget jars, a Top-3 spending podium chart, and interactive monthly and category graphs. Users can also pick receipt photos from their gallery, take a new photo with the camera, or select statement files to import transactions on the go.
+
+Figure 4. SEQ figure \* ARABIC 7: Transaction Management Web Screen
+[Web – Transaction Management Screen] This screen displays the full list of recorded transactions with easy filters by date (All, Day, Month, or Year), category, and accent-insensitive keyword search. Users can sort columns, change how many rows appear per page, check AI confidence badges, and edit or delete any transaction. Whenever a user corrects a category, the system remembers that choice for similar transactions in the future.
+
+Figure 4. SEQ figure \* ARABIC 8: Add Transaction Web Screen
+[Web – Add Transaction Modal] This pop-up form lets users manually add a new transaction by filling in the date, description, category, income or expense direction (when applicable), and amount. Once saved, the new entry is added immediately and the transaction list updates right away.
+
+Figure 4. SEQ figure \* ARABIC 9: Transaction Management App Screen
+[Mobile App – Transaction Management Screen] This screen shows the transaction history in a scrollable card list optimized for touch, with summary totals at the top and quick filters by keyword, amount, date, and category. Each transaction displays its AI confidence badge and allows quick editing or deletion, while remembering any category correction the user makes.
+
+Figure 4. SEQ figure \* ARABIC 10: Add Transaction App Screen
+[Mobile App – Add Transaction Modal] This mobile slide-up form makes quick expense logging simple with a date picker, tappable category tags, an income/expense toggle, and a numeric amount box. Saving the form records the transaction immediately and refreshes the mobile history list.
+
+
+Figure 4. SEQ figure \* ARABIC 11: AI Money Assistant Web - Natural-Language Transaction Entry
+[Web – AI Money Assistant (Quick Entry Tab)] This chat tab lets users record expenses just like sending a casual message in Vietnamese or English, including logging several items at once, editing, or deleting past entries. The assistant automatically splits items, suggests categories, asks to confirm when a note is unclear, and shows clear confirmation cards inside the chat.
+
+
+Figure 4. SEQ figure \* ARABIC 12: AI Money Assistant Web - Ask AI
+[Web – AI Money Assistant (Ask AI Tab)] This chat tab lets users ask questions about their own spending history and follow up naturally across multiple turns. It offers four personalized starter questions based on the user's real data, and replies with easy-to-read summaries, key numbers, and matching transaction records as proof.
+ 
+Figure 4. SEQ figure \* ARABIC 13: AI Money Assistant App - Natural-Language Transaction Entry
+[Mobile App – AI Money Assistant (Quick Entry Tab)] This mobile chat tab offers the same natural-language expense logging experience on the phone, letting users type short messages like "ăn tối 30k, cà phê 25k" to record multiple items in seconds. Each saved item appears as a tidy confirmation card where users can review, edit, or undo if needed.
+ 
+Figure 4. SEQ figure \* ARABIC 14: AI Money Assistant App - Ask AI
+[Mobile App – AI Money Assistant (Ask AI Tab)] This mobile chat tab allows users to explore their spending habits through simple everyday questions, starting from ready-made suggestions tailored to their data. Answers appear cleanly formatted with highlighted summary figures and expandable transaction records right inside the conversation.
+
+Figure 4. SEQ figure \* ARABIC 15: AI Budget Coach Web Screen
+[Web – AI Budget Coach Screen] This screen brings together proactive money advice in three clear areas: end-of-month spending forecasts with alerts for overspending and unusual expenses, a savings goal planner with a purchase impact checker, and AI-powered deep insights. Users can apply suggested spending limits with one click or jump straight into Ask AI to explore any warning in more detail.
+
+
+
+Figure 4. SEQ figure \* ARABIC 16: AI Budget Coach App Screen
+[Mobile App – AI Budget Coach Screen] This scrollable mobile screen provides the full set of coaching tools, including monthly spending projections, recurring leak alerts, a purchase simulator, and saved savings goals. Users can add or remove goals, apply suggested category caps, and tap straight into Ask AI for follow-up advice on any insight.
+
+Figure 4. SEQ figure \* ARABIC 17: Spending Caps & Alerts Web Screen
+[Web – Spending Caps & Alerts Screen] This screen helps users keep their monthly or yearly budgets (with yearly limits scaled ×12 from each recurring monthly cap) on track with four quick summary numbers, warning banners, and color-coded progress bars (green under 80%, yellow from 80% to 100%, and red above 100%). Users can easily add, adjust, or delete spending limits for each category using a simple form with quick preset amounts.
+
+Figure 4. SEQ figure \* ARABIC 18: Spending Caps & Alerts App Screen
+[Mobile App – Spending Caps & Alerts Screen] This screen delivers the same budget tracking and alert experience on mobile, complete with month/year switching, warning banners, and color-coded limit cards for each category. Tapping to add or edit a cap opens a convenient slide-up form that checks the entered amount and updates the progress bar immediately.
+End-to-End Usage Case Study
+To validate practical usability across daily financial workflows, a complete end-to-end case study was executed for an individual user managing monthly cash flows:
+Multi-Channel Expense Capture: At the start of the day, the user photographs a bank transfer receipt via the Mobile app ("MB Bank - Chuyển tiền - 1.200.000đ"), batch-uploads a monthly .csv bank statement alongside .pdf bills on the Web dashboard and logs quick cash purchases in natural Vietnamese via the chat box ("Ăn sáng 30k, cà phê 25k, đổ xăng 70k").
+Automated Categorization & HITL Feedback: pyvi + TF-IDF + Logistic Regression and intent-priority rules classify high-confidence items (Food, Transport) in ~1–3 ms on CPU, while ambiguous bank codes or Vision-LLM extracted entries open in the Review Modal. Upon confirmation, verified records are saved to PostgreSQL, personal overrides are updated, and ChromaDB is incrementally re-indexed so future matching descriptions resolve automatically with high confidence.
+Proactive Budget Monitoring & Goal Planning: On the Overview and Limits screens, spending automatically maps into the customizable 50/30/20 Budget Allocation Jars (Needs, Wants, Savings) and category caps with three-tier progress alerts (<80% Green, 80–100% Yellow, >100% Red). On the Coach screen, the user inspects daily run-rate projections, detects recurring coffee/milk-tea leaks, and evaluates feasibility for a 20,000,000 VND 6-month savings goal.
+Multi-Turn Investigative RAG Q&A: Tapping "Ask AI Deeper" from a leak or goal routes the contextual prompt into RAG Chat. The user follows up across turns ("Tháng này tôi đi Grab hết bao nhiêu?" → "Còn Shopee thì sao?" → "Liệt kê 3 đơn đắt nhất trong đó"). Multi-turn query rewriting resolves co-reference and temporal carry-over, while Dual-Path SQL + ChromaDB retrieval and faithfulness verification deliver verified Markdown insights, structured Summary KPI Cards, and auditable transaction rows.
+Testing, Experimental Evaluation, and Performance Analysis
+Automated Software Verification (pytest)
+System reliability was verified through the automated pytest suite covering database schema constraints, JWT authentication, transaction CRUD, statement parsing, Vision receipt extraction, HITL user learning, advisor forecasting, and RAG integration:
+Execution Summary: Out of 156 total test cases, 153 passed and 2 live PostgreSQL integration tests were skipped when the local PostgreSQL service was not running, while 1 internal NLP quality-gate assertion (requiring High-confidence tier accuracy > 90.00%) missed by a narrow 0.19% margin (97/108 = 89.81%, one sample short of 90.74%) after expanding P2P/transfer disambiguation rules.
+NLP Transaction Classification Benchmark
+The classification module was evaluated on a balanced 1,000-sample training dataset via 5-fold Stratified Cross-Validation (fitting TF-IDF inside each fold to prevent vocabulary leakage) and an independent 174-sample real-world-style test set (verified with 0 overlapping preprocessed descriptions).
+Candidate Model
+5-Fold CV Accuracy	
+5-Fold CV Macro F1
+Standalone Test Acc (174)	
+Standalone Test Macro F1	
+Selection Decision
+Logistic Regression (C=5.0)
+97.70% (±2.01%)
+97.66%
+86.78%
+86.64%
+Selected Production Model
+Linear SVC (Calibrated, C=1.0)
+97.70% (±2.09%)
+97.66%
+85.63%
+85.15%
+Slightly lower generalization on test set
+Multinomial Naive Bayes (alpha=0.1)
+96.60% (±2.67%)
+96.55%
+85.63%
+85.30%
+Less calibrated probability separation
+Table 4. SEQ Table \* ARABIC \r 1 1: Five-Fold CV and Independent Test Comparison of ML Classifiers
+When combined with intent-priority regex disambiguation and low-confidence keyword fallback rules, the deployed hybrid pipeline achieves 83.33% Accuracy (145/174 correct), 84.69% Macro Precision, 83.34% Macro Recall, 83.29% Macro F1, and 83.09% Weighted F1 at an average inference latency of 2.13 ms/sample (370.57 ms total across 174 samples, hardware-dependent on CPU). The ~3.35 percentage-point trade-off compared to standalone Logistic Regression (86.64% Macro F1) reflects an intentional engineering balance: intent-priority rules safeguard real-world business semantics (such as incoming salary, P2P transfers, and out-of-vocabulary slang) at the cost of occasional regex boundary sensitivity on terse unaccented descriptions. Crucially, confidence stratification (High ≥ 0.70, Medium 0.45–0.70, Low < 0.45) validates the HITL architecture:
+Confidence Tier
+Sample Count	
+Share (%)
+Empirical Accuracy	
+Backend Workflow Action
+high (≥ 0.70)
+108
+62.1%
+89.81%
+Marked green in Review Modal for one-click confirmation (auto-committed only in direct chat or auto-commit upload mode).
+medium (0.45–0.70)
+34
+19.5%
+88.24%
+Flagged with an amber badge in the 'Needs Attention' tab of Review Modal for quick verification before saving.
+low (< 0.45)
+32
+18.4%
+56.25%
+Flagged red in 'Needs Attention' within Review Modal for mandatory HITL review and personal override learning.
+Table 4. SEQ Table \* ARABIC 2: Confidence-Stratified Accuracy & Error Analysis
+RAG Investigative Q&A Benchmark
+Quantitative validation of the RAG pipeline was executed using both the 28-scenario BudgetBot integration suite and the 37-scenario PFM-RAG module benchmark, covering single-period totals, multi-month comparisons, Top-N queries, weekend-vs-weekday habits, root-cause "Why?", What-if goal checks, and multi-turn follow-ups. In this MVP evaluation, scoring runs in deterministic verification mode (checking SQL numerical faithfulness, expected period/category filter precision, and ground-truth metric recall), confirming 100.00% numerical grounding and filter accuracy before external LLM-as-a-judge RAGAS testing:
+Evaluation Suite
+Scenario	
+Faithfulness
+Context Precision
+Context Recall
+Target
+Status
+BudgetBot Integration Suite
+28
+100.00%	
+100.00%	
+100.00%	
+>= 80.00%
+PASSED
+PFM-RAG Module Benchmark
+37
+100.00%	
+100.00%	
+100.00%	
+>= 80.00%
+PASSED
+Table 4. SEQ Table \* ARABIC 3: Quantitative RAG Evaluation Results (Deterministic / Mock Verification)
+Efficiency Impact Analysis (Time, Productivity, Cost, and Accuracy)
+Time Savings: Local CPU classification via TF-IDF + Logistic Regression averages 2.13 ms/sample (< 5 ms). Combined with multi-file batch import, VLM receipt extraction, and batch chat entry ("Breakfast 30k, coffee 25k, fuel 70k"), the workflow is estimated to reduce categorizing and logging 50–100 monthly statement lines from 15–30 minutes of manual spreadsheet entry to under 1 minute (aligned with the >80% manual effort reduction target).
+Analytical Productivity: Investigative RAG + one-tap "Ask AI Deeper" navigation eliminates multi-step manual filtering across static tables when answering habit, anomaly, and goal-feasibility questions.
+Cost Reduction: Local CPU NLP inference and local Unsloth BGE-M3 embeddings incur zero per-transaction classification or indexing token costs. Containerized PostgreSQL and local ChromaDB eliminate cloud hosting fees during MVP operation, while Hybrid Chunking keeps external NVIDIA NIM LLM/VLM token usage and vector storage compact.
+Accuracy & Reliability: Highlighting low-confidence predictions (56.25% raw accuracy vs. 89.81% in high-confidence and 88.24% in medium-confidence tiers) inside the Review Modal prevents ambiguous bank codes from polluting ledger totals, while personal category overrides deliver instant personalization and Dual-Path RAG prevents numerical fabrication.
+Startup Orientation and Commercialization Strategy
+Business Model Canvas (9 Building Blocks)
+Building Block
+Strategic Specification for BudgetBot
+1. Customer Segments
+- B2C: Vietnamese university students, Gen Z, and early-career professionals (ages 18–35) actively using QR/e-wallet payments.
+- B2B (Expansion): Regional FinTech apps, micro-SMEs, and e-wallets seeking Vietnamese transaction NLP or financial Q&A APIs.
+2. Value Propositions
+Accurate short/unaccented Vietnamese transaction auto-classification (< 5 ms on CPU), instant HITL personalization, multi-source ingestion (CSV/Excel/PDF/receipt photos), 50/30/20 budget coaching, and numerically grounded RAG Q&A with transaction evidence.
+3. Channels
+Responsive React Web SPA, iOS/Android Mobile App (Expo), university/FinTech communities, social media short-form demos, and B2B REST API documentation.
+4. Customer Relationships
+Self-service onboarding, 24/7 conversational AI assistant, and compounding personalization through user-specific user_category_overrides and savings_goals (increasing retention).
+5. Revenue Streams
+- Freemium (B2C): Free core ledger, 50/30/20 dashboard, CPU NLP, and caps; Pro tier (~29,000–49,000 VND/month) for unlimited VLM receipt scanning, deep RAG Q&A, and multi-device cloud sync.
+- B2B Licensing: Pay-per-call or SaaS subscription for Vietnamese NLP and Financial RAG APIs.
+6. Key Resources
+Labeled Vietnamese transaction corpora (1,000 train + 174 test + anonymized HITL overrides), proprietary Hybrid NLP & Dual-Path RAG codebase, and engineering talent.
+7. Key Activities
+Curating Vietnamese slang/merchant rules, maintaining FastAPI/Web/Mobile clients, optimizing RAG faithfulness and latency, and enforcing Decree No. 13/2023/ND-CP data privacy compliance.
+8. Key Partners
+OpenAI-compatible LLM/VLM providers (NVIDIA NIM, OpenAI, Gemini, or self-hosted Unsloth/Ollama), university startup incubators (VKU), and future Open Banking / VietQR aggregators.
+9. Cost Structure
+Minimal local R&D infrastructure during MVP (Docker PostgreSQL, ChromaDB, CPU NLP, and local Unsloth BGE-M3); B2C production costs cover centralized cloud hosting (VPS/managed DB, Web CDN, App Store/Google Play), LLM/VLM inference APIs (mitigated via Hybrid Chunking), and user acquisition.
+Table 4. SEQ Table \* ARABIC 4: BudgetBot Nine-Block Business Model Canvas
+Design Thinking Application
+Design Thinking methodology was applied across five human-centered stages throughout the research, architecture, and prototyping of BudgetBot:
+Empathize: Investigated daily expense-tracking habits among Vietnamese university students and young professionals, identifying two primary pain points: manual-entry fatigue caused by fragmented QR/e-wallet transactions with informal unaccented bank memos, and frustration with static charts that fail to answer specific financial questions.
+Define: Synthesized these insights into a focused problem statement: "Young cashless consumers in Vietnam need an automated, low-friction assistant that accurately categorizes informal Vietnamese transaction descriptions and allows them to query and audit their own spending history in natural language without numerical errors."
+Ideate: Evaluated multiple technical approaches—including pure LLM-per-transaction classification, Transformer-only (PhoBERT) inference, and naive row-level RAG chunking—before converging on a Hybrid CPU NLP + HITL override loop paired with Aggregated-Chunk Dual-Path RAG and VLM receipt extraction as the optimal balance of cost, latency, and accuracy.
+Prototype: Built the MVP iteratively across three synchronized runtimes—starting with the PostgreSQL 5-table schema and FastAPI core, expanding to the React 19 Web SPA under the Synex Editorial design system, and achieving full cross-platform parity on the Expo React Native Mobile client with native Photo Library/Camera receipt upload.
+Test: Validated the system through automated pytest verification (156 test cases), independent NLP evaluation (174 real-world-style transactions), quantitative RAG benchmarks (28 + 37 scenarios), and end-to-end Web/Mobile case-study walkthroughs, directly surfacing actionable refinements such as P2P regex tuning and API timeout hardening.
+CONCLUSIONS AND PRODUCT ROADMAP 
+Conclusions
+This graduation thesis has successfully designed, implemented, and evaluated BudgetBot, a bilingual (Vietnamese/English) intelligent personal expense management system combining Vietnamese NLP transaction classification, Human-in-the-Loop personalization, proactive financial coaching, and multi-turn Retrieval-Augmented Generation. The completed MVP bridges the industry gap between Wave-1 Smart Input and Wave-2 Smart Insight:
+Unified Multi-Platform Engineering: A unified FastAPI backend serves both a React 19 Web SPA and an Expo React Native Mobile client with identical workflows—including multi-file statement and Vision-LLM receipt ingestion, 50/30/20 budget jars, three-tier cap alerts, proactive spending forecasts, and interactive RAG Q&A.
+Efficient & Interpretable Vietnamese NLP: Benchmarking three linear/probabilistic classifiers confirmed Logistic Regression (C=5.0) with pyvi word segmentation and TF-IDF n-grams as the optimal classifier (97.70% 5-fold CV, 86.78% Accuracy / 86.64% Macro F1 in standalone ML testing, and 83.33% Accuracy / 83.29% Macro F1 in the deployed hybrid pipeline at ~2.13 ms/sample CPU latency). Combined with confidence-tier routing and user_category_overrides, ambiguous records are safely reviewed rather than silently misclassified.
+Numerically Grounded Financial RAG: By indexing hybrid chunks (monthly overview, category, and recent-highlight summaries alongside lightweight transaction chunks) in ChromaDB together with deterministic PostgreSQL SQL computations, multi-turn query rewriting, live Advisor/Goal context, and a Faithfulness Verification Gate, the system achieved 100.00% Faithfulness, Context Precision, and Context Recall in deterministic verification across both the 28-scenario and 37-scenario evaluation suites.
+Limitations
+Despite meeting all core MVP objectives, four technical and operational limitations remain:
+Rule–Classifier Boundary Sensitivity on Unaccented Transfers: Expanding P2P/transfer, utilities, and food priority rules resulted in hybrid accuracy of 83.33% (83.29% Macro F1, with high-tier accuracy at 89.81%, 0.19% below the 90% target threshold), showing regex boundary sensitivity on terse unaccented phrases such as savings interest ("lãi tiền gửi tiết kiệm"), rent transfers ("chuyển tiền phòng trọ"), and retail food purchases ("mua thực phẩm").
+External VLM/LLM Endpoint Dependency: While core NLP classification runs locally on CPU, Vision-LLM receipt image extraction and fluent conversational synthesis require an available OpenAI-compatible VLM/LLM endpoint; network interruptions trigger fallback to deterministic summaries.
+Absence of Automated Bank Synchronization: Due to regulatory constraints and lack of standardized public Open Banking sandboxes in Vietnam, users must still initiate statement uploads, receipt photos, or quick chat entries manually.
+Scope of User, VLM & RAGAS Field Testing: Current RAG evaluations rely on synthetic ground-truth transaction histories and deterministic mock verification rather than large-scale external user studies or full native RAGAS LLM-as-a-judge runs over live production chats. Similarly, Vision-LLM receipt and scanned-PDF extraction has been verified via integration tests rather than a dedicated labeled receipt benchmark.
+Suggestions and Future Product Roadmap
+To transition BudgetBot from a local MVP into a scalable commercial FinTech product, future development is structured into three phases:
+Short-Term (0–3 Months — Stabilization & User Validation):
+Refine Transfer vs. consumption regex boundaries and enrich training samples for Other, Subscriptions, and unaccented bank codes so hybrid high-tier accuracy consistently exceeds 95%.
+Conduct a structured field evaluation with 20–30 student users (UAT + System Usability Scale survey) alongside full live-LLM RAGAS scoring.
+Mid-Term (3–9 Months — Frictionless Channels & Model Evolution):
+Deploy Telegram Bot and Zalo Official Account / Mini App interfaces for instant expense logging and budget queries inside daily messaging apps.
+Implement semi-automated bank email-statement parsing and VietQR transaction notification webhooks.
+Periodically fine-tune a lightweight Vietnamese Transformer (e.g., PhoBERT / DistilPhoBERT) using anonymized, opt-in user_category_overrides feedback datasets once sample volume grows.
+Migrate the backend to centralized cloud hosting (Docker FastAPI, managed PostgreSQL with pgvector/Qdrant, rate limiting, and commercial/self-hosted AI APIs) and publish Web/Mobile apps so B2C users require no self-hosting.
+Long-Term (9–18 Months — Edge AI & Commercial Scaling):
+Quantize compact on-device or self-hosted Vision-Language / OCR models to support completely offline receipt scanning without third-party VLM API fees.
+Expose containerized, multi-tenant NLP & Financial RAG APIs for B2B integration with Vietnamese digital wallets and SME bookkeeping platforms, aligned with Decree No. 13/2023/ND-CP security standards.
+REFERENCES
+Chroma. (2024). ChromaDB: The AI-native open-source embedding database. https://www.trychroma.com/
+Decision Lab. (2023). Financial trends report 2023: Survey of Vietnamese consumers. Decision Lab Vietnam.
+Es, S., James, J., Espinosa-Anke, L., & Schockaert, S. (2023). RAGAS: Automated evaluation of retrieval augmented generation. arXiv preprint arXiv:2309.15217.
+Government of Vietnam. (2023). Decree No. 13/2023/ND-CP on personal data protection. Official Gazette of the Socialist Republic of Vietnam.
+Lewis, P., Perez, E., Piktus, A., Petroni, F., Karpukhin, V., Goyal, N., Küttler, H., Lewis, M., Yih, W., Rocktäschel, T., Riedel, S., & Kiela, D. (2020). Retrieval-augmented generation for knowledge-intensive NLP tasks. Advances in Neural Information Processing Systems, 33, 9459–9474.
+Meta Platforms, Inc. (2024). React (Version 19) and React Native documentation. https://react.dev/
+Nguyen, D. Q., & Nguyen, A. T. (2020). PhoBERT: Pre-trained language models for Vietnamese. Findings of the Association for Computational Linguistics: EMNLP 2020, 1037–1042.
+Osterwalder, A., & Pigneur, Y. (2010). Business model generation: A handbook for visionaries, game changers, and challengers. John Wiley & Sons.
+Pedregosa, F., Varoquaux, G., Gramfort, A., Michel, V., Thirion, B., Grisel, O., Blondel, M., Prettenhofer, P., Weiss, R., Dubourg, V., Vanderplas, J., Passos, A., Cournapeau, D., Brucher, M., Perrot, M., & Duchesnay, É. (2011). Scikit-learn: Machine learning in Python. Journal of Machine Learning Research, 12, 2825–2830.
+Ramírez, S. (2024). FastAPI framework documentation. https://fastapi.tiangolo.com/
+Robocash Group. (2023). Vietnam FinTech market report 2023. Robocash Analytical Center.
+State Bank of Vietnam. (2026). Statistics on non-cash payment activities in Vietnam (2021–2026). State Bank of Vietnam Portal. https://www.sbv.gov.vn/
+Tran, T. V. (2016). PyVi: Python Vietnamese toolkit. GitHub. https://github.com/trungtv/pyvi
+Visa Inc. (2024). Visa consumer payment attitudes study 2023–2024 (Vietnam edition). Visa Asia Pacific.
+
+

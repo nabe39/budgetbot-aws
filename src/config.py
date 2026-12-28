@@ -27,7 +27,7 @@ def _env_any(names: tuple[str, ...], default: str = "") -> str:
 
 @dataclass(frozen=True)
 class Config:
-    ai_backend: str = _env("AI_BACKEND", "local")
+    ai_backend: str = _env("AI_BACKEND", "nlp_ml")
 
     storage_backend: str = _env("STORAGE_BACKEND", "local")
     storage_local_dir: str = _env("STORAGE_LOCAL_DIR", "./_data/uploads")

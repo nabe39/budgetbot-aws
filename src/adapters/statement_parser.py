@@ -393,7 +393,7 @@ def parse_csv_raw(data: bytes) -> List[List[str]]:
 
 
 def parse_excel_raw(data: bytes) -> List[List[str]]:
-    """Parse Excel (.xlsx, .xls) raw bytes into 2D list of strings using openpyxl."""
+    """Parse Excel (.xlsx) raw bytes into 2D list of strings using openpyxl."""
     import openpyxl
     wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
     sheet = wb.active
@@ -416,11 +416,13 @@ def parse_excel_raw(data: bytes) -> List[List[str]]:
 def parse_statement(data: bytes, filename: str = "statement.csv") -> List[Dict[str, Any]]:
     """
     Main entry point for bank statement parsing and preprocessing.
-    Accepts CSV, TXT, XLSX, XLS.
+    Accepts CSV, TXT, XLSX.
     Returns list of dicts: [{'date': 'YYYY-MM-DD', 'description': '...', 'amount': float}]
     """
     fn_lower = filename.lower()
-    if fn_lower.endswith((".xlsx", ".xls")):
+    if fn_lower.endswith(".xls"):
+        raise ValueError("Legacy .xls format is not supported; please re-save the file as .xlsx or .csv.")
+    if fn_lower.endswith(".xlsx"):
         matrix = parse_excel_raw(data)
     else:
         matrix = parse_csv_raw(data)

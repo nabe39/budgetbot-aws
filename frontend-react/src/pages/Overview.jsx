@@ -226,7 +226,7 @@ function Overview() {
           <input
             type="file"
             multiple
-            accept=".csv,.txt,.xlsx,.xls,.pdf,.png,.jpg,.jpeg,.webp"
+            accept=".csv,.txt,.xlsx,.pdf,.png,.jpg,.jpeg,.webp"
             style={{ display: 'none' }}
             onChange={(e) => {
               handleUpload(e.target.files);
