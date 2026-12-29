@@ -104,6 +104,25 @@ function Limits() {
     }).catch(() => {});
   }, []);
 
+  // Extract category expense totals preferring spending_allocation (avoids inflow/outflow cancellation on two-way categories)
+  const extractSpends = (summary) => {
+    const spends = {};
+    if (Array.isArray(summary?.spending_allocation)) {
+      summary.spending_allocation.forEach((item) => {
+        if (item.category !== 'Income' && Number(item.amount) > 0) {
+          spends[item.category] = Number(item.amount);
+        }
+      });
+    } else if (summary?.by_category) {
+      Object.entries(summary.by_category).forEach(([cat, val]) => {
+        if (val.total < 0) {
+          spends[cat] = Math.abs(val.total);
+        }
+      });
+    }
+    return spends;
+  };
+
   // Fetch caps and spending for selected month
   const fetchData = useCallback(async (targetMonth = selectedMonth) => {
     try {
@@ -112,16 +131,7 @@ function Limits() {
         apiClient.get('/summary', { params: { month: targetMonth } })
       ]);
       setCaps(capsRes.data.caps || {});
-      
-      const spends = {};
-      if (sumRes.data.by_category) {
-        Object.entries(sumRes.data.by_category).forEach(([cat, val]) => {
-          if (val.total < 0) {
-            spends[cat] = Math.abs(val.total);
-          }
-        });
-      }
-      setCurrentSpends(spends);
+      setCurrentSpends(extractSpends(sumRes.data));
     } catch (err) {
       console.error('Error fetching caps or monthly summary:', err);
     }
@@ -137,16 +147,7 @@ function Limits() {
         ]);
         if (!isActive) return;
         setCaps(capsRes.data.caps || {});
-        
-        const spends = {};
-        if (sumRes.data.by_category) {
-          Object.entries(sumRes.data.by_category).forEach(([cat, val]) => {
-            if (val.total < 0) {
-              spends[cat] = Math.abs(val.total);
-            }
-          });
-        }
-        setCurrentSpends(spends);
+        setCurrentSpends(extractSpends(sumRes.data));
       } catch (err) {
         console.error('Error fetching caps or monthly summary:', err);
       }

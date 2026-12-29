@@ -693,7 +693,7 @@ export default function TransactionsScreen({ route }) {
                 style={styles.modalInput}
                 value={formState.description}
                 onChangeText={(v) => setFormState((s) => ({ ...s, description: v }))}
-                placeholder="VD: Highlands Coffee"
+                placeholder={language === 'vi' ? 'VD: Highlands Coffee' : 'e.g. Highlands Coffee'}
               />
 
               <Text style={styles.inputLabel}>{t('txn.field_amount')}</Text>

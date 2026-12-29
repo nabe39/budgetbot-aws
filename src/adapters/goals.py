@@ -4,6 +4,7 @@ import uuid
 from pathlib import Path
 
 from src.config import config
+from src.adapters.pg_pool import borrow_postgres_conn
 
 
 def _use_postgres() -> bool:
@@ -13,17 +14,15 @@ def _use_postgres() -> bool:
 _pg_table_initialized = False
 
 
-def _get_postgres_conn():
+def _postgres_conn():
+    return borrow_postgres_conn(config.userstore_postgres_url)
+
+
+def _ensure_pg_initialized(conn) -> None:
     global _pg_table_initialized
-    import psycopg2
-    if not config.userstore_postgres_url:
-        raise ValueError("USERSTORE_POSTGRES_URL must be set for Postgres backend")
-    conn = psycopg2.connect(config.userstore_postgres_url)
-    conn.autocommit = True
     if not _pg_table_initialized:
         _ensure_postgres_table(conn)
         _pg_table_initialized = True
-    return conn
 
 
 def _ensure_postgres_table(conn) -> None:
@@ -70,8 +69,8 @@ def _get_sqlite_conn():
 def list_goals(user_id: str) -> list[dict]:
     """List saved savings goals for a user, newest first."""
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
+            _ensure_pg_initialized(conn)
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -94,8 +93,6 @@ def list_goals(user_id: str) -> list[dict]:
                 }
                 for r in rows
             ]
-        finally:
-            conn.close()
 
     conn = _get_sqlite_conn()
     try:
@@ -142,8 +139,8 @@ def create_goal(
     monthly_required = round(float(target_amount) / int(target_months), 2)
 
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
+            _ensure_pg_initialized(conn)
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -162,8 +159,6 @@ def create_goal(
                 "monthly_required": monthly_required,
                 "created_at": created_at,
             }
-        finally:
-            conn.close()
 
     conn = _get_sqlite_conn()
     try:
@@ -193,16 +188,14 @@ def create_goal(
 def delete_goal(user_id: str, goal_id: str) -> bool:
     """Delete a savings goal belonging to a user."""
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
+            _ensure_pg_initialized(conn)
             with conn.cursor() as cur:
                 cur.execute(
                     "DELETE FROM savings_goals WHERE user_id = %s AND id = %s;",
                     (user_id, goal_id),
                 )
                 return cur.rowcount > 0
-        finally:
-            conn.close()
 
     conn = _get_sqlite_conn()
     try:

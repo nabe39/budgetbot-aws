@@ -154,7 +154,7 @@ def classify_low_confidence_with_llm(
     base_url = (getattr(config, "rag_llm_base_url", "") or "").strip() or None
     api_key = (getattr(config, "rag_llm_api_key", "") or "").strip()
     if client is None:
-        if not getattr(config, "nlp_llm_low_conf_fallback", True):
+        if not getattr(config, "nlp_llm_low_conf_fallback", False):
             return None
         if not base_url and not api_key:
             return None

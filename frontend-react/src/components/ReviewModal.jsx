@@ -217,7 +217,7 @@ function ReviewModal() {
 
         return {
           date: rest.date,
-          description: (rest.description || '').trim() || rest.sourceFile || 'Giao dịch',
+          description: (rest.description || '').trim() || rest.sourceFile || t('review.default_desc'),
           amount: amt,
           category: cat,
           confidence: 'high',

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useRef, useCallback, useEffect } from 'react';
 import apiClient from '../api/client';
+import { useLanguage } from './LanguageContext';
 
 const UploadContext = createContext(null);
 
@@ -18,6 +19,7 @@ export function useUpload() {
 }
 
 export function UploadProvider({ children }) {
+  const { t } = useLanguage();
   // Active jobs: { [jobId]: { status, filename, ... } }
   const [jobs, setJobs] = useState({});
   // Batch upload live progress: { current, total, filename } | null
@@ -111,8 +113,8 @@ export function UploadProvider({ children }) {
             : (data.needs_review || []);
 
           const reviewCount = txnsToReview.length;
-          let msg = `${data.filename}: Đã trích xuất ${data.rows_parsed || reviewCount} giao dịch. Kiểm tra và nhấn Xác nhận.`;
-          let title = 'Kiểm tra giao dịch vừa tải lên';
+          const msg = t('toast.review_msg', { filename: data.filename, count: data.rows_parsed || reviewCount });
+          const title = t('toast.review_title');
 
           if (reviewCount > 0) {
             const txnsWithJobId = txnsToReview.map(t => ({ ...t, jobId }));
@@ -135,7 +137,7 @@ export function UploadProvider({ children }) {
 
           addToast({
             type: 'error',
-            title: 'Upload Failed',
+            title: t('toast.upload_failed'),
             message: `${data.filename}: ${data.error_message || 'Unknown error'}`,
             jobId,
           });
@@ -146,7 +148,7 @@ export function UploadProvider({ children }) {
     }, 3000); // Poll every 3 seconds
 
     pollRefs.current[jobId] = interval;
-  }, [addToast]);
+  }, [addToast, setReviewTransactions, t]);
 
   const submitUpload = useCallback(async (file, { silent = false } = {}) => {
     const fd = new FormData();
@@ -199,7 +201,7 @@ export function UploadProvider({ children }) {
         if (!silent) {
           addToast({
             type: 'error',
-            title: 'Tải lên thất bại',
+            title: t('toast.upload_failed'),
             message: `${filename}: ${errMsg}`,
             jobId: job_id,
           });
@@ -224,8 +226,8 @@ export function UploadProvider({ children }) {
         if (reviewCount === 0) {
           releasePreview();
         }
-        const msg = `${filename}: Đã trích xuất ${data.rows_parsed || reviewCount} giao dịch. Kiểm tra và nhấn Xác nhận.`;
-        const title = 'Kiểm tra giao dịch vừa tải lên';
+        const msg = t('toast.review_msg', { filename, count: data.rows_parsed || reviewCount });
+        const title = t('toast.review_title');
 
         if (!silent && reviewCount > 0) {
           const txnsWithJobId = txnsToReview.map(t => ({ ...t, jobId: job_id }));
@@ -263,13 +265,13 @@ export function UploadProvider({ children }) {
       if (!silent) {
         addToast({
           type: 'error',
-          title: 'Tải lên thất bại',
+          title: t('toast.upload_failed'),
           message: `${file.name}: ${errMsg}`,
         });
       }
       return { success: false, filename: file.name, error: errMsg };
     }
-  }, [addToast, setReviewTransactions, startPolling]);
+  }, [addToast, setReviewTransactions, startPolling, t]);
 
   const submitUploadBatch = useCallback(async (fileList) => {
     const files = Array.from(fileList || []).filter(Boolean);
@@ -309,8 +311,8 @@ export function UploadProvider({ children }) {
       setReviewTransactions(prev => [...prev, ...aggregatedTxns]);
       addToast({
         type: 'success',
-        title: `Đã đọc ${succeededCount}/${files.length} tệp`,
-        message: `Tìm thấy ${aggregatedTxns.length} giao dịch. Vui lòng kiểm tra và xác nhận.`,
+        title: t('toast.batch_read_title', { succeeded: succeededCount, total: files.length }),
+        message: t('toast.batch_read_msg', { count: aggregatedTxns.length }),
         jobId: batchId,
         needsReview: aggregatedTxns,
       });
@@ -323,7 +325,7 @@ export function UploadProvider({ children }) {
         .join('; ');
       addToast({
         type: 'error',
-        title: `${failedFiles.length} tệp không thể xử lý`,
+        title: t('toast.batch_failed_title', { count: failedFiles.length }),
         message: failedSummary,
       });
     }
@@ -336,7 +338,7 @@ export function UploadProvider({ children }) {
       all_transactions: aggregatedTxns,
       errors: failedFiles,
     };
-  }, [addToast, submitUpload]);
+  }, [addToast, setReviewTransactions, submitUpload, t]);
 
   // Count active (processing) jobs
   const activeJobCount = Object.values(jobs).filter(

@@ -57,6 +57,18 @@ const buildCapsSignature = (fc) =>
     .sort()
     .join('|');
 
+const buildCategorySignature = (fc) =>
+  Object.entries(fc?.by_category || {})
+    .map(([k, v]) => `${String(k).toLowerCase()}:${Math.round(Number(v || 0))}`)
+    .sort()
+    .join('|');
+
+const buildGoalsSignature = (goals) =>
+  (goals || [])
+    .map((g) => `${g.id || g.name}:${Math.round(Number(g.target_amount || 0))}:${Number(g.target_months || 0)}`)
+    .sort()
+    .join('|');
+
 export default function CoachScreen({ navigation }) {
   const { user } = useAuth();
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
@@ -144,6 +156,9 @@ export default function CoachScreen({ navigation }) {
         setReportMeta({
           month: parsed.snapshot_month || null,
           expense: typeof parsed.snapshot_expense === 'number' ? parsed.snapshot_expense : fallbackExpense,
+          income: typeof parsed.snapshot_income === 'number' ? parsed.snapshot_income : null,
+          categoriesSignature: typeof parsed.snapshot_categories === 'string' ? parsed.snapshot_categories : null,
+          goalsSignature: typeof parsed.snapshot_goals === 'string' ? parsed.snapshot_goals : null,
           capsSignature: typeof parsed.snapshot_caps === 'string' ? parsed.snapshot_caps : null,
           lang: parsed.snapshot_lang || null,
         });
@@ -284,6 +299,9 @@ export default function CoachScreen({ navigation }) {
         const snapshot = {
           month: forecast?.month || null,
           expense: typeof forecast?.current_expense === 'number' ? forecast.current_expense : chartSum,
+          income: typeof forecast?.current_income === 'number' ? forecast.current_income : null,
+          categoriesSignature: forecast ? buildCategorySignature(forecast) : null,
+          goalsSignature: buildGoalsSignature(savedGoals),
           capsSignature: forecast ? buildCapsSignature(forecast) : null,
           lang: language,
         };
@@ -295,6 +313,9 @@ export default function CoachScreen({ navigation }) {
               ...res.data,
               snapshot_month: snapshot.month,
               snapshot_expense: snapshot.expense,
+              snapshot_income: snapshot.income,
+              snapshot_categories: snapshot.categoriesSignature,
+              snapshot_goals: snapshot.goalsSignature,
               snapshot_caps: snapshot.capsSignature,
               snapshot_lang: snapshot.lang,
             })
@@ -349,6 +370,27 @@ export default function CoachScreen({ navigation }) {
       return true;
     }
     if (
+      reportMeta?.income !== null &&
+      reportMeta?.income !== undefined &&
+      Math.abs(Number(forecast.current_income || 0) - Number(reportMeta.income)) >= 1
+    ) {
+      return true;
+    }
+    if (
+      reportMeta?.categoriesSignature !== null &&
+      reportMeta?.categoriesSignature !== undefined &&
+      reportMeta.categoriesSignature !== buildCategorySignature(forecast)
+    ) {
+      return true;
+    }
+    if (
+      reportMeta?.goalsSignature !== null &&
+      reportMeta?.goalsSignature !== undefined &&
+      reportMeta.goalsSignature !== buildGoalsSignature(savedGoals)
+    ) {
+      return true;
+    }
+    if (
       reportMeta?.capsSignature !== null &&
       reportMeta?.capsSignature !== undefined &&
       reportMeta.capsSignature !== buildCapsSignature(forecast)
@@ -359,7 +401,7 @@ export default function CoachScreen({ navigation }) {
       return true;
     }
     return false;
-  }, [insights, forecast, reportMeta, language]);
+  }, [insights, forecast, savedGoals, reportMeta, language]);
 
   const getStatusColors = (status) => {
     if (status === 'exceeded' || status === 'delay') {

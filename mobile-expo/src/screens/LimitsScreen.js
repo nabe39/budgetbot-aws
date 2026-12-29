@@ -99,7 +99,13 @@ export default function LimitsScreen() {
         ]);
         setCaps(capsRes.data.caps || {});
         const spends = {};
-        if (sumRes.data.by_category) {
+        if (Array.isArray(sumRes.data?.spending_allocation)) {
+          sumRes.data.spending_allocation.forEach((item) => {
+            if (item.category !== 'Income' && Number(item.amount) > 0) {
+              spends[item.category] = Number(item.amount);
+            }
+          });
+        } else if (sumRes.data?.by_category) {
           Object.entries(sumRes.data.by_category).forEach(([cat, val]) => {
             if ((val?.total ?? 0) < 0) {
               spends[cat] = Math.abs(val.total);
@@ -177,7 +183,7 @@ export default function LimitsScreen() {
     const numericAmt = parseFloat(modalData.amount);
     if (!modalData.category || Number.isNaN(numericAmt) || numericAmt <= 0) {
       Alert.alert(
-        'Thiếu thông tin',
+        t('common.missing_info'),
         language === 'vi'
           ? 'Vui lòng nhập số tiền hạn mức hợp lệ (> 0).'
           : 'Please enter a valid budget amount (> 0).'
@@ -588,7 +594,7 @@ export default function LimitsScreen() {
                 style={styles.modalInput}
                 value={modalData.amount}
                 onChangeText={(v) => setModalData((p) => ({ ...p, amount: v }))}
-                placeholder="VD: 5000000"
+                placeholder={language === 'vi' ? 'VD: 5000000' : 'e.g. 5000000'}
                 keyboardType="numeric"
               />
 

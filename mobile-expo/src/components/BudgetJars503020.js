@@ -147,12 +147,20 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
         .filter((v) => (v?.total ?? 0) < 0)
         .reduce((s, v) => s + Math.abs(v.total), 0);
 
-    const sumCats = (list) =>
-      list.reduce((acc, cat) => {
-        const entry = byCat[cat];
-        if (entry && entry.total < 0) return acc + Math.abs(entry.total);
-        return acc;
-      }, 0);
+    const expenseMap = {};
+    if (Array.isArray(summaryData?.spending_allocation)) {
+      summaryData.spending_allocation.forEach((item) => {
+        if (item.category !== 'Income' && Number(item.amount) > 0) {
+          expenseMap[item.category] = Number(item.amount);
+        }
+      });
+    } else {
+      Object.entries(byCat).forEach(([cat, entry]) => {
+        if (entry && entry.total < 0) expenseMap[cat] = Math.abs(entry.total);
+      });
+    }
+
+    const sumCats = (list) => list.reduce((acc, cat) => acc + (expenseMap[cat] || 0), 0);
 
     return {
       totalIncome,

@@ -6,19 +6,15 @@ from pathlib import Path
 from typing import Optional
 
 from src.config import config
+from src.adapters.pg_pool import borrow_postgres_conn
 
 
 def _use_postgres() -> bool:
     return config.userstore_backend == "postgres"
 
 
-def _get_postgres_conn():
-    import psycopg2
-    if not config.userstore_postgres_url:
-        raise ValueError("USERSTORE_POSTGRES_URL must be set for Postgres backend")
-    conn = psycopg2.connect(config.userstore_postgres_url)
-    conn.autocommit = True
-    return conn
+def _postgres_conn():
+    return borrow_postgres_conn(config.userstore_postgres_url)
 
 
 def _get_sqlite_conn():
@@ -52,8 +48,7 @@ def _get_sqlite_conn():
 def get_user_by_username(username: str) -> Optional[dict]:
     """Find user record by username."""
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT id, username, full_name, password_hash, created_at FROM users WHERE username = %s;",
@@ -71,8 +66,6 @@ def get_user_by_username(username: str) -> Optional[dict]:
                     "password_hash": row[3],
                     "created_at": str(row[4]),
                 }
-        finally:
-            conn.close()
 
     # SQLite fallback
     conn = _get_sqlite_conn()
@@ -100,8 +93,7 @@ def get_user_by_username(username: str) -> Optional[dict]:
 def get_user_by_id(user_id: str) -> Optional[dict]:
     """Find user record by primary key id."""
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT id, username, full_name, password_hash, created_at FROM users WHERE id = %s;",
@@ -119,8 +111,6 @@ def get_user_by_id(user_id: str) -> Optional[dict]:
                     "password_hash": row[3],
                     "created_at": str(row[4]),
                 }
-        finally:
-            conn.close()
 
     # SQLite fallback
     conn = _get_sqlite_conn()
@@ -151,15 +141,12 @@ def create_user(user_id: str, username: str, full_name: str, password_hash: str)
         raise ValueError("Username already taken")
 
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO users (id, username, full_name, password_hash) VALUES (%s, %s, %s, %s);",
                     (user_id, username, full_name, password_hash),
                 )
-        finally:
-            conn.close()
     else:
         conn = _get_sqlite_conn()
         try:

@@ -31,7 +31,11 @@ function UploadToast() {
           <span className="processing-spinner"></span>
           <span>
             {batchProgress
-              ? `Đang phân tích ${batchProgress.current}/${batchProgress.total}: ${batchProgress.filename}`
+              ? t('toast.parsing_batch', {
+                  current: batchProgress.current,
+                  total: batchProgress.total,
+                  filename: batchProgress.filename,
+                })
               : t('toast.processing', { count: activeJobCount })}
           </span>
         </div>

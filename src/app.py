@@ -31,9 +31,14 @@ async def _lifespan(_app: FastAPI):
             userstore.close()
         except Exception:
             pass
+    try:
+        from src.adapters.pg_pool import close_all_pools
+        close_all_pools()
+    except Exception:
+        pass
 
 
-app = FastAPI(title="BudgetBot — W7 Capstone Starter", lifespan=_lifespan)
+app = FastAPI(title="BudgetBot API", lifespan=_lifespan)
 
 
 # CORS — allow frontend to live on a different origin (CloudFront / Amplify / separate ALB).
@@ -168,17 +173,44 @@ def health() -> dict:
     }
 
 
+def _predict_with_user_memory(user_id: str, description: str, amount: Optional[float] = None) -> dict:
+    """Check user's personal category overrides first, then run NLP prediction."""
+    if user_id and hasattr(userstore, "lookup_category_override"):
+        try:
+            override = userstore.lookup_category_override(user_id, description)
+            if override and override.get("category"):
+                return {
+                    "category": override["category"],
+                    "confidence": 0.99,
+                    "confidence_level": "high",
+                    "engine": "user_memory",
+                }
+        except Exception:
+            pass
+    return predict_transaction(
+        description=description,
+        amount=amount,
+        allow_llm_fallback=config.nlp_llm_low_conf_fallback,
+    )
+
+
 @app.post("/predict")
-def predict_endpoint(req: PredictRequest) -> dict:
-    """Predict transaction category, confidence score, and confidence_level using the trained NLP module."""
-    return predict_transaction(description=req.description, amount=req.amount, allow_llm_fallback=True)
+def predict_endpoint(
+    req: PredictRequest,
+    user_id: str = Depends(get_current_user),
+) -> dict:
+    """Predict transaction category, confidence score, and confidence_level using user memory + trained NLP module."""
+    return _predict_with_user_memory(user_id=user_id, description=req.description, amount=req.amount)
 
 
 @app.post("/predict/batch")
-def predict_batch_endpoint(req: PredictBatchRequest) -> dict:
+def predict_batch_endpoint(
+    req: PredictBatchRequest,
+    user_id: str = Depends(get_current_user),
+) -> dict:
     """Predict categories for a batch of transactions in a single request."""
     predictions = [
-        predict_transaction(description=item.description, amount=item.amount)
+        _predict_with_user_memory(user_id=user_id, description=item.description, amount=item.amount)
         for item in req.items
     ]
     return {"predictions": predictions, "count": len(predictions)}

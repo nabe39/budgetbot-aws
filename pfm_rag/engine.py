@@ -1823,7 +1823,7 @@ class BudgetRAGEngine:
                         f"- {idx}. [{tx.date.strftime('%d/%m/%Y')}] ({kind_lbl}) {tx.category} | {desc}: {sign}{format_currency_vn(tx.amount)}"
                     )
             else:
-                metrics["displayed_in_reply_count"] = 30
+                metrics["displayed_in_reply_count"] = min(len(selected_list_txs), 500)
                 cat_counts = metrics.get("category_counts") or {}
                 if cat_counts:
                     context_lines.append("- Tổng hợp số lượng giao dịch chi theo danh mục:")
@@ -1831,16 +1831,11 @@ class BudgetRAGEngine:
                         ctot = float((metrics.get("category_breakdown") or {}).get(cname, 0.0))
                         context_lines.append(f"  + {cname}: {ccnt} giao dịch ({format_currency_vn(ctot)})")
                 context_lines.append(
-                    f"- Đang hiển thị 30/{len(selected_list_txs)} giao dịch gần nhất trong văn bản để tránh tràn ngữ cảnh; "
-                    f"toàn bộ {len(selected_list_txs)} giao dịch đã được đính kèm đầy đủ trong bảng dẫn chứng (evidence_transactions)."
+                    f"- Có tổng cộng {len(selected_list_txs)} giao dịch khớp yêu cầu. "
+                    "Hệ thống sẽ tự động nối bảng danh sách đầy đủ các giao dịch ngay phía dưới câu trả lời của bạn. "
+                    "Bạn CHỈ cần viết phần tổng kết ngắn gọn (tổng số giao dịch, tổng chi/thu, cơ cấu danh mục nổi bật), "
+                    "KHÔNG tự liệt kê lại từng giao dịch lẻ và KHÔNG nhắc đến mục dẫn chứng riêng bên dưới."
                 )
-                for idx, tx in enumerate(selected_list_txs[:30], start=1):
-                    kind_lbl = "Thu" if tx.is_income else "Chi"
-                    sign = "+" if tx.is_income else "-"
-                    desc = (tx.description or tx.category).strip()
-                    context_lines.append(
-                        f"- {idx}. [{tx.date.strftime('%d/%m/%Y')}] ({kind_lbl}) {tx.category} | {desc}: {sign}{format_currency_vn(tx.amount)}"
-                    )
 
         if chunks:
             context_lines.extend(
@@ -1874,6 +1869,66 @@ class BudgetRAGEngine:
                 metrics["anomalies"] = anomaly_facts
 
         return "\n".join(context_lines), metrics, evidence
+
+    @staticmethod
+    def _build_transaction_list_markdown(
+        evidence: List[Transaction],
+        total_matched: int,
+        is_english: bool = False,
+    ) -> str:
+        """Builds a clean Markdown pipe table containing all verified SQL list rows."""
+        if not evidence:
+            return ""
+
+        def _esc(val: str) -> str:
+            return " ".join((val or "").replace("\r", " ").replace("\n", " ").split()).replace("|", "\\|")
+
+        if is_english:
+            if total_matched > len(evidence):
+                heading = (
+                    f"### Latest {len(evidence)} of {total_matched} Transactions\n"
+                    f"*(Showing up to {len(evidence)} transactions in chat; view all {total_matched} in the Transactions tab)*"
+                )
+            else:
+                heading = f"### Complete List of {len(evidence)} Transactions"
+            rows = [
+                heading,
+                "",
+                "| # | Date | Type | Category | Description | Amount |",
+                "|---:|:---:|:---:|---|---|---:|",
+            ]
+            for idx, tx in enumerate(evidence, start=1):
+                kind_lbl = "Income" if tx.is_income else "Expense"
+                sign = "+" if tx.is_income else "-"
+                cat = _esc(tx.category)
+                desc = _esc(tx.description or tx.category)
+                rows.append(
+                    f"| {idx} | {tx.date.strftime('%d/%m/%Y')} | {kind_lbl} | {cat} | {desc} | {sign}{format_currency_vn(tx.amount)} |"
+                )
+            return "\n".join(rows)
+
+        if total_matched > len(evidence):
+            heading = (
+                f"### Danh sách {len(evidence)}/{total_matched} giao dịch gần nhất\n"
+                f"*(Hiển thị tối đa {len(evidence)} giao dịch trong khung chat; bạn có thể xem đầy đủ {total_matched} giao dịch tại mục Giao dịch)*"
+            )
+        else:
+            heading = f"### Danh sách đầy đủ {len(evidence)} giao dịch"
+        rows = [
+            heading,
+            "",
+            "| # | Ngày | Loại | Danh mục | Mô tả | Số tiền |",
+            "|---:|:---:|:---:|---|---|---:|",
+        ]
+        for idx, tx in enumerate(evidence, start=1):
+            kind_lbl = "Thu" if tx.is_income else "Chi"
+            sign = "+" if tx.is_income else "-"
+            cat = _esc(tx.category)
+            desc = _esc(tx.description or tx.category)
+            rows.append(
+                f"| {idx} | {tx.date.strftime('%d/%m/%Y')} | {kind_lbl} | {cat} | {desc} | {sign}{format_currency_vn(tx.amount)} |"
+            )
+        return "\n".join(rows)
 
     @staticmethod
     def _build_deterministic_fallback_answer(
@@ -1992,20 +2047,24 @@ class BudgetRAGEngine:
 
         if evidence:
             if norm_query.is_list_query:
-                display_limit = 50 if len(evidence) <= 50 else 30
                 if len(evidence) > 50:
-                    lines.append(
-                        f"\nHiển thị {display_limit}/{len(evidence)} giao dịch gần nhất (xem đủ {len(evidence)} giao dịch trong bảng dẫn chứng bên dưới):"
+                    total_matched = int(metrics.get("total_matched_transactions", len(evidence)))
+                    table_md = BudgetRAGEngine._build_transaction_list_markdown(
+                        evidence,
+                        total_matched=total_matched,
+                        is_english=_is_english_query(norm_query.original_query),
                     )
+                    if table_md:
+                        lines.append(f"\n{table_md}")
                 else:
                     lines.append(f"\nDanh sách đầy đủ {len(evidence)} giao dịch:")
-                for idx, tx in enumerate(evidence[:display_limit], start=1):
-                    kind_lbl = "Thu" if tx.is_income else "Chi"
-                    sign = "+" if tx.is_income else "-"
-                    lines.append(
-                        f"- {idx}. [{tx.date.strftime('%d/%m/%Y')}] ({kind_lbl}) {tx.category}: "
-                        f"{tx.description or tx.category} — {sign}{format_currency_vn(tx.amount)}"
-                    )
+                    for idx, tx in enumerate(evidence, start=1):
+                        kind_lbl = "Thu" if tx.is_income else "Chi"
+                        sign = "+" if tx.is_income else "-"
+                        lines.append(
+                            f"- {idx}. [{tx.date.strftime('%d/%m/%Y')}] ({kind_lbl}) {tx.category}: "
+                            f"{tx.description or tx.category} — {sign}{format_currency_vn(tx.amount)}"
+                        )
             else:
                 lines.append("\nCác giao dịch dẫn chứng tiêu biểu:")
                 for tx in evidence[:5]:
@@ -2069,7 +2128,7 @@ class BudgetRAGEngine:
             "2. Tuyệt đối KHÔNG tự ý bịa đặt, phỏng đoán, làm tròn sai lệch bất kỳ con số nào, và KHÔNG tự đưa ra ví dụ/kịch bản giả định với con số mới (như tự chọn mức chi tiêu giả định) nếu con số đó không có trong phần SỐ LIỆU ĐỐI CHIẾU XÁC THỰC.\n"
             "3. Nếu context không có thông tin, hãy thông báo rõ ràng là chưa ghi nhận giao dịch khớp điều kiện.\n"
             "4. Khi trả lời câu hỏi 'Tại sao?' hoặc 'What-if', hãy nêu rõ thương hiệu/khoản chi cụ thể và con số tác động thực tế.\n"
-            "5. Nếu có sự khác biệt giữa 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và 'TÓM TẮT TỪ VECTOR STORE', LUÔN TUYỆT ĐỐI tin theo 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và 'DANH SÁCH GIAO DỊCH XÁC THỰC TỪ CƠ SỞ DỮ LIỆU'. Khi người dùng hỏi số lượng hoặc liệt kê giao dịch, hãy nêu chính xác tổng số giao dịch (gồm cả chi tiêu và thu nhập nếu có), giữ đầy đủ danh sách đã cung cấp (nếu ≤ 50 giao dịch) hoặc nêu rõ số đang hiển thị trên tổng số (nếu > 50) và không bao giờ tự bịa thêm giao dịch."
+            "5. Nếu có sự khác biệt giữa 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và 'TÓM TẮT TỪ VECTOR STORE', LUÔN TUYỆT ĐỐI tin theo 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và 'DANH SÁCH GIAO DỊCH XÁC THỰC TỪ CƠ SỞ DỮ LIỆU'. Khi người dùng hỏi số lượng hoặc liệt kê giao dịch, hãy nêu chính xác tổng số giao dịch (gồm cả chi tiêu và thu nhập nếu có), giữ đầy đủ danh sách đã cung cấp (nếu ≤ 50 giao dịch); nếu có > 50 giao dịch thì chỉ viết phần tổng kết ngắn gọn vì hệ thống sẽ tự động nối bảng đầy đủ ngay phía dưới, không tự liệt kê lẻ từng dòng và không bao giờ tự bịa thêm giao dịch."
         )
 
         history_block = ""
@@ -2149,11 +2208,22 @@ class BudgetRAGEngine:
                 "Hãy viết lại câu trả lời, bỏ mọi con số/kịch bản giả định tự nghĩ ra và CHỈ sử dụng chính xác các con số trong phần SỐ LIỆU ĐỐI CHIẾU XÁC THỰC."
             )
 
+        used_deterministic_fallback = False
         if not verification_passed or not draft_answer.strip():
             # ADR 0010 Step 4: Replace hallucinated or empty draft with verified deterministic summary
             status = "failed"
             rejected_draft = draft_answer.strip()
+            used_deterministic_fallback = True
             draft_answer = self._build_deterministic_fallback_answer(norm_query, metrics, evidence)
+
+        if not used_deterministic_fallback and norm_query.is_list_query and len(evidence) > 50:
+            full_table_md = self._build_transaction_list_markdown(
+                evidence,
+                total_matched=int(metrics.get("total_matched_transactions", len(evidence))),
+                is_english=_is_english_query(question),
+            )
+            if full_table_md:
+                draft_answer = f"{draft_answer.rstrip()}\n\n{full_table_md}"
 
         summary_cards, suggested_actions, follow_up_suggestions = self._build_structured_ui_payloads(
             norm_query, metrics, evidence

@@ -1582,6 +1582,64 @@ def test_goal_followup_so_voi_ban_dau_not_misclassified_as_comparison():
     assert resp_pos.metrics["goals"][0]["estimated_completion_month"] == "04/2027"
 
 
+def test_large_list_query_appends_full_markdown_table_without_evidence_box_text():
+    """List queries with >50 rows deterministically append the full SQL Markdown table (no duplicate on fallback)."""
+    norm = VietnameseNormalizer(reference_time=datetime(2026, 3, 31), taxonomy="budgetbot")
+    emb = MockEmbeddingProvider()
+    vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_biglist_{id(emb)}")
+    uid = "u_biglist"
+    txs = [
+        Transaction(
+            id=f"tx_{i:03d}",
+            user_id=uid,
+            date=datetime(2026, 3, (i % 28) + 1),
+            amount=10_000.0,
+            category="Food",
+            description=f"Mon an | #{i + 1}",
+        )
+        for i in range(65)
+    ]
+
+    summary_llm = _EchoLLM(
+        "Trong tháng 03/2026 bạn có 65 giao dịch chi tiêu với tổng 650.000 VNĐ."
+    )
+    engine = BudgetRAGEngine(
+        db_adapter=SQLiteDatabaseAdapter(":memory:"),
+        vector_adapter=vec,
+        llm_provider=summary_llm,
+        embedding_provider=emb,
+        normalizer=norm,
+    )
+    engine.sync_transactions(uid, txs)
+
+    # 1. Normal LLM path on >50 list query: appends full 65-row Markdown table, escapes pipes, no "bảng dẫn chứng"
+    resp = engine.ask(uid, "Liệt kê tất cả giao dịch tháng 3/2026")
+    assert resp.verification_status == "passed"
+    assert len(resp.evidence_transactions) == 65
+    assert resp.metrics["total_matched_transactions"] == 65
+    assert resp.metrics["displayed_in_reply_count"] == 65
+    assert "bảng dẫn chứng" not in resp.answer.lower()
+    assert resp.answer.count("### Danh sách đầy đủ 65 giao dịch") == 1
+    assert "| 1 |" in resp.answer
+    assert "| 65 |" in resp.answer
+    assert "\\|" in resp.answer
+
+    # 2. Fallback path on >50 list query: still outputs full 65-row table ONCE (no duplication, no "bảng dẫn chứng")
+    engine.llm = _EchoLLM("Tổng chi tiêu là 9.999.999 VNĐ.")
+    resp_fb = engine.ask(uid, "Liệt kê tất cả giao dịch tháng 3/2026")
+    assert resp_fb.verification_status == "failed"
+    assert "bảng dẫn chứng" not in resp_fb.answer.lower()
+    assert resp_fb.answer.count("### Danh sách đầy đủ 65 giao dịch") == 1
+    assert "| 1 |" in resp_fb.answer
+    assert "| 65 |" in resp_fb.answer
+
+    # 3. Normal non-list metric query on the same dataset: does NOT append full transaction table
+    engine.llm = summary_llm
+    resp_metric = engine.ask(uid, "Tháng 3/2026 tôi chi bao nhiêu?")
+    assert "### Danh sách đầy đủ" not in resp_metric.answer
+    assert len(resp_metric.evidence_transactions) > 0
+
+
 if __name__ == "__main__":
     tests = [
         test_vietnamese_normalizer_categories,
@@ -1621,6 +1679,7 @@ if __name__ == "__main__":
         test_langchain_streaming_strips_chunked_thoughts_and_tunnel_defaults,
         test_openai_compatible_remote_embedding_batching_and_tunnel_defaults,
         test_goal_followup_so_voi_ban_dau_not_misclassified_as_comparison,
+        test_large_list_query_appends_full_markdown_table_without_evidence_box_text,
     ]
     for fn in tests:
         fn()

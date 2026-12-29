@@ -120,13 +120,6 @@ function Overview() {
     return `${parts[1]}/${parts[0].slice(2)}`;
   };
 
-  // Select month from calendar popover
-  const handleSelectCalendarMonth = (m) => {
-    const mKey = `${calendarYear}-${String(m).padStart(2, '0')}`;
-    setMonth(mKey);
-    setIsCalendarOpen(false);
-  };
-
   // Custom Bar Chart Tooltip without gray hover background
   const CustomBarTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length) {
@@ -698,10 +691,15 @@ function Overview() {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2rem', alignItems: 'center' }}>
                     <div style={{ flex: '1 1 280px', height: '280px' }}>
                       {(() => {
-                        const data = Object.entries(summaryData.by_category)
-                          .filter(([_, v]) => v.total < 0)
-                          .map(([name, v]) => ({ name: getCategoryName(name), rawName: name, value: Math.abs(v.total) }))
-                          .sort((a, b) => b.value - a.value);
+                        const data = Array.isArray(summaryData.spending_allocation)
+                          ? summaryData.spending_allocation
+                              .filter(item => item.category !== 'Income' && Number(item.amount) > 0)
+                              .map(item => ({ name: getCategoryName(item.category), rawName: item.category, value: Number(item.amount) }))
+                              .sort((a, b) => b.value - a.value)
+                          : Object.entries(summaryData.by_category || {})
+                              .filter(([_, v]) => v.total < 0)
+                              .map(([name, v]) => ({ name: getCategoryName(name), rawName: name, value: Math.abs(v.total) }))
+                              .sort((a, b) => b.value - a.value);
 
                         const COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207', '#365314'];
 

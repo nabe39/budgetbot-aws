@@ -32,7 +32,7 @@ def _env_any(names: tuple[str, ...], default: str = "") -> str:
 @dataclass(frozen=True)
 class Config:
     ai_backend: str = _env("AI_BACKEND", "nlp_ml")
-    nlp_llm_low_conf_fallback: bool = _env("NLP_LLM_LOW_CONF_FALLBACK", "true").strip().lower() not in ("0", "false", "no")
+    nlp_llm_low_conf_fallback: bool = _env("NLP_LLM_LOW_CONF_FALLBACK", "false").strip().lower() in ("1", "true", "yes")
     nlp_llm_fallback_timeout: float = float(_env("NLP_LLM_FALLBACK_TIMEOUT", "6.0") or "6.0")
 
     storage_backend: str = _env("STORAGE_BACKEND", "local")

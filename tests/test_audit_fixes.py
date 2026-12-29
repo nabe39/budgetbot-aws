@@ -225,3 +225,95 @@ def test_b05_caps_validate_positive_amount(monkeypatch, tmp_path):
     assert ok.status_code == 200
     assert ok.json()["caps"]["Food"] == 500000.0
 
+
+def test_b01_predict_requires_jwt_and_uses_user_overrides():
+    from src.app import app, userstore
+
+    client = TestClient(app)
+    assert client.post("/predict", json={"description": "coffee", "amount": -25000}).status_code == 401
+    assert client.post("/predict/batch", json={"items": [{"description": "coffee"}]}).status_code == 401
+
+    uid = "predict-override-user"
+    headers = {"Authorization": f"Bearer {create_access_token({'sub': uid})}"}
+
+    userstore.save_category_override(
+        user_id=uid,
+        description="quan quen bi mat",
+        corrected_category="Entertainment",
+        original_category="Other",
+    )
+    resp = client.post("/predict", json={"description": "quan quen bi mat 99k", "amount": -99000}, headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["category"] == "Entertainment"
+    assert body["engine"] == "user_memory"
+    assert body["confidence_level"] == "high"
+
+    batch_resp = client.post(
+        "/predict/batch",
+        json={"items": [{"description": "quan quen bi mat 50k"}, {"description": "GrabBike di lam"}]},
+        headers=headers,
+    )
+    assert batch_resp.status_code == 200
+    preds = batch_resp.json()["predictions"]
+    assert preds[0]["category"] == "Entertainment"
+    assert preds[0]["engine"] == "user_memory"
+    assert preds[1]["category"] == "Transport"
+
+
+def test_a02_nlp_llm_fallback_default_disabled(monkeypatch):
+    import importlib
+    import src.config as cfg_mod
+
+    monkeypatch.delenv("NLP_LLM_LOW_CONF_FALLBACK", raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
+    reloaded = importlib.reload(cfg_mod)
+    try:
+        assert reloaded.config.nlp_llm_low_conf_fallback is False
+    finally:
+        importlib.reload(cfg_mod)
+
+
+def test_b04_chat_edit_preserves_positive_two_way_transfer_sign():
+    import uuid
+    from src.app import app
+
+    client = TestClient(app)
+    uid = f"chat-sign-{uuid.uuid4().hex[:8]}"
+    headers = {"Authorization": f"Bearer {create_access_token({'sub': uid})}"}
+
+    r_add = client.post("/chat/transaction", json={"message": "vay Nghĩa 500k"}, headers=headers)
+    assert r_add.status_code == 200
+    assert r_add.json()["status"] == "saved"
+    assert r_add.json()["transaction"]["category"] == "Transfer"
+    assert r_add.json()["transaction"]["amount"] == 500000.0
+
+    r_edit = client.post(
+        "/chat/transaction",
+        json={"message": "sửa giao dịch vay Nghĩa 500k thành 600k"},
+        headers=headers,
+    )
+    assert r_edit.status_code == 200
+    data = r_edit.json()
+    assert data["status"] == "updated"
+    assert data["transaction"]["category"] == "Transfer"
+    assert data["transaction"]["amount"] == 600000.0
+
+
+def test_b07_local_ai_coach_supports_english():
+    import json
+    from src.adapters.ai import LocalAI
+
+    store = _StubStore()
+    en_raw = LocalAI().chat(
+        "coach-en-user",
+        "Analyze the user's financial data.\nRespond in English for all user-facing strings.",
+        store,
+    )
+    en_data = json.loads(en_raw)
+    assert en_data["insights"]
+    assert "Ready to track your finances" in en_data["insights"][0]["title"]
+    assert en_data["suggested_caps"]
+    assert "Spent " in en_data["suggested_caps"][0]["reason"]
+
+

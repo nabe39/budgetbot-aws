@@ -60,9 +60,12 @@ class TestFastAPIPredictIntegration:
 
     def test_fastapi_predict_endpoint(self, test_client):
         """Verify POST /predict returns correct schema and predictions."""
+        from src.auth import create_access_token
+        headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test-predict-user'})}"}
         response = test_client.post(
             "/predict",
             json={"description": "Highlands Coffee Landmark 81", "amount": -65000},
+            headers=headers,
         )
         assert response.status_code == 200
         data = response.json()
@@ -74,6 +77,8 @@ class TestFastAPIPredictIntegration:
 
     def test_fastapi_predict_batch_endpoint(self, test_client):
         """Verify POST /predict/batch handles multiple transaction descriptions."""
+        from src.auth import create_access_token
+        headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test-predict-user'})}"}
         payload = {
             "items": [
                 {"description": "Tien dien EVN thang 5", "amount": -450000},
@@ -81,7 +86,7 @@ class TestFastAPIPredictIntegration:
                 {"description": "GrabBike ve nha", "amount": -32000},
             ]
         }
-        response = test_client.post("/predict/batch", json=payload)
+        response = test_client.post("/predict/batch", json=payload, headers=headers)
         assert response.status_code == 200
         data = response.json()
         assert "predictions" in data

@@ -1069,6 +1069,7 @@ def handle_chat_transaction(
         # Build update payload from new_raw
         explicit_cat = _detect_explicit_category(new_raw)
         updates: dict = {}
+        new_explicit_sign: Optional[str] = None
 
         if explicit_cat and (is_cat_command or _detect_explicit_category(new_raw) is not None):
             updates["category"] = explicit_cat
@@ -1076,6 +1077,7 @@ def handle_chat_transaction(
             updates["engine"] = "user_confirmed"
         else:
             new_parts = _extract_txn_parts(new_raw, default_today=False)
+            new_explicit_sign = new_parts.get("explicit_sign")
             if new_parts["date"]:
                 updates["date"] = new_parts["date"]
             if not is_date_command:
@@ -1091,7 +1093,7 @@ def handle_chat_transaction(
                 }
 
         # Preview/apply against target (or return ambiguous list)
-        def _finalize_updates(base_txn: dict, raw_updates: dict) -> dict:
+        def _finalize_updates(base_txn: dict, raw_updates: dict, explicit_sign: Optional[str] = None) -> dict:
             final_u = dict(raw_updates)
             eff_desc = final_u.get("description", base_txn.get("description", ""))
             eff_date = final_u.get("date", base_txn.get("date", ""))
@@ -1111,12 +1113,24 @@ def handle_chat_transaction(
                 final_u["engine"] = cat_res.get("engine", "nlp_ml")
 
             eff_cat = final_u.get("category", base_txn.get("category", "Other"))
+            eff_cat_lower = str(eff_cat).lower()
             if "amount" in final_u or "category" in final_u:
-                final_u["amount"] = eff_abs_amt if str(eff_cat).lower() == "income" else -eff_abs_amt
+                if eff_cat_lower == "income":
+                    final_u["amount"] = eff_abs_amt
+                elif eff_cat_lower in ("transfer", "other"):
+                    if explicit_sign == "+":
+                        final_u["amount"] = eff_abs_amt
+                    elif explicit_sign == "-":
+                        final_u["amount"] = -eff_abs_amt
+                    else:
+                        base_amt = float(base_txn.get("amount", 0.0))
+                        final_u["amount"] = eff_abs_amt if base_amt >= 0 else -eff_abs_amt
+                else:
+                    final_u["amount"] = -eff_abs_amt
             return final_u
 
         if _are_distinct_txns(matches):
-            sample_updates = _finalize_updates(matches[0], updates)
+            sample_updates = _finalize_updates(matches[0], updates, explicit_sign=new_explicit_sign)
             return {
                 "status": "ambiguous",
                 "action": "edit",
@@ -1126,7 +1140,7 @@ def handle_chat_transaction(
             }
 
         target = matches[0]
-        final_updates = _finalize_updates(target, updates)
+        final_updates = _finalize_updates(target, updates, explicit_sign=new_explicit_sign)
         updated_txn = userstore.update_transaction(user_id, target["id"], final_updates)
         if explicit_cat and final_updates.get("category") and final_updates["category"] != target.get("category"):
             record_category_feedback(

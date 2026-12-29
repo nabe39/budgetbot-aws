@@ -378,7 +378,15 @@ export const translations = {
     'review.field_category': 'Category',
     'review.type_expense': 'Expense',
     'review.type_income': 'Income',
+    'review.default_desc': 'Transaction',
     'toast.processing': 'Processing {count} file(s)...',
+    'toast.parsing_batch': 'Parsing {current}/{total}: {filename}',
+    'toast.review_title': 'Review uploaded transactions',
+    'toast.review_msg': '{filename}: Extracted {count} transaction(s). Review and click Confirm.',
+    'toast.upload_failed': 'Upload failed',
+    'toast.batch_read_title': 'Parsed {succeeded}/{total} files',
+    'toast.batch_read_msg': 'Found {count} transaction(s). Please review and confirm.',
+    'toast.batch_failed_title': '{count} file(s) could not be processed',
     'toast.view_txns': 'Click to view transactions →',
 
     // Auth
@@ -776,7 +784,15 @@ export const translations = {
     'review.field_category': 'Danh mục',
     'review.type_expense': 'Chi tiêu',
     'review.type_income': 'Thu nhập',
+    'review.default_desc': 'Giao dịch',
     'toast.processing': 'Đang xử lý {count} tệp tin...',
+    'toast.parsing_batch': 'Đang phân tích {current}/{total}: {filename}',
+    'toast.review_title': 'Kiểm tra giao dịch vừa tải lên',
+    'toast.review_msg': '{filename}: Đã trích xuất {count} giao dịch. Kiểm tra và nhấn Xác nhận.',
+    'toast.upload_failed': 'Tải lên thất bại',
+    'toast.batch_read_title': 'Đã đọc {succeeded}/{total} tệp',
+    'toast.batch_read_msg': 'Tìm thấy {count} giao dịch. Vui lòng kiểm tra và xác nhận.',
+    'toast.batch_failed_title': '{count} tệp không thể xử lý',
     'toast.view_txns': 'Nhấn để xem danh sách giao dịch →',
 
     // Auth

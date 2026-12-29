@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -76,7 +76,6 @@ export default function ChatScreen({ route, navigation }) {
   const [chatLoading, setChatLoading] = useState(false);
   const [txnLoading, setTxnLoading] = useState(false);
   const [dynamicSuggestions, setDynamicSuggestions] = useState([]);
-  const [expandedEvidence, setExpandedEvidence] = useState({});
   const [catPickerTarget, setCatPickerTarget] = useState(null); // { msgIndex, itemIdx, currentCat }
 
   const [chatHistory, setChatHistory] = useState([
@@ -171,11 +170,9 @@ export default function ChatScreen({ route, navigation }) {
           {
             sender: 'bot',
             text: res.data.reply,
-            evidence: res.data.evidence_transactions || res.data.evidence || [],
             metrics: res.data.metrics || null,
             summaryCards: res.data.summary_cards || [],
-            verificationStatus: res.data.verification_status || null,
-            faithfulnessScore: res.data.faithfulness_score ?? null,
+            suggestedActions: res.data.suggested_actions || [],
           },
         ]);
       } catch (err) {
@@ -458,12 +455,12 @@ export default function ChatScreen({ route, navigation }) {
   const clearHistory = () => {
     const isChat = activeTab === 'chat';
     Alert.alert(
-      'Xác nhận',
+      t('common.confirm'),
       isChat ? t('chat.confirm_clear_chat') : t('chat.confirm_clear_txn'),
       [
         { text: t('txn.cancel'), style: 'cancel' },
         {
-          text: 'Xóa',
+          text: t('common.delete'),
           style: 'destructive',
           onPress: async () => {
             if (isChat) {
@@ -586,6 +583,7 @@ export default function ChatScreen({ route, navigation }) {
                 ref={scrollRef}
                 contentContainerStyle={styles.chatScroll}
                 showsVerticalScrollIndicator={false}
+                nestedScrollEnabled
               >
                 {currentHistory.map((msg, idx) => {
                   const isUser = msg.sender === 'user';
@@ -972,7 +970,7 @@ export default function ChatScreen({ route, navigation }) {
                         </View>
                       ) : (
                         <View style={{ gap: 8 }}>
-                          <Markdown style={markdownStyles}>{msg.text || ''}</Markdown>
+                          <Markdown style={markdownStyles} rules={markdownRules}>{msg.text || ''}</Markdown>
 
                           {/* Structured Summary KPI Cards (synced with Web Chat.jsx) */}
                           {Array.isArray(msg.summaryCards) && msg.summaryCards.length > 0 && (
@@ -1033,118 +1031,31 @@ export default function ChatScreen({ route, navigation }) {
                             </View>
                           )}
 
-                          {/* Verification Badge + RAG Evidence Sources */}
-                          {(msg.verificationStatus ||
-                            (Array.isArray(msg.evidence) && msg.evidence.length > 0)) &&
-                            (() => {
-                              const vStatus = msg.verificationStatus || 'passed';
-                              const vStyle =
-                                vStatus === 'failed'
-                                  ? {
-                                      bg: 'rgba(245, 158, 11, 0.14)',
-                                      color: '#b45309',
-                                      label: t('chat.fallback_badge'),
-                                      icon: 'server-outline',
-                                    }
-                                  : vStatus === 'corrected'
-                                  ? {
-                                      bg: 'rgba(77, 124, 15, 0.12)',
-                                      color: COLORS.primaryDark,
-                                      label: t('chat.corrected_badge'),
-                                      icon: 'shield-checkmark',
-                                    }
-                                  : {
-                                      bg: 'rgba(16, 185, 129, 0.12)',
-                                      color: '#047857',
-                                      label: t('chat.verified_badge'),
-                                      icon: 'checkmark-circle',
-                                    };
-                              const scorePct =
-                                msg.faithfulnessScore !== null &&
-                                msg.faithfulnessScore !== undefined
-                                  ? Math.round(msg.faithfulnessScore * 100)
-                                  : null;
-
-                              return (
-                                <View style={styles.ragMetaWrap}>
-                                  {msg.verificationStatus && (
-                                    <View style={[styles.verifiedBadge, { backgroundColor: vStyle.bg }]}>
-                                      <Ionicons name={vStyle.icon} size={13} color={vStyle.color} />
-                                      <Text style={[styles.verifiedText, { color: vStyle.color }]}>
-                                        {vStyle.label}
-                                        {scorePct !== null
-                                          ? ` • ${t('chat.faithfulness')}: ${scorePct}%`
-                                          : ''}
-                                      </Text>
-                                    </View>
-                                  )}
-
-                                  {Array.isArray(msg.evidence) && msg.evidence.length > 0 && (
-                                    <View style={styles.evidenceBox}>
-                                      <TouchableOpacity
-                                        style={styles.evidenceToggle}
-                                        onPress={() =>
-                                          setExpandedEvidence((prev) => ({
-                                            ...prev,
-                                            [idx]: !prev[idx],
-                                          }))
-                                        }
-                                      >
-                                        <Ionicons
-                                          name={
-                                            expandedEvidence[idx]
-                                              ? 'caret-down'
-                                              : 'caret-forward'
-                                          }
-                                          size={13}
-                                          color={COLORS.primaryDark}
-                                        />
-                                        <Ionicons
-                                          name="list-outline"
-                                          size={14}
-                                          color={COLORS.primaryDark}
-                                        />
-                                        <Text style={styles.evidenceTitle}>
-                                          {t('chat.sources_title').replace(
-                                            '{count}',
-                                            String(msg.evidence.length)
-                                          )}
-                                        </Text>
-                                      </TouchableOpacity>
-
-                                      {expandedEvidence[idx] && (
-                                        <View style={styles.evidenceList}>
-                                          {msg.evidence.map((ev, evIdx) => {
-                                            const isIn = Number(ev.amount) >= 0;
-                                            return (
-                                              <View key={ev.id || evIdx} style={styles.evidenceRow}>
-                                                <View style={{ flex: 1 }}>
-                                                  <Text style={styles.evidenceDesc}>
-                                                    {ev.description}
-                                                  </Text>
-                                                  <Text style={styles.evidenceMeta}>
-                                                    {ev.date} • {getCategoryName(ev.category)}
-                                                  </Text>
-                                                </View>
-                                                <Text
-                                                  style={[
-                                                    styles.evidenceAmt,
-                                                    { color: isIn ? COLORS.success : COLORS.error },
-                                                  ]}
-                                                >
-                                                  {isIn ? '+' : '-'}
-                                                  {formatCurrency(Math.abs(Number(ev.amount) || 0))}
-                                                </Text>
-                                              </View>
-                                            );
-                                          })}
-                                        </View>
-                                      )}
-                                    </View>
-                                  )}
-                                </View>
-                              );
-                            })()}
+                          {/* Quick navigation button to Transactions screen when reply includes a transaction list/table */}
+                          {(Boolean(msg.text && msg.text.includes('\n|---')) ||
+                            Number(msg.metrics?.displayed_in_reply_count || 0) > 0) && (() => {
+                            const filterAction = Array.isArray(msg.suggestedActions)
+                              ? msg.suggestedActions.find((a) => a && a.type === 'filter_transactions')
+                              : null;
+                            return (
+                              <View style={styles.openTxnRow}>
+                                <TouchableOpacity
+                                  style={styles.openTxnBtn}
+                                  onPress={() =>
+                                    navigation?.navigate?.('Transactions', {
+                                      prefilter: filterAction?.payload || {},
+                                    })
+                                  }
+                                >
+                                  <Ionicons name="list-outline" size={14} color={COLORS.primaryDark} />
+                                  <Text style={styles.openTxnBtnText}>
+                                    {language === 'en' ? 'Open in Transactions' : 'Mở tại trang Giao dịch'}
+                                  </Text>
+                                  <Ionicons name="arrow-forward" size={13} color={COLORS.primaryDark} />
+                                </TouchableOpacity>
+                              </View>
+                            );
+                          })()}
                         </View>
                       )}
                     </View>
@@ -1254,6 +1165,19 @@ export default function ChatScreen({ route, navigation }) {
     </LinearGradient>
   );
 }
+
+const markdownRules = {
+  table: (node, children, parent, styles) => (
+    <ScrollView
+      key={node.key}
+      style={[styles._VIEW_SAFE_table, { maxHeight: 320 }]}
+      nestedScrollEnabled
+      showsVerticalScrollIndicator
+    >
+      <View>{children}</View>
+    </ScrollView>
+  ),
+};
 
 const markdownStyles = {
   body: { color: COLORS.textMain, fontSize: 14, lineHeight: 20 },
@@ -1559,46 +1483,19 @@ const styles = StyleSheet.create({
   candBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
   candBtnText: { fontSize: 12, fontWeight: '700' },
 
-  ragMetaWrap: {
-    marginTop: 4,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderStyle: 'dashed',
-    borderTopColor: 'rgba(15, 23, 42, 0.12)',
-    gap: 8,
-  },
-  verifiedBadge: {
+  openTxnRow: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 2 },
+  openTxnBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: 999,
-  },
-  verifiedText: { fontSize: 11, fontWeight: '700' },
-  evidenceBox: {
-    backgroundColor: 'rgba(248, 250, 252, 0.95)',
-    borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(15, 23, 42, 0.08)',
-    padding: 8,
+    borderColor: 'rgba(15, 23, 42, 0.14)',
+    backgroundColor: '#ffffff',
   },
-  evidenceToggle: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  evidenceTitle: { flex: 1, fontSize: 12, fontWeight: '700', color: COLORS.primaryDark },
-  evidenceList: { marginTop: 8, gap: 6 },
-  evidenceRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(15, 23, 42, 0.06)',
-    gap: 8,
-  },
-  evidenceDesc: { fontSize: 12, fontWeight: '600', color: COLORS.textMain },
-  evidenceMeta: { fontSize: 11, color: COLORS.textMuted },
-  evidenceAmt: { fontSize: 12, fontWeight: '700' },
+  openTxnBtnText: { fontSize: 12, fontWeight: '600', color: COLORS.primaryDark },
 
   summaryCardsGrid: {
     flexDirection: 'row',
