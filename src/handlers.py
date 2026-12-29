@@ -660,43 +660,93 @@ def _extract_txn_parts(
     # 2. Amount extraction with Vietnamese slang & currency multipliers
     unit_multipliers = {
         "k": 1000, "nghìn": 1000, "nghin": 1000, "ngàn": 1000, "ngan": 1000,
+        "trăm": 100000, "tram": 100000,
         "lit": 100000, "lít": 100000, "loet": 100000, "loét": 100000,
         "củ": 1000000, "cu": 1000000, "triệu": 1000000, "trieu": 1000000,
         "tr": 1000000, "chai": 1000000, "m": 1000000,
     }
+    _large_space_units = {"triệu", "trieu", "trăm", "tram", "củ", "cu", "lít", "lit", "tr"}
+    _unit_alt = r"triệu|trieu|trăm|tram|nghìn|nghin|ngàn|ngan|loét|loet|chai|lít|lit|củ|cu|tr|k|m"
+    _trailing_guard = (
+        r"ngày|ngay|tháng|thang|năm|nam|hôm|hom|ly|cốc|coc|phần|phan|suất|suat|"
+        r"cái|cai|chiếc|chiec|bộ|bo|người|nguoi|k|tr|triệu|trieu|trăm|tram|củ|cu|lít|lit|chai|m"
+    )
 
     amount = None
     amount_span = None
     explicit_sign: Optional[str] = None
 
-    pattern_unit = re.search(
-        r"(?i)(?<![\w/.-])([+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(\d+(?:[.,]\d+)?)\s*(k|nghìn|nghin|ngàn|ngan|lít|lit|loét|loet|củ|cu|triệu|trieu|tr|chai)\b",
+    # 2a. Attached shorthand ("1tr5", "1tr25", "1trăm5", "1lít5", "1củ5", "1m5", "50k5"),
+    #     half-unit ("1 triệu rưỡi", "2 trăm rưỡi"), or space-separated shorthand for large units ("1 triệu 5", "2 trăm 5").
+    pattern_shorthand = re.search(
+        rf"(?i)(?<![\w/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(?P<int>\d+)\s*(?P<unit>{_unit_alt})"
+        rf"(?:(?P<frac_attached>\d{{1,3}})(?=\s*(?:đ|vnd|đồng|dong)(?![\w])|(?![\w]))"
+        rf"|\s+(?P<half>rưỡi|ruoi)\b"
+        rf"|\s+(?P<frac_space>\d{{1,3}})\b(?!\s*(?:{_trailing_guard})\b))"
+        rf"(?:\s*(?:đ|vnd|đồng|dong))?(?![\w])",
         msg,
     )
-    if pattern_unit:
-        explicit_sign = pattern_unit.group(1)
-        raw_num = pattern_unit.group(2).replace(",", ".")
-        unit_str = pattern_unit.group(3).lower()
+    if pattern_shorthand:
+        unit_str = pattern_shorthand.group("unit").lower()
+        frac_space = pattern_shorthand.group("frac_space")
+        if frac_space is not None and unit_str not in _large_space_units:
+            pattern_shorthand = None
+
+    if pattern_shorthand:
+        explicit_sign = pattern_shorthand.group("sign")
+        int_str = pattern_shorthand.group("int")
+        unit_str = pattern_shorthand.group("unit").lower()
+        mult = unit_multipliers.get(unit_str, 1)
+        frac_attached = pattern_shorthand.group("frac_attached")
+        frac_space = pattern_shorthand.group("frac_space")
+        half = pattern_shorthand.group("half")
         try:
-            val = float(raw_num)
-            mult = unit_multipliers.get(unit_str, 1)
+            if frac_attached is not None:
+                val = float(f"{int_str}.{frac_attached}")
+            elif half is not None:
+                val = float(int_str) + 0.5
+            else:
+                val = float(f"{int_str}.{frac_space}")
             amount = val * mult
-            amount_span = pattern_unit.span()
+            amount_span = pattern_shorthand.span()
         except ValueError:
             pass
     else:
-        pattern_plain = re.search(
-            r"(?i)(?<![\w/.-])([+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:đ|vnd|đồng)?\b",
+        # 2b. Standard integer/decimal + unit ("1.5tr", "50k", "2 trăm", "2 trăm nghìn", "1 triệu đồng")
+        pattern_unit = re.search(
+            rf"(?i)(?<![\w/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>{_unit_alt})"
+            rf"(?P<tram_k>\s*(?:nghìn|nghin|ngàn|ngan))?(?:\s*(?:đ|vnd|đồng|dong))?\b",
             msg,
         )
-        if pattern_plain:
-            explicit_sign = pattern_plain.group(1)
-            raw_s = pattern_plain.group(2).replace(".", "").replace(",", "")
+        if pattern_unit:
+            unit_str = pattern_unit.group("unit").lower()
+            if pattern_unit.group("tram_k") and unit_str not in ("trăm", "tram"):
+                span_end = pattern_unit.end("unit")
+                raw_span = (pattern_unit.start(), span_end)
+            else:
+                raw_span = pattern_unit.span()
+            explicit_sign = pattern_unit.group("sign")
+            raw_num = pattern_unit.group("num").replace(",", ".")
             try:
-                amount = float(raw_s)
-                amount_span = pattern_plain.span()
+                val = float(raw_num)
+                mult = unit_multipliers.get(unit_str, 1)
+                amount = val * mult
+                amount_span = raw_span
             except ValueError:
                 pass
+        else:
+            pattern_plain = re.search(
+                r"(?i)(?<![\w/.-])([+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:đ|vnd|đồng|dong)?\b",
+                msg,
+            )
+            if pattern_plain:
+                explicit_sign = pattern_plain.group(1)
+                raw_s = pattern_plain.group(2).replace(".", "").replace(",", "")
+                try:
+                    amount = float(raw_s)
+                    amount_span = pattern_plain.span()
+                except ValueError:
+                    pass
 
     if amount is not None and amount_span is not None:
         msg = msg[:amount_span[0]] + " " + msg[amount_span[1]:]

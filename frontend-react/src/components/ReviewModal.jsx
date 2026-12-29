@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useUpload } from '../context/UploadContext';
 import apiClient from '../api/client';
 import { formatCurrency } from '../utils/format';
@@ -17,8 +17,24 @@ const STANDARD_CATEGORIES = [
   'Subscriptions',
   'Income',
   'Transfer',
-  'Other'
+  'Other',
 ];
+
+const EXPENSE_CATEGORIES = new Set([
+  'Food',
+  'Transport',
+  'Shopping',
+  'Utilities',
+  'Entertainment',
+  'Health',
+  'Subscriptions',
+]);
+
+function formatAmountDigits(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num === 0) return '';
+  return Math.round(Math.abs(num)).toLocaleString('vi-VN');
+}
 
 function ReviewModal() {
   const { reviewTransactions, setReviewTransactions, triggerRefresh } = useUpload();
@@ -26,28 +42,70 @@ function ReviewModal() {
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'attention' | 'high'
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [selectedPreviewUrl, setSelectedPreviewUrl] = useState(null);
+  const [zoomedImageUrl, setZoomedImageUrl] = useState(null);
   const navigate = useNavigate();
 
-  // All Hooks MUST be at the top level before any conditional return
-  // Counts and filters
+  // All Hooks MUST stay above any conditional return
   const attentionCount = useMemo(() => {
     if (!Array.isArray(reviewTransactions)) return 0;
-    return reviewTransactions.filter(t => (t.confidence || '').toLowerCase() !== 'high').length;
+    return reviewTransactions.filter(item => (item.confidence || '').toLowerCase() !== 'high').length;
   }, [reviewTransactions]);
 
   const highCount = useMemo(() => {
     if (!Array.isArray(reviewTransactions)) return 0;
-    return reviewTransactions.filter(t => (t.confidence || '').toLowerCase() === 'high').length;
+    return reviewTransactions.filter(item => (item.confidence || '').toLowerCase() === 'high').length;
   }, [reviewTransactions]);
 
-  // Financial summary
+  const uniquePreviews = useMemo(() => {
+    if (!Array.isArray(reviewTransactions)) return [];
+    const seen = new Set();
+    const list = [];
+    for (const item of reviewTransactions) {
+      if (item.previewUrl && !seen.has(item.previewUrl)) {
+        seen.add(item.previewUrl);
+        list.push({
+          url: item.previewUrl,
+          filename: item.sourceFile || item.source_file || t('review.receipt_preview'),
+        });
+      }
+    }
+    return list;
+  }, [reviewTransactions, t]);
+
+  const hasImagePreview = uniquePreviews.length > 0;
+  const activePreview = useMemo(() => {
+    if (!hasImagePreview) return null;
+    return uniquePreviews.find(p => p.url === selectedPreviewUrl) || uniquePreviews[0];
+  }, [hasImagePreview, uniquePreviews, selectedPreviewUrl]);
+
+  useEffect(() => {
+    if (!hasImagePreview) {
+      setSelectedPreviewUrl(null);
+      setZoomedImageUrl(null);
+      return;
+    }
+    if (!selectedPreviewUrl || !uniquePreviews.some(p => p.url === selectedPreviewUrl)) {
+      setSelectedPreviewUrl(uniquePreviews[0].url);
+    }
+  }, [hasImagePreview, uniquePreviews, selectedPreviewUrl]);
+
+  useEffect(() => {
+    if (!zoomedImageUrl) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setZoomedImageUrl(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomedImageUrl]);
+
   const summary = useMemo(() => {
     let inc = 0;
     let exp = 0;
     if (Array.isArray(reviewTransactions)) {
-      for (const t of reviewTransactions) {
-        const amt = Number(t.amount) || 0;
-        if (t.category === 'Income' || amt > 0) {
+      for (const item of reviewTransactions) {
+        const amt = Number(item.amount) || 0;
+        if (item.category === 'Income' || amt > 0) {
           inc += Math.abs(amt);
         } else {
           exp += Math.abs(amt);
@@ -57,69 +115,115 @@ function ReviewModal() {
     return {
       income: inc,
       expense: exp,
-      net: inc - exp
+      net: inc - exp,
     };
   }, [reviewTransactions]);
 
-  // Filtered view
   const visibleTransactions = useMemo(() => {
     if (!Array.isArray(reviewTransactions)) return [];
-    return reviewTransactions.map((item, originalIndex) => ({ ...item, originalIndex })).filter(t => {
-      const conf = (t.confidence || '').toLowerCase();
-      if (activeTab === 'attention') return conf !== 'high';
-      if (activeTab === 'high') return conf === 'high';
-      return true;
-    });
+    return reviewTransactions
+      .map((item, originalIndex) => ({ ...item, originalIndex }))
+      .filter((item) => {
+        if (reviewTransactions.length <= 1) return true;
+        const conf = (item.confidence || '').toLowerCase();
+        if (activeTab === 'attention') return conf !== 'high';
+        if (activeTab === 'high') return conf === 'high';
+        return true;
+      });
   }, [reviewTransactions, activeTab]);
 
-  const handleReviewCategoryChange = (originalIndex, newCat) => {
-    setReviewTransactions(prev => {
+  const updateRow = (originalIndex, patchFn) => {
+    setReviewTransactions((prev) => {
       const updated = [...prev];
-      const prevItem = updated[originalIndex];
+      if (!updated[originalIndex]) return prev;
+      updated[originalIndex] = patchFn(updated[originalIndex]);
+      return updated;
+    });
+  };
+
+  const handleReviewCategoryChange = (originalIndex, newCat) => {
+    updateRow(originalIndex, (prevItem) => {
       const item = {
         ...prevItem,
         originalCategory: prevItem.originalCategory ?? prevItem.category,
         category: newCat,
       };
-      
-      // Auto-adjust amount sign: Income is positive, standard expense is negative
       if (newCat === 'Income') {
-        item.amount = Math.abs(item.amount);
-      } else if (['Food', 'Transport', 'Shopping', 'Utilities', 'Entertainment', 'Health', 'Subscriptions'].includes(newCat)) {
-        item.amount = -Math.abs(item.amount);
+        item.amount = Math.abs(Number(item.amount) || 0);
+      } else if (EXPENSE_CATEGORIES.has(newCat)) {
+        item.amount = -Math.abs(Number(item.amount) || 0);
       }
-      
-      updated[originalIndex] = item;
-      return updated;
+      return item;
     });
   };
 
+  const handleToggleSign = (originalIndex) => {
+    updateRow(originalIndex, (prevItem) => {
+      const absAmt = Math.abs(Number(prevItem.amount) || 0);
+      const currentlyPositive = prevItem.category === 'Income' || Number(prevItem.amount) > 0;
+      return {
+        ...prevItem,
+        amount: currentlyPositive ? -absAmt : absAmt,
+      };
+    });
+  };
+
+  const handleAmountChange = (originalIndex, rawValue) => {
+    const digitsOnly = String(rawValue || '').replace(/\D/g, '');
+    updateRow(originalIndex, (prevItem) => {
+      const currentlyPositive = prevItem.category === 'Income' || Number(prevItem.amount) > 0;
+      if (!digitsOnly) {
+        return { ...prevItem, amount: 0, _amountEmpty: true };
+      }
+      const absAmt = Number(digitsOnly);
+      return {
+        ...prevItem,
+        amount: currentlyPositive ? absAmt : -absAmt,
+        _amountEmpty: false,
+      };
+    });
+  };
+
+  const handleDescriptionChange = (originalIndex, value) => {
+    updateRow(originalIndex, (prevItem) => ({
+      ...prevItem,
+      description: value,
+    }));
+  };
+
+  const handleDateChange = (originalIndex, value) => {
+    updateRow(originalIndex, (prevItem) => ({
+      ...prevItem,
+      date: value,
+    }));
+  };
+
   const handleRemoveRow = (originalIndex) => {
-    setReviewTransactions(prev => prev.filter((_, i) => i !== originalIndex));
+    setReviewTransactions((prev) => prev.filter((_, i) => i !== originalIndex));
   };
 
   const handleReviewSave = async () => {
     setSaving(true);
     setErrorMsg('');
     try {
-      // Clean each transaction payload: normalize sign, mark verified confidence
-      const cleanTxns = reviewTransactions.map(({ jobId, ...rest }) => {
-        let amt = Number(rest.amount);
-        if (rest.category === 'Income') {
+      const cleanTxns = reviewTransactions.map((rest) => {
+        let amt = Number(rest.amount) || 0;
+        const cat = rest.category || 'Other';
+        if (cat === 'Income') {
           amt = Math.abs(amt);
-        } else if (['Food', 'Transport', 'Shopping', 'Utilities', 'Entertainment', 'Health', 'Subscriptions'].includes(rest.category)) {
+        } else if (EXPENSE_CATEGORIES.has(cat)) {
           amt = -Math.abs(amt);
         }
 
         return {
           date: rest.date,
-          description: rest.description,
+          description: (rest.description || '').trim() || rest.sourceFile || 'Giao dịch',
           amount: amt,
-          category: rest.category || 'Other',
-          confidence: 'high', // Once human reviewed and confirmed, confidence is verified high
+          category: cat,
+          confidence: 'high',
           engine: 'user_confirmed',
           ...(rest.confidence ? { original_confidence: rest.confidence } : {}),
-          ...(rest.originalCategory && rest.originalCategory !== rest.category
+          ...(rest.originalCategory && rest.originalCategory !== cat
             ? { original_category: rest.originalCategory }
             : {}),
         };
@@ -127,7 +231,8 @@ function ReviewModal() {
 
       await apiClient.post('/transactions/batch', { transactions: cleanTxns });
       setReviewTransactions([]);
-      
+      setZoomedImageUrl(null);
+
       if (typeof triggerRefresh === 'function') {
         triggerRefresh();
       }
@@ -163,219 +268,421 @@ function ReviewModal() {
     );
   };
 
-  // Safe early exit AFTER all hooks are called
   if (!reviewTransactions || reviewTransactions.length === 0) return null;
 
+  const isMulti = reviewTransactions.length > 1;
+
   return (
-    <div className="review-modal-overlay">
-      <div className="review-modal-card">
-        {/* Header */}
-        <div className="review-modal-header">
-          <div className="review-title-group">
-            <div className="review-title-icon">
-              <i className="fa-solid fa-file-invoice-dollar"></i>
-            </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                <h3>{t('review.title')}</h3>
-                <span className="review-count-pill">
-                  {reviewTransactions.length}
-                </span>
+    <>
+      <div className="review-modal-overlay">
+        <div className={`review-modal-card ${hasImagePreview ? 'has-preview' : ''}`}>
+          {/* Header */}
+          <div className="review-modal-header">
+            <div className="review-title-group">
+              <div className="review-title-icon">
+                <i className={hasImagePreview ? 'fa-solid fa-receipt' : 'fa-solid fa-file-invoice-dollar'}></i>
               </div>
-              <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.85rem', color: '#64748b' }}>
-                {t('review.desc', { count: reviewTransactions.length })}
-              </p>
+              <div>
+                <div className="review-title-row">
+                  <h3>{hasImagePreview ? t('review.title_receipt') : t('review.title')}</h3>
+                  {isMulti && (
+                    <span className="review-count-pill">{reviewTransactions.length}</span>
+                  )}
+                </div>
+                <p className="review-subtitle">
+                  {t('review.desc', { count: reviewTransactions.length })}
+                </p>
+              </div>
             </div>
-          </div>
-          <button 
-            type="button" 
-            className="review-close-btn"
-            onClick={() => setReviewTransactions([])}
-            disabled={saving}
-            title={t('review.cancel')}
-          >
-            <i className="fa-solid fa-xmark"></i>
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="review-modal-body">
-          {/* Informative Staging Review notice */}
-          <div className="review-notice-banner">
-            <i className="fa-solid fa-circle-info"></i>
-            <div>
-              <strong>{t('review.badge_notice')}:</strong> {t('review.explanation')}
-            </div>
-          </div>
-
-          {/* Quick Financial Summary Strip */}
-          <div className="review-summary-strip">
-            <div className="review-summary-item">
-              <span className="review-summary-label">{t('review.summary_est_income')}</span>
-              <span className="review-summary-val income">+{formatCurrency(summary.income)}</span>
-            </div>
-            <div className="review-summary-item">
-              <span className="review-summary-label">{t('review.summary_est_expense')}</span>
-              <span className="review-summary-val expense">-{formatCurrency(summary.expense)}</span>
-            </div>
-            <div className="review-summary-item">
-              <span className="review-summary-label">{t('txn.net_balance')}</span>
-              <span className={`review-summary-val ${summary.net >= 0 ? 'income' : 'expense'}`}>
-                {summary.net >= 0 ? '+' : ''}{formatCurrency(summary.net)}
-              </span>
-            </div>
-          </div>
-
-          {/* Filter Tabs */}
-          <div className="review-filter-tabs">
             <button
               type="button"
-              className={`review-tab-btn ${activeTab === 'all' ? 'active' : ''}`}
-              onClick={() => setActiveTab('all')}
-            >
-              <i className="fa-solid fa-list-ul"></i>
-              {t('review.tab_all', { count: reviewTransactions.length })}
-            </button>
-            <button
-              type="button"
-              className={`review-tab-btn ${activeTab === 'attention' ? 'active' : ''}`}
-              onClick={() => setActiveTab('attention')}
-            >
-              <i className="fa-solid fa-triangle-exclamation" style={{ color: activeTab === 'attention' ? '#fff' : '#f59e0b' }}></i>
-              {t('review.tab_attention', { count: attentionCount })}
-            </button>
-            <button
-              type="button"
-              className={`review-tab-btn ${activeTab === 'high' ? 'active' : ''}`}
-              onClick={() => setActiveTab('high')}
-            >
-              <i className="fa-solid fa-circle-check" style={{ color: activeTab === 'high' ? '#fff' : '#10b981' }}></i>
-              {t('review.tab_high', { count: highCount })}
-            </button>
-          </div>
-
-          {errorMsg && (
-            <div className="review-error-banner">
-              <i className="fa-solid fa-circle-exclamation"></i>
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {/* List header */}
-          <div className="review-list-header">
-            <div>{t('review.col_info')}</div>
-            <div>{t('review.col_amount')}</div>
-            <div>{t('review.col_confidence')}</div>
-            <div>{t('review.col_category')}</div>
-            <div style={{ textAlign: 'center' }}>{t('review.col_action')}</div>
-          </div>
-
-          {/* Transaction list */}
-          {visibleTransactions.length === 0 ? (
-            <div className="review-empty-state">
-              <i className="fa-regular fa-folder-open"></i>
-              <span>{t('review.empty_filter')}</span>
-            </div>
-          ) : (
-            <div className="review-list">
-              {visibleTransactions.map((txn) => {
-                const isPositive = txn.category === 'Income' || txn.amount >= 0;
-                return (
-                  <div key={txn.originalIndex} className="review-item-row">
-                    {/* Info: Description & Date */}
-                    <div className="review-item-info">
-                      <span className="review-item-desc" title={txn.description}>
-                        {txn.description}
-                      </span>
-                      <span className="review-item-date">
-                        <i className="fa-regular fa-calendar" style={{ fontSize: '0.75rem' }}></i>
-                        {txn.date}
-                      </span>
-                    </div>
-
-                    {/* Amount */}
-                    <div className={`review-item-amount ${isPositive ? 'positive' : 'negative'}`}>
-                      {isPositive ? '+' : '-'}{formatCurrency(Math.abs(txn.amount))}
-                    </div>
-
-                    {/* Confidence Badge */}
-                    <div className="review-item-confidence">
-                      {renderConfidenceBadge(txn.confidence)}
-                    </div>
-
-                    {/* Category Dropdown (10 standard categories) */}
-                    <div>
-                      <GlassSelect
-                        fullWidth
-                        alignRight
-                        value={txn.category || 'Other'}
-                        options={STANDARD_CATEGORIES.map(cat => ({ value: cat, label: getCategoryName(cat) }))}
-                        onChange={(newCat) => handleReviewCategoryChange(txn.originalIndex, newCat)}
-                        disabled={saving}
-                      />
-                    </div>
-
-                    {/* Delete/Skip item action */}
-                    <div style={{ display: 'flex', justifyContent: 'center' }}>
-                      <button
-                        type="button"
-                        className="review-btn-delete"
-                        onClick={() => handleRemoveRow(txn.originalIndex)}
-                        disabled={saving}
-                        title={t('review.delete_item_tooltip')}
-                      >
-                        <i className="fa-regular fa-trash-can"></i>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="review-modal-footer">
-          <div className="review-footer-status">
-            <i className="fa-solid fa-list-check" style={{ color: 'var(--primary, #3b82f6)' }}></i>
-            <span>
-              {t('review.ready_count', { count: reviewTransactions.length })}
-            </span>
-          </div>
-
-          <div className="review-footer-actions">
-            <button
-              type="button"
-              className="btn-outline"
+              className="review-close-btn"
               onClick={() => setReviewTransactions([])}
-              style={{ borderColor: '#cbd5e1', color: '#64748b' }}
               disabled={saving}
+              title={t('review.cancel')}
             >
-              {t('review.cancel')}
+              <i className="fa-solid fa-xmark"></i>
             </button>
-            <button
-              type="button"
-              className="btn-primary"
-              style={{ marginTop: 0 }}
-              onClick={handleReviewSave}
-              disabled={saving || reviewTransactions.length === 0}
-            >
-              {saving ? (
-                <>
-                  <span className="spinner" style={{ width: '14px', height: '14px', marginRight: '6px' }}></span>
-                  {t('review.saving')}
-                </>
-              ) : (
-                <>
-                  <i className="fa-solid fa-cloud-arrow-up" style={{ marginRight: '6px' }}></i>
-                  {t('review.confirm')}
-                </>
-              )}
-            </button>
+          </div>
+
+          {/* Body */}
+          <div className="review-modal-body">
+            {isMulti && (
+              <>
+                <div className="review-summary-strip">
+                  <div className="review-summary-item">
+                    <span className="review-summary-label">{t('review.summary_est_income')}</span>
+                    <span className="review-summary-val income">+{formatCurrency(summary.income)}</span>
+                  </div>
+                  <div className="review-summary-item">
+                    <span className="review-summary-label">{t('review.summary_est_expense')}</span>
+                    <span className="review-summary-val expense">-{formatCurrency(summary.expense)}</span>
+                  </div>
+                  <div className="review-summary-item">
+                    <span className="review-summary-label">{t('txn.net_balance')}</span>
+                    <span className={`review-summary-val ${summary.net >= 0 ? 'income' : 'expense'}`}>
+                      {summary.net >= 0 ? '+' : ''}{formatCurrency(summary.net)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="review-filter-tabs">
+                  <button
+                    type="button"
+                    className={`review-tab-btn ${activeTab === 'all' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('all')}
+                  >
+                    <i className="fa-solid fa-list-ul"></i>
+                    {t('review.tab_all', { count: reviewTransactions.length })}
+                  </button>
+                  <button
+                    type="button"
+                    className={`review-tab-btn ${activeTab === 'attention' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('attention')}
+                  >
+                    <i
+                      className="fa-solid fa-triangle-exclamation"
+                      style={{ color: activeTab === 'attention' ? '#fff' : '#f59e0b' }}
+                    ></i>
+                    {t('review.tab_attention', { count: attentionCount })}
+                  </button>
+                  <button
+                    type="button"
+                    className={`review-tab-btn ${activeTab === 'high' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('high')}
+                  >
+                    <i
+                      className="fa-solid fa-circle-check"
+                      style={{ color: activeTab === 'high' ? '#fff' : '#10b981' }}
+                    ></i>
+                    {t('review.tab_high', { count: highCount })}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {errorMsg && (
+              <div className="review-error-banner">
+                <i className="fa-solid fa-circle-exclamation"></i>
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {hasImagePreview ? (
+              <div className="review-receipt-layout">
+                {/* Left: Receipt Image Preview */}
+                <aside className="review-preview-pane">
+                  <div
+                    className="review-preview-frame"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => activePreview && setZoomedImageUrl(activePreview.url)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (activePreview) setZoomedImageUrl(activePreview.url);
+                      }
+                    }}
+                    title={t('review.zoom_hint')}
+                  >
+                    {activePreview && (
+                      <img
+                        src={activePreview.url}
+                        alt={activePreview.filename}
+                        className="review-preview-img"
+                      />
+                    )}
+                    <span className="review-preview-zoom-pill">
+                      <i className="fa-solid fa-magnifying-glass-plus"></i>
+                      {t('review.zoom_hint')}
+                    </span>
+                  </div>
+
+                  {activePreview && (
+                    <div className="review-preview-caption" title={activePreview.filename}>
+                      <i className="fa-regular fa-image"></i>
+                      <span>{activePreview.filename}</span>
+                    </div>
+                  )}
+
+                  {uniquePreviews.length > 1 && (
+                    <div className="review-preview-thumbs">
+                      {uniquePreviews.map((p) => (
+                        <button
+                          key={p.url}
+                          type="button"
+                          className={`review-thumb-btn ${activePreview?.url === p.url ? 'active' : ''}`}
+                          onClick={() => setSelectedPreviewUrl(p.url)}
+                          title={p.filename}
+                        >
+                          <img src={p.url} alt={p.filename} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </aside>
+
+                {/* Right: Editable Transaction Cards */}
+                <div className="review-cards-pane">
+                  {visibleTransactions.length === 0 ? (
+                    <div className="review-empty-state">
+                      <i className="fa-regular fa-folder-open"></i>
+                      <span>{t('review.empty_filter')}</span>
+                    </div>
+                  ) : (
+                    visibleTransactions.map((txn) => {
+                      const isPositive = txn.category === 'Income' || Number(txn.amount) > 0;
+                      const isSelectedCard = txn.previewUrl && activePreview?.url === txn.previewUrl;
+                      return (
+                        <div
+                          key={txn.originalIndex}
+                          className={`review-receipt-card ${isSelectedCard ? 'is-active' : ''}`}
+                          onClick={() => txn.previewUrl && setSelectedPreviewUrl(txn.previewUrl)}
+                        >
+                          <div className="review-card-top">
+                            <div className="review-card-badges">
+                              <button
+                                type="button"
+                                className={`review-type-pill ${isPositive ? 'income' : 'expense'}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleSign(txn.originalIndex);
+                                }}
+                                disabled={saving}
+                              >
+                                <i className={`fa-solid ${isPositive ? 'fa-arrow-down-left' : 'fa-arrow-up-right'}`}></i>
+                                {isPositive ? t('review.type_income') : t('review.type_expense')}
+                              </button>
+                              {renderConfidenceBadge(txn.confidence)}
+                            </div>
+
+                            {isMulti && (
+                              <button
+                                type="button"
+                                className="review-btn-delete"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveRow(txn.originalIndex);
+                                }}
+                                disabled={saving}
+                                title={t('review.delete_item_tooltip')}
+                              >
+                                <i className="fa-regular fa-trash-can"></i>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="review-field">
+                            <label className="review-field-label">{t('review.field_desc')}</label>
+                            <input
+                              type="text"
+                              className="review-input"
+                              value={txn.description || ''}
+                              onChange={(e) => handleDescriptionChange(txn.originalIndex, e.target.value)}
+                              disabled={saving}
+                            />
+                          </div>
+
+                          <div className="review-field-grid">
+                            <div className="review-field">
+                              <label className="review-field-label">{t('review.field_amount')}</label>
+                              <div className={`review-amount-input-wrap ${isPositive ? 'positive' : 'negative'}`}>
+                                <span className="review-amount-sign">{isPositive ? '+' : '-'}</span>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  className="review-input review-amount-input"
+                                  value={txn._amountEmpty ? '' : formatAmountDigits(txn.amount)}
+                                  onChange={(e) => handleAmountChange(txn.originalIndex, e.target.value)}
+                                  disabled={saving}
+                                  placeholder="0"
+                                />
+                                <span className="review-amount-suffix">đ</span>
+                              </div>
+                            </div>
+
+                            <div className="review-field">
+                              <label className="review-field-label">{t('review.field_date')}</label>
+                              <input
+                                type="date"
+                                className="review-input"
+                                value={txn.date || ''}
+                                onChange={(e) => handleDateChange(txn.originalIndex, e.target.value)}
+                                disabled={saving}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="review-field">
+                            <label className="review-field-label">{t('review.field_category')}</label>
+                            <GlassSelect
+                              fullWidth
+                              value={txn.category || 'Other'}
+                              options={STANDARD_CATEGORIES.map(cat => ({ value: cat, label: getCategoryName(cat) }))}
+                              onChange={(newCat) => handleReviewCategoryChange(txn.originalIndex, newCat)}
+                              disabled={saving}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Statement list header */}
+                <div className="review-list-header">
+                  <div>{t('review.col_info')}</div>
+                  <div>{t('review.col_amount')}</div>
+                  <div>{t('review.col_confidence')}</div>
+                  <div>{t('review.col_category')}</div>
+                  <div style={{ textAlign: 'center' }}>{t('review.col_action')}</div>
+                </div>
+
+                {visibleTransactions.length === 0 ? (
+                  <div className="review-empty-state">
+                    <i className="fa-regular fa-folder-open"></i>
+                    <span>{t('review.empty_filter')}</span>
+                  </div>
+                ) : (
+                  <div className="review-list">
+                    {visibleTransactions.map((txn) => {
+                      const isPositive = txn.category === 'Income' || Number(txn.amount) > 0;
+                      return (
+                        <div key={txn.originalIndex} className="review-item-row">
+                          <div className="review-item-info">
+                            <input
+                              type="text"
+                              className="review-inline-desc-input"
+                              value={txn.description || ''}
+                              onChange={(e) => handleDescriptionChange(txn.originalIndex, e.target.value)}
+                              disabled={saving}
+                              title={txn.description}
+                            />
+                            <input
+                              type="date"
+                              className="review-inline-date-input"
+                              value={txn.date || ''}
+                              onChange={(e) => handleDateChange(txn.originalIndex, e.target.value)}
+                              disabled={saving}
+                            />
+                          </div>
+
+                          <div className={`review-amount-input-wrap compact ${isPositive ? 'positive' : 'negative'}`}>
+                            <span className="review-amount-sign">{isPositive ? '+' : '-'}</span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              className="review-input review-amount-input"
+                              value={txn._amountEmpty ? '' : formatAmountDigits(txn.amount)}
+                              onChange={(e) => handleAmountChange(txn.originalIndex, e.target.value)}
+                              disabled={saving}
+                              placeholder="0"
+                            />
+                            <span className="review-amount-suffix">đ</span>
+                          </div>
+
+                          <div className="review-item-confidence">
+                            {renderConfidenceBadge(txn.confidence)}
+                          </div>
+
+                          <div>
+                            <GlassSelect
+                              fullWidth
+                              alignRight
+                              value={txn.category || 'Other'}
+                              options={STANDARD_CATEGORIES.map(cat => ({ value: cat, label: getCategoryName(cat) }))}
+                              onChange={(newCat) => handleReviewCategoryChange(txn.originalIndex, newCat)}
+                              disabled={saving}
+                            />
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'center' }}>
+                            <button
+                              type="button"
+                              className="review-btn-delete"
+                              onClick={() => handleRemoveRow(txn.originalIndex)}
+                              disabled={saving}
+                              title={t('review.delete_item_tooltip')}
+                            >
+                              <i className="fa-regular fa-trash-can"></i>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Footer */}
+          <div className="review-modal-footer">
+            <div className="review-footer-status">
+              <i className="fa-solid fa-list-check" style={{ color: '#4d7c0f' }}></i>
+              <span>{t('review.ready_count', { count: reviewTransactions.length })}</span>
+            </div>
+
+            <div className="review-footer-actions">
+              <button
+                type="button"
+                className="btn-outline"
+                onClick={() => setReviewTransactions([])}
+                style={{ borderColor: '#cbd5e1', color: '#475569' }}
+                disabled={saving}
+              >
+                {t('review.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn-primary review-confirm-btn"
+                onClick={handleReviewSave}
+                disabled={saving || reviewTransactions.length === 0}
+              >
+                {saving ? (
+                  <>
+                    <span className="spinner" style={{ width: '14px', height: '14px' }}></span>
+                    {t('review.saving')}
+                  </>
+                ) : (
+                  <>
+                    <i className="fa-solid fa-check"></i>
+                    {t('review.confirm')}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+
+      {/* Fullscreen Lightbox for Receipt Image Zoom */}
+      {zoomedImageUrl && (
+        <div
+          className="review-lightbox-overlay"
+          onClick={() => setZoomedImageUrl(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <button
+            type="button"
+            className="review-lightbox-close"
+            onClick={() => setZoomedImageUrl(null)}
+            aria-label={t('review.cancel')}
+          >
+            <i className="fa-solid fa-xmark"></i>
+          </button>
+          <img
+            src={zoomedImageUrl}
+            alt={t('review.receipt_preview')}
+            className="review-lightbox-img"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+    </>
   );
 }
 

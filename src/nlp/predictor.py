@@ -33,7 +33,12 @@ FOOD_INTENT_PATTERN = re.compile(
 
 # Shopping intent pattern to disambiguate retail and gift purchases (all gifting expenses -> Shopping)
 SHOPPING_INTENT_PATTERN = re.compile(
-    r"\b(mua đồ|mua do|mua sắm|mua sam|mua áo|mua ao|mua quần|mua quan|mua giày|mua giay|mua sách|mua sach|mua hoa|bó hoa|bo hoa|hoa tươi|hoa tuoi|quà tặng|qua tang|tặng quà|tang qua|mua quà|mua qua|mừng cưới|mung cuoi|tiền mừng|tien mung|góp tiền sinh nhật|gop tien sinh nhat|quà sinh nhật|qua sinh nhat|biếu tặng|bieu tang|lì xì cho|li xi cho)\b",
+    r"\b(mua đồ|mua do|mua sắm|mua sam|mua áo|mua ao|mua quần|mua quan|mua giày|mua giay|mua sách|mua sach|"
+    r"mua son|mua mỹ phẩm|mua my pham|mua nước hoa|mua nuoc hoa|mua túi|mua tui|mua đồng hồ|mua dong ho|"
+    r"mua điện thoại|mua dien thoai|mua laptop|mua tai nghe|"
+    r"mua hoa|bó hoa|bo hoa|hoa tươi|hoa tuoi|quà tặng|qua tang|tặng quà|tang qua|mua quà|mua qua|"
+    r"mừng cưới|mung cuoi|tiền mừng|tien mung|góp tiền sinh nhật|gop tien sinh nhat|quà sinh nhật|qua sinh nhat|"
+    r"biếu tặng|bieu tang|lì xì cho|li xi cho)\b",
     re.I,
 )
 
@@ -48,13 +53,42 @@ GIFT_GIVING_PATTERN = re.compile(
     r"\b(lì xì cho|li xi cho|mừng cưới|mung cuoi|tặng quà|tang qua|mua quà|mua qua|quà tặng|qua tang|biếu|bieu)\b",
     re.I,
 )
+_OUTGOING_GIFT_ACCENTED_RE = re.compile(r"\b(?:tặng|biếu)\s+\S+", re.I)
+_OUTGOING_GIFT_UNACCENTED_RE = re.compile(
+    r"(?:^|\b(?:ck|chuyen\s+khoan|chuyen\s+tien|di|mua|chi)\s+)(?:tang|bieu)\s+\S+",
+    re.I,
+)
+_INCOMING_GIFT_PREFIX_RE = re.compile(
+    r"\b(?:được|duoc|dc|nhận|nhan)\s+(?:tặng|tang|biếu|bieu)\b"
+    r"|^(?:bố|bo|mẹ|me|ông|ong|bà|ba|sếp|sep|cty|công ty|cong ty)\s+(?:tặng|tang|biếu|bieu)\b",
+    re.I,
+)
+
+
+def _is_outgoing_gift(raw_desc: str, unacc_desc: str) -> bool:
+    """Return True for outgoing gifts (e.g. 'tặng hoa', 'tặng son'), False for incoming ('được tặng') or 'bao tang'."""
+    if _INCOMING_GIFT_PREFIX_RE.search(raw_desc) or _INCOMING_GIFT_PREFIX_RE.search(unacc_desc):
+        return False
+    if GIFT_GIVING_PATTERN.search(raw_desc) or GIFT_GIVING_PATTERN.search(unacc_desc):
+        return True
+    if _OUTGOING_GIFT_ACCENTED_RE.search(raw_desc):
+        return True
+    return bool(_OUTGOING_GIFT_UNACCENTED_RE.search(unacc_desc))
+
+
+def _keyword_matches(kw: str, text_lower: str) -> bool:
+    """Match keyword on word boundaries so 'com' does not match 'e-commerce' or 'vincom'."""
+    token = kw.strip()
+    if not token:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(token)}(?!\w)", text_lower))
 
 # Explicit incoming keywords & patterns (salary, bonus, refund, gift received, debt repayment received)
 INCOME_EXPLICIT_PATTERN = re.compile(
     r"\b(salary|deposit credit|payroll|incoming transfer|bonus|refund|freelance|"
-    r"lương|luong|thu nhập|thu nhap|tiền thưởng|tien thuong|thưởng|thuong|"
+    r"lương|luong|thu nhập|thu nhap|tiền thưởng|tien thuong|thưởng|thuong(?!\s+nien)|"
     r"nhận tiền|nhan tien|trả lương|tra luong|nhận chuyển khoản|nhan chuyen khoan|"
-    r"nhận ck|nhan ck|hoàn tiền|hoan tien|lãi tiết kiệm|lai tiet kiem|cổ tức|co tuc|"
+    r"nhận ck|nhan ck|hoàn tiền|hoan tien|lãi tiết kiệm|lai tiet kiem|lãi tiền gửi|lai tien gui|cổ tức|co tuc|"
     r"nhận lì xì|nhan li xi|được lì xì|duoc li xi|tiền về|tien ve|"
     r"(?:được|duoc|dc)\s+(?:cho|tặng|tang|biếu|bieu|chuyển khoản|chuyen khoan|chuyển tiền|chuyen tien|ck)|"
     r"(?:được|duoc|dc|nhận|nhan|thu|đòi|doi)\s+(?:tiền\s+|tien\s+)?trả nợ|"
@@ -163,8 +197,9 @@ FALLBACK_KEYWORDS = {
     ],
     "Entertainment": [
         "cinema", "cgv", "lotte cinema", "concert", "game", "steam", "nintendo",
-        "rạp phim", "rap phim", "vé xem phim", "ve xem phim", "karaoke", "du lịch",
-        "gym", "california fitness", "fit24"
+        "rạp phim", "rap phim", "vé xem phim", "ve xem phim", "xem phim",
+        "photobooth", "chụp hình", "chup hinh", "bida", "bowling",
+        "karaoke", "du lịch", "gym", "california fitness", "fit24"
     ],
     "Health": [
         "pharmacy", "hospital", "clinic", "guardian", "long chau", "medlatec",
@@ -229,12 +264,12 @@ def detect_cashflow_intent(
     if has_consumption_intent:
         return {"intent": None, "reason": "consumption_intent"}
 
-    # Explicit gift giving (e.g. "lì xì cho cháu", "mừng cưới") unless clearly received
+    # Explicit gift giving (e.g. "lì xì cho cháu", "mừng cưới", "tặng hoa cho bạn gái") unless clearly received
     if re.search(r"\b(?:nhan|duoc|dc)\s+(?:li xi|qua|tang|bieu)\b", core_unacc):
         if amount is None or amount >= 0:
             return {"intent": "income", "reason": "gift_received"}
 
-    if GIFT_GIVING_PATTERN.search(raw_desc) or GIFT_GIVING_PATTERN.search(unacc_desc):
+    if _is_outgoing_gift(raw_desc, unacc_desc):
         return {"intent": None, "reason": "gift_giving"}
 
     # Internal wallet/savings transfers take precedence over external transfer->Income rule
@@ -243,7 +278,21 @@ def detect_cashflow_intent(
             return {"intent": "transfer_out", "reason": "internal_transfer_out"}
         return {"intent": "transfer_in", "reason": "internal_transfer_in"}
 
-    if INTERNAL_TRANSFER_OUT_PATTERN.search(raw_desc) or INTERNAL_TRANSFER_OUT_PATTERN.search(unacc_desc):
+    _is_savings_interest = bool(
+        re.search(
+            r"\b(?:lãi|lai)\s+(?:tiền\s+gửi\s+|tien\s+gui\s+)?(?:tiết\s+kiệm|tiet\s+kiem)\b",
+            raw_desc,
+            re.I,
+        )
+        or re.search(
+            r"\b(?:lai)\s+(?:tien\s+gui\s+)?(?:tiet\s+kiem)\b",
+            unacc_desc,
+            re.I,
+        )
+    )
+    if not _is_savings_interest and (
+        INTERNAL_TRANSFER_OUT_PATTERN.search(raw_desc) or INTERNAL_TRANSFER_OUT_PATTERN.search(unacc_desc)
+    ):
         if explicit_sign == "+" or (amount is not None and amount > 0):
             return {"intent": "transfer_in", "reason": "internal_transfer_in"}
         return {"intent": "transfer_out", "reason": "internal_transfer_out"}
@@ -336,6 +385,13 @@ def detect_cashflow_intent(
     return {"intent": None, "reason": "neutral"}
 
 
+def reload_models() -> None:
+    """Clear cached vectorizer and classifier singletons (e.g. after retraining)."""
+    global _CACHED_VECTORIZER, _CACHED_CLASSIFIER
+    _CACHED_VECTORIZER = None
+    _CACHED_CLASSIFIER = None
+
+
 def get_models(
     vectorizer_path: Union[str, Path] = DEFAULT_MODEL_PATH,
     classifier_path: Union[str, Path] = DEFAULT_CLASSIFIER_PATH,
@@ -356,6 +412,7 @@ def predict_transaction(
     amount: Optional[Union[float, int, str]] = None,
     vectorizer: Optional[Any] = None,
     classifier: Optional[Any] = None,
+    allow_llm_fallback: bool = False,
 ) -> Dict[str, Any]:
     """Predict transaction category with calibrated confidence score.
 
@@ -364,13 +421,14 @@ def predict_transaction(
         amount: Optional transaction amount (VND). Positive indicates income, negative indicates expense.
         vectorizer: Optional pre-loaded TF-IDF vectorizer (if None, uses cached singleton).
         classifier: Optional pre-loaded classifier model (if None, uses cached singleton).
+        allow_llm_fallback: If True, rescue low-confidence (< 0.45) predictions via configured Text LLM.
 
     Returns:
         Dictionary with:
             - "category": Predicted 10 PascalCase category string.
             - "confidence": Float probability in range [0.0, 1.0].
             - "confidence_level": "high" | "medium" | "low".
-            - "engine": Identifier of the inference engine ("logistic_regression", "linear_svc", or "fallback").
+            - "engine": Identifier of the inference engine ("logistic_regression", "linear_svc", "llm_fallback", or heuristic).
     """
     if not description or not str(description).strip():
         return {
@@ -394,6 +452,7 @@ def predict_transaction(
     # Preprocess text
     cleaned_desc = preprocess(raw_desc)
     cleaned_unaccented = remove_vietnamese_accents(cleaned_desc)
+    lower_unaccented = remove_vietnamese_accents(lower_desc).replace("đ", "d")
 
     # If text is empty after removing noise/codes (e.g. pure "FT2601029484910"), fallback to Other with low confidence
     if not cleaned_desc or not cleaned_desc.strip():
@@ -404,24 +463,46 @@ def predict_transaction(
             "engine": "fallback",
         }
 
+    def _maybe_llm_rescue(result: Dict[str, Any]) -> Dict[str, Any]:
+        if allow_llm_fallback and result.get("confidence_level") == "low":
+            from src.nlp.llm_fallback import classify_low_confidence_with_llm
+
+            llm_res = classify_low_confidence_with_llm(raw_desc, amount=amount_num)
+            if llm_res is not None:
+                return llm_res
+        return result
+
     # Load cached models
     if vectorizer is None or classifier is None:
         v, c = get_models()
         vectorizer = vectorizer or v
         classifier = classifier or c
 
-    # Vectorize with accent-insensitivity fallback
-    X_vec = vectorizer.transform([cleaned_desc])
-    X_vec_unacc = vectorizer.transform([cleaned_unaccented])
-    if X_vec_unacc.nnz > X_vec.nnz:
-        X_vec = X_vec_unacc
+    # Vectorize with accent-insensitivity AND pyvi underscore-split fallback
+    candidates: list[str] = []
+    for cand in (
+        cleaned_desc,
+        cleaned_unaccented,
+        cleaned_unaccented.replace("_", " "),
+        cleaned_desc.replace("_", " "),
+    ):
+        cand = cand.strip()
+        if cand and cand not in candidates:
+            candidates.append(cand)
+    X_vec = None
+    best_nnz = -1
+    for cand in candidates:
+        x_cand = vectorizer.transform([cand])
+        if x_cand.nnz > best_nnz:
+            X_vec = x_cand
+            best_nnz = x_cand.nnz
 
-    is_gift_giving = bool(GIFT_GIVING_PATTERN.search(raw_desc) or GIFT_GIVING_PATTERN.search(cleaned_unaccented))
+    is_gift_giving = _is_outgoing_gift(raw_desc, lower_unaccented)
     cashflow = detect_cashflow_intent(raw_desc, amount=amount_num)
     is_income_keyword = (cashflow["intent"] == "income") or (
         (not is_gift_giving)
         and (amount_num is None or amount_num >= 0)
-        and any(kw in lower_desc for kw in FALLBACK_KEYWORDS["Income"])
+        and any(_keyword_matches(kw, lower_desc) for kw in FALLBACK_KEYWORDS["Income"])
     )
     if cashflow["intent"] == "income" and (amount_num is None or amount_num >= 0):
         return {
@@ -451,7 +532,9 @@ def predict_transaction(
                 "engine": "food_intent_heuristic",
             }
         if not is_income_keyword and (amount_num is None or amount_num <= 0) and (
-            SHOPPING_INTENT_PATTERN.search(raw_desc) or SHOPPING_INTENT_PATTERN.search(cleaned_unaccented)
+            is_gift_giving
+            or SHOPPING_INTENT_PATTERN.search(raw_desc)
+            or SHOPPING_INTENT_PATTERN.search(cleaned_unaccented)
         ):
             return {
                 "category": "Shopping",
@@ -472,7 +555,7 @@ def predict_transaction(
         # Check rule heuristics / fallback keywords before returning generic Other
         if amount_num is not None and amount_num > 0:
             for kw in FALLBACK_KEYWORDS["Income"]:
-                if kw in lower_desc:
+                if _keyword_matches(kw, lower_desc):
                     return {
                         "category": "Income",
                         "confidence": 0.95,
@@ -481,8 +564,11 @@ def predict_transaction(
                     }
 
         for cat, kws in FALLBACK_KEYWORDS.items():
+            if cat == "Income" and amount_num is not None and amount_num < 0:
+                continue
             for kw in kws:
-                if kw in lower_desc:
+                kw_unacc = remove_vietnamese_accents(kw.strip().lower()).replace("đ", "d")
+                if _keyword_matches(kw, lower_desc) or _keyword_matches(kw_unacc, lower_unaccented):
                     return {
                         "category": cat,
                         "confidence": 0.85,
@@ -490,12 +576,14 @@ def predict_transaction(
                         "engine": "fallback_keyword",
                     }
 
-        return {
-            "category": "Other",
-            "confidence": 0.25,
-            "confidence_level": "low",
-            "engine": "fallback",
-        }
+        return _maybe_llm_rescue(
+            {
+                "category": "Other",
+                "confidence": 0.25,
+                "confidence_level": "low",
+                "engine": "fallback",
+            }
+        )
 
     # Predict probabilities via ML Classifier
     if hasattr(classifier, "predict_proba"):
@@ -522,7 +610,9 @@ def predict_transaction(
         confidence_val = max(confidence_val, 0.90)
         engine_name = "food_intent_heuristic"
     elif not is_income_keyword and (amount_num is None or amount_num <= 0) and (
-        SHOPPING_INTENT_PATTERN.search(raw_desc) or SHOPPING_INTENT_PATTERN.search(cleaned_unaccented)
+        is_gift_giving
+        or SHOPPING_INTENT_PATTERN.search(raw_desc)
+        or SHOPPING_INTENT_PATTERN.search(cleaned_unaccented)
     ):
         predicted_category = "Shopping"
         confidence_val = max(confidence_val, 0.88)
@@ -539,6 +629,24 @@ def predict_transaction(
         predicted_category = "Transfer"
         confidence_val = max(confidence_val, 0.88)
         engine_name = "transfer_intent_heuristic"
+    elif confidence_val < CONFIDENCE_MEDIUM_THRESHOLD:
+        # Rescue unambiguous leisure/brand terms without grabbing generic words like "store"
+        specific_rescue = (
+            ("Entertainment", ("photobooth", "chụp hình", "chup hinh", "bida", "bowling")),
+            ("Subscriptions", ("netflix", "spotify", "chatgpt", "claude", "youtube premium")),
+        )
+        for cat, kws in specific_rescue:
+            matched_kw = False
+            for kw in kws:
+                kw_unacc = remove_vietnamese_accents(kw.strip().lower()).replace("đ", "d")
+                if _keyword_matches(kw, lower_desc) or _keyword_matches(kw_unacc, lower_unaccented):
+                    predicted_category = cat
+                    confidence_val = 0.85
+                    engine_name = "fallback_keyword"
+                    matched_kw = True
+                    break
+            if matched_kw:
+                break
 
     # Business heuristic: Amount sign check
     # If amount is strictly positive and description mentions income keywords
@@ -556,10 +664,12 @@ def predict_transaction(
     else:
         confidence_level = "low"
 
-    return {
-        "category": predicted_category,
-        "confidence": round(confidence_val, 4),
-        "confidence_level": confidence_level,
-        "engine": engine_name,
-    }
+    return _maybe_llm_rescue(
+        {
+            "category": predicted_category,
+            "confidence": round(confidence_val, 4),
+            "confidence_level": confidence_level,
+            "engine": engine_name,
+        }
+    )
 

@@ -1,7 +1,17 @@
-import React, { createContext, useContext, useState, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useRef, useCallback, useEffect } from 'react';
 import apiClient from '../api/client';
 
 const UploadContext = createContext(null);
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
+
+function isImageUploadFile(file) {
+  if (!file) return false;
+  if (typeof file.type === 'string' && file.type.toLowerCase().startsWith('image/')) {
+    return true;
+  }
+  return IMAGE_EXT_RE.test(file.name || '');
+}
 
 export function useUpload() {
   return useContext(UploadContext);
@@ -14,13 +24,56 @@ export function UploadProvider({ children }) {
   const [batchProgress, setBatchProgress] = useState(null);
   // Toast notification queue
   const [toasts, setToasts] = useState([]);
-  const [reviewTransactions, setReviewTransactions] = useState([]);
-  
+  const [reviewTransactions, setReviewTransactionsState] = useState([]);
+
   // Refresh trigger to avoid window.reload()
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const triggerRefresh = useCallback(() => setRefreshTrigger(p => p + 1), []);
-  
+
   const pollRefs = useRef({});
+  const objectUrlsRef = useRef(new Set());
+
+  const revokeUnusedUrls = useCallback((nextList) => {
+    const activeUrls = new Set();
+    if (Array.isArray(nextList)) {
+      for (const item of nextList) {
+        if (item && typeof item.previewUrl === 'string' && item.previewUrl.startsWith('blob:')) {
+          activeUrls.add(item.previewUrl);
+        }
+      }
+    }
+    for (const url of Array.from(objectUrlsRef.current)) {
+      if (!activeUrls.has(url)) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke errors on already-released URLs
+        }
+        objectUrlsRef.current.delete(url);
+      }
+    }
+  }, []);
+
+  const setReviewTransactions = useCallback((updater) => {
+    setReviewTransactionsState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      revokeUnusedUrls(next);
+      return next;
+    });
+  }, [revokeUnusedUrls]);
+
+  useEffect(() => {
+    return () => {
+      for (const url of Array.from(objectUrlsRef.current)) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      objectUrlsRef.current.clear();
+    };
+  }, []);
 
   const addToast = useCallback((toast) => {
     const id = Date.now();
@@ -58,8 +111,8 @@ export function UploadProvider({ children }) {
             : (data.needs_review || []);
 
           const reviewCount = txnsToReview.length;
-          let msg = `${data.filename}: ${data.rows_parsed || reviewCount} transactions parsed. Please review and confirm.`;
-          let title = 'Review Statement Transactions';
+          let msg = `${data.filename}: Đã trích xuất ${data.rows_parsed || reviewCount} giao dịch. Kiểm tra và nhấn Xác nhận.`;
+          let title = 'Kiểm tra giao dịch vừa tải lên';
 
           if (reviewCount > 0) {
             const txnsWithJobId = txnsToReview.map(t => ({ ...t, jobId }));
@@ -99,6 +152,24 @@ export function UploadProvider({ children }) {
     const fd = new FormData();
     fd.append('file', file);
 
+    let previewUrl = null;
+    if (isImageUploadFile(file)) {
+      previewUrl = URL.createObjectURL(file);
+      objectUrlsRef.current.add(previewUrl);
+    }
+
+    const releasePreview = () => {
+      if (previewUrl) {
+        try {
+          URL.revokeObjectURL(previewUrl);
+        } catch {
+          // Ignore revoke errors
+        }
+        objectUrlsRef.current.delete(previewUrl);
+        previewUrl = null;
+      }
+    };
+
     const tempId = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     setJobs(prev => ({
       ...prev,
@@ -123,11 +194,12 @@ export function UploadProvider({ children }) {
       });
 
       if (status === 'FAILED' || data.error) {
+        releasePreview();
         const errMsg = data.error || data.error_message || 'Upload failed';
         if (!silent) {
           addToast({
             type: 'error',
-            title: 'Upload Failed',
+            title: 'Tải lên thất bại',
             message: `${filename}: ${errMsg}`,
             jobId: job_id,
           });
@@ -137,13 +209,23 @@ export function UploadProvider({ children }) {
 
       // If already completed synchronously (local dev mode or immediate processing)
       if (status === 'COMPLETED') {
-        const txnsToReview = data.all_transactions && data.all_transactions.length > 0
+        const rawTxns = data.all_transactions && data.all_transactions.length > 0
           ? data.all_transactions
           : (data.needs_review || []);
 
+        const txnsToReview = rawTxns.map((t) => ({
+          ...t,
+          sourceFile: t.source_file || filename,
+          sourceMode: data.source_mode || t.sourceMode || (previewUrl ? 'vision_image' : null),
+          ...(previewUrl ? { previewUrl } : {}),
+        }));
+
         const reviewCount = txnsToReview.length;
-        const msg = `${filename}: ${data.rows_parsed || reviewCount} transactions parsed. Please review and confirm.`;
-        const title = 'Review Statement Transactions';
+        if (reviewCount === 0) {
+          releasePreview();
+        }
+        const msg = `${filename}: Đã trích xuất ${data.rows_parsed || reviewCount} giao dịch. Kiểm tra và nhấn Xác nhận.`;
+        const title = 'Kiểm tra giao dịch vừa tải lên';
 
         if (!silent && reviewCount > 0) {
           const txnsWithJobId = txnsToReview.map(t => ({ ...t, jobId: job_id }));
@@ -166,10 +248,12 @@ export function UploadProvider({ children }) {
         return { success: true, job_id, filename, txnsToReview, ...data };
       }
 
+      releasePreview();
       // Start polling for this job
       startPolling(job_id);
       return { success: true, job_id, filename, ...data };
     } catch (err) {
+      releasePreview();
       setJobs(prev => {
         const next = { ...prev };
         delete next[tempId];
@@ -179,13 +263,13 @@ export function UploadProvider({ children }) {
       if (!silent) {
         addToast({
           type: 'error',
-          title: 'Upload Failed',
+          title: 'Tải lên thất bại',
           message: `${file.name}: ${errMsg}`,
         });
       }
       return { success: false, filename: file.name, error: errMsg };
     }
-  }, [addToast, startPolling]);
+  }, [addToast, setReviewTransactions, startPolling]);
 
   const submitUploadBatch = useCallback(async (fileList) => {
     const files = Array.from(fileList || []).filter(Boolean);

@@ -171,7 +171,7 @@ def health() -> dict:
 @app.post("/predict")
 def predict_endpoint(req: PredictRequest) -> dict:
     """Predict transaction category, confidence score, and confidence_level using the trained NLP module."""
-    return predict_transaction(description=req.description, amount=req.amount)
+    return predict_transaction(description=req.description, amount=req.amount, allow_llm_fallback=True)
 
 
 @app.post("/predict/batch")

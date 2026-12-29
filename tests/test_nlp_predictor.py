@@ -398,5 +398,167 @@ class TestFastAPIPredictIntegration:
             assert data["transaction"]["amount"] == exp_amt, f"{msg} -> {data}"
 
 
+class TestNLPImprovementsAndLLMFallback:
+    def test_outgoing_gifts_and_cosmetics_map_to_shopping(self):
+        """Verify gifting & cosmetic phrases align with CATEGORY_TAXONOMY.md (Shopping), while incoming gifts stay Income."""
+        shopping_cases = [
+            ("tặng hoa", -150000),
+            ("tặng son", -300000),
+            ("tặng son ysl", -850000),
+            ("tặng hoa cho bạn gái", -200000),
+            ("tặng nước hoa", -900000),
+            ("mua son", -300000),
+            ("tặng áo", -250000),
+            ("tang hoa cho ban gai", -200000),
+        ]
+        for desc, amt in shopping_cases:
+            res = predict_transaction(desc, amount=amt)
+            assert res["category"] == "Shopping", f"{desc} -> {res}"
+            assert res["confidence_level"] == "high", f"{desc} -> {res}"
+
+        # Incoming gift must remain Income
+        inc = predict_transaction("được tặng 500k", amount=500000)
+        assert inc["category"] == "Income"
+        assert inc["confidence_level"] == "high"
+
+        # "bảo tàng" (museum) unaccented must NOT be hijacked by "tang" (tặng)
+        museum = predict_transaction("Ve tham quan bao tang chung tich chien tranh", amount=-40000)
+        assert museum["category"] == "Entertainment", f"museum -> {museum}"
+
+    def test_entertainment_and_drink_learned_phrases(self):
+        """Verify newly added everyday phrases are no longer low-confidence misclassifications."""
+        pb = predict_transaction("chụp hình photobooth", amount=-100000)
+        assert pb["category"] == "Entertainment"
+        assert pb["confidence_level"] in ("high", "medium")
+
+        tea = predict_transaction("uống trà xanh", amount=-25000)
+        assert tea["category"] == "Food"
+        assert tea["confidence_level"] in ("high", "medium")
+
+    def test_pyvi_underscore_oov_fix_rescues_mua_son_and_nuoc_hoa(self):
+        """Verify accented inputs split into pyvi underscores still match unaccented TF-IDF tokens."""
+        vec, clf = get_models()
+        res_son = predict_transaction("mua son", amount=-300000, vectorizer=vec, classifier=clf)
+        assert res_son["category"] == "Shopping"
+        assert res_son["confidence_level"] == "high"
+
+        res_perfume = predict_transaction("tặng nước hoa", amount=-900000, vectorizer=vec, classifier=clf)
+        assert res_perfume["category"] == "Shopping"
+        assert res_perfume["confidence_level"] == "high"
+
+    def test_llm_low_confidence_fallback_with_mock_client(self, monkeypatch):
+        """Verify classify_low_confidence_with_llm and allow_llm_fallback rescue unseen phrases safely."""
+        from types import SimpleNamespace
+        from src.nlp.llm_fallback import classify_low_confidence_with_llm
+
+        calls = []
+
+        class _FakeClient:
+            class _Completions:
+                def create(_self, **kwargs):
+                    calls.append(kwargs)
+                    return SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                message=SimpleNamespace(content='{"category": "Other", "confidence": 0.4}')
+                            )
+                        ]
+                    )
+
+            chat = SimpleNamespace(completions=_Completions())
+
+        # Low-confidence / Other reply from LLM is rejected -> returns None
+        assert classify_low_confidence_with_llm("xyz test", amount=-10000, client=_FakeClient()) is None
+        assert len(calls) == 1
+
+        # Opaque bank code skips LLM completely
+        assert classify_low_confidence_with_llm("FT2601029484910", amount=-10000, client=_FakeClient()) is None
+        assert len(calls) == 1
+
+        # Good LLM classification rescues low-confidence prediction
+        def _mock_rescue(desc, amount=None):
+            return {
+                "category": "Shopping",
+                "confidence": 0.85,
+                "confidence_level": "high",
+                "engine": "llm_fallback",
+            }
+
+        monkeypatch.setattr("src.nlp.llm_fallback.classify_low_confidence_with_llm", _mock_rescue)
+        rescued = predict_transaction("zyxqv unknown item", amount=-99000, allow_llm_fallback=True)
+        assert rescued["category"] == "Shopping"
+        assert rescued["engine"] == "llm_fallback"
+        assert rescued["confidence_level"] == "high"
+
+        # Opaque bank code does NOT invoke LLM even with allow_llm_fallback=True
+        opaque = predict_transaction("FT2601029484910", amount=-50000, allow_llm_fallback=True)
+        assert opaque["category"] == "Other"
+        assert opaque["engine"] == "fallback"
+
+        # When LLM fails (returns None), falls back cleanly to original NLP prediction
+        monkeypatch.setattr("src.nlp.llm_fallback.classify_low_confidence_with_llm", lambda *a, **kw: None)
+        fallback = predict_transaction("zyxqv unknown item", amount=-99000, allow_llm_fallback=True)
+        assert fallback["category"] == "Other"
+        assert fallback["confidence_level"] == "low"
+        assert fallback["engine"] == "fallback"
+
+    def test_savings_interest_and_annual_fee_not_misclassified(self):
+        """Verify 'lãi tiết kiệm' stays Income and 'phí thường niên' is not matched as bonus ('thưởng')."""
+        interest_pos = predict_transaction("Tiền lãi tiền gửi tiết kiệm kỳ hạn 6 tháng", amount=250000)
+        assert interest_pos["category"] == "Income"
+        interest_none = predict_transaction("Tiền lãi tiền gửi tiết kiệm kỳ hạn 6 tháng")
+        assert interest_none["category"] == "Income"
+
+        annual_fee = predict_transaction("Phí thường niên thẻ ghi nợ nội địa", amount=-66000)
+        assert annual_fee["category"] == "Other"
+
+    def test_chat_transaction_shorthand_millions_and_hundreds(self):
+        """Verify Vietnamese shorthand amounts ('1tr5', '1 triệu rưỡi', '2 trăm 5', '50k5') without confusing trăm vs triệu."""
+        import uuid
+        from fastapi.testclient import TestClient
+        from src.app import app
+        from src.auth import create_access_token
+        from src.handlers import _extract_txn_parts
+
+        # Ensure quantity after 'k' is NOT swallowed
+        coffee_parts = _extract_txn_parts("cà phê 25k 2 ly")
+        assert coffee_parts["amount"] == 25000.0
+        assert "2 ly" in coffee_parts["description"]
+
+        # Ensure explicit date is preserved alongside shorthand amount
+        salary_parts = _extract_txn_parts("lương 1tr5 ngày 17/12")
+        assert salary_parts["amount"] == 1500000.0
+        assert salary_parts["description"] == "lương"
+        assert salary_parts["date"].endswith("-12-17")
+
+        client = TestClient(app)
+        uid = f"chat-short-{uuid.uuid4().hex[:8]}"
+        token = create_access_token({"sub": uid})
+        headers = {"Authorization": f"Bearer {token}"}
+
+        cases = [
+            ("lương 1tr5 ngày 17/12", "Income", 1500000.0),
+            ("lương 1 triệu 5", "Income", 1500000.0),
+            ("lương 1 triệu rưỡi", "Income", 1500000.0),
+            ("mua áo 1tr25", "Shopping", -1250000.0),
+            ("mua áo 2 trăm", "Shopping", -200000.0),
+            ("mua áo 2 trăm 5", "Shopping", -250000.0),
+            ("mua áo 2 trăm rưỡi", "Shopping", -250000.0),
+            ("mua áo 2 trăm nghìn", "Shopping", -200000.0),
+            ("mua áo 1trăm5", "Shopping", -150000.0),
+            ("đổ xăng 1lít5", "Transport", -150000.0),
+            ("ăn sáng 50k5", "Food", -50500.0),
+            ("cà phê 25k 2 ly", "Food", -25000.0),
+        ]
+        for msg, exp_cat, exp_amt in cases:
+            resp = client.post("/chat/transaction", json={"message": msg}, headers=headers)
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["status"] == "saved", f"{msg} -> {data}"
+            assert data["transaction"]["category"] == exp_cat, f"{msg} -> {data}"
+            assert data["transaction"]["amount"] == exp_amt, f"{msg} -> {data}"
+
+
+
 
 

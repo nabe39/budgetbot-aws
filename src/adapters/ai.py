@@ -135,7 +135,7 @@ class LocalAI:
         # Fallback to trained NLP Machine Learning predictor
         try:
             from src.nlp.predictor import predict_transaction
-            pred = predict_transaction(description, amount=amount)
+            pred = predict_transaction(description, amount=amount, allow_llm_fallback=True)
             return {
                 "category": pred["category"],
                 "confidence": pred["confidence_level"],
@@ -385,7 +385,7 @@ class NLPAI:
         self._chat_fallback = LocalAI()
 
     def categorize(self, description: str, amount: float = 0.0, date: str = "") -> dict:
-        pred = self._predict_fn(description, amount=amount)
+        pred = self._predict_fn(description, amount=amount, allow_llm_fallback=True)
         return {
             "category": pred["category"],
             "confidence": pred["confidence_level"],  # "high" | "medium" | "low"
