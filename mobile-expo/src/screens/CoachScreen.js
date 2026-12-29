@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -51,6 +51,12 @@ const SIM_PRESETS = [
 
 const CHART_COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207'];
 
+const buildCapsSignature = (fc) =>
+  (fc?.cap_forecasts || [])
+    .map((c) => `${String(c.category || '').toLowerCase()}:${Number(c.cap || 0)}`)
+    .sort()
+    .join('|');
+
 export default function CoachScreen({ navigation }) {
   const { user } = useAuth();
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
@@ -96,6 +102,7 @@ export default function CoachScreen({ navigation }) {
   const [suggestedCaps, setSuggestedCaps] = useState([]);
   const [chartData, setChartData] = useState([]);
   const [generatedAt, setGeneratedAt] = useState(null);
+  const [reportMeta, setReportMeta] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [handlingCap, setHandlingCap] = useState(null);
@@ -131,6 +138,15 @@ export default function CoachScreen({ navigation }) {
         setSuggestedCaps(parsed.suggested_caps || []);
         setChartData(parsed.chartData || []);
         setGeneratedAt(parsed.generated_at || null);
+        const fallbackExpense = Array.isArray(parsed.chartData)
+          ? parsed.chartData.reduce((sum, item) => sum + Number(item?.value || 0), 0)
+          : null;
+        setReportMeta({
+          month: parsed.snapshot_month || null,
+          expense: typeof parsed.snapshot_expense === 'number' ? parsed.snapshot_expense : fallbackExpense,
+          capsSignature: typeof parsed.snapshot_caps === 'string' ? parsed.snapshot_caps : null,
+          lang: parsed.snapshot_lang || null,
+        });
       })
       .catch(() => {});
   }, [user]);
@@ -141,7 +157,7 @@ export default function CoachScreen({ navigation }) {
       await api.post('/caps', { category, amount });
       await loadForecastAndGoals();
     } catch (err) {
-      Alert.alert('Lỗi', t('coach.fail_cap') + (err.response?.data?.detail || err.message));
+      Alert.alert(t('common.error'), t('coach.fail_cap') + (err.response?.data?.detail || err.message));
     } finally {
       setQuickCapping(null);
     }
@@ -151,7 +167,7 @@ export default function CoachScreen({ navigation }) {
     const numAmt = Number(goalAmount);
     const numMonths = parseInt(goalMonths, 10);
     if (!goalName.trim() || !numAmt || numAmt <= 0 || !numMonths || numMonths < 1) {
-      Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên mục tiêu, số tiền và thời hạn hợp lệ.');
+      Alert.alert(t('common.missing_info'), t('coach.invalid_goal_input'));
       return;
     }
     setGoalLoading(true);
@@ -164,7 +180,7 @@ export default function CoachScreen({ navigation }) {
       setGoalPlan(res.data);
       setAppliedCapsMap({});
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     } finally {
       setGoalLoading(false);
     }
@@ -183,7 +199,7 @@ export default function CoachScreen({ navigation }) {
       });
       await loadForecastAndGoals();
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     } finally {
       setGoalSaving(false);
     }
@@ -194,7 +210,7 @@ export default function CoachScreen({ navigation }) {
       await api.delete(`/coach/goals/${encodeURIComponent(goalId)}`);
       setSavedGoals((prev) => prev.filter((g) => g.id !== goalId));
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     }
   };
 
@@ -212,7 +228,7 @@ export default function CoachScreen({ navigation }) {
       setGoalPlan(res.data);
       setAppliedCapsMap({});
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     } finally {
       setGoalLoading(false);
     }
@@ -225,7 +241,7 @@ export default function CoachScreen({ navigation }) {
       setAppliedCapsMap((prev) => ({ ...prev, [cut.category]: true }));
       await loadForecastAndGoals();
     } catch (err) {
-      Alert.alert('Lỗi', t('coach.fail_cap') + (err.response?.data?.detail || err.message));
+      Alert.alert(t('common.error'), t('coach.fail_cap') + (err.response?.data?.detail || err.message));
     } finally {
       setApplyingCutCat(null);
     }
@@ -235,7 +251,7 @@ export default function CoachScreen({ navigation }) {
     const numAmt = Number(simAmount);
     const inst = parseInt(simInstallments, 10) || 1;
     if (!simName.trim() || !numAmt || numAmt <= 0) {
-      Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên khoản chi và số tiền hợp lệ.');
+      Alert.alert(t('common.missing_info'), t('coach.invalid_sim_input'));
       return;
     }
     setSimLoading(true);
@@ -248,7 +264,7 @@ export default function CoachScreen({ navigation }) {
       });
       setSimResult(res.data);
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     } finally {
       setSimLoading(false);
     }
@@ -258,14 +274,31 @@ export default function CoachScreen({ navigation }) {
     setLoading(true);
     setError('');
     try {
-      const res = await api.get('/coach', { timeout: 60000 });
+      const res = await api.get(`/coach?lang=${language}`, { timeout: 60000 });
       if (res.data.insights) {
         setInsights(res.data.insights);
         setSuggestedCaps(res.data.suggested_caps || []);
         setChartData(res.data.chartData || []);
         setGeneratedAt(res.data.generated_at || new Date().toISOString());
+        const chartSum = (res.data.chartData || []).reduce((sum, item) => sum + Number(item?.value || 0), 0);
+        const snapshot = {
+          month: forecast?.month || null,
+          expense: typeof forecast?.current_expense === 'number' ? forecast.current_expense : chartSum,
+          capsSignature: forecast ? buildCapsSignature(forecast) : null,
+          lang: language,
+        };
+        setReportMeta(snapshot);
         if (user?.user_id) {
-          AsyncStorage.setItem(`coach_report_${user.user_id}`, JSON.stringify(res.data)).catch(() => {});
+          AsyncStorage.setItem(
+            `coach_report_${user.user_id}`,
+            JSON.stringify({
+              ...res.data,
+              snapshot_month: snapshot.month,
+              snapshot_expense: snapshot.expense,
+              snapshot_caps: snapshot.capsSignature,
+              snapshot_lang: snapshot.lang,
+            })
+          ).catch(() => {});
         }
       } else {
         setError(t('coach.no_insights'));
@@ -284,7 +317,7 @@ export default function CoachScreen({ navigation }) {
       setSuggestedCaps((prev) => prev.filter((c) => c.category !== cap.category));
       await loadForecastAndGoals();
     } catch (err) {
-      Alert.alert('Lỗi', t('coach.fail_cap') + (err.response?.data?.detail || err.message));
+      Alert.alert(t('common.error'), t('coach.fail_cap') + (err.response?.data?.detail || err.message));
     } finally {
       setHandlingCap(null);
     }
@@ -293,6 +326,40 @@ export default function CoachScreen({ navigation }) {
   const ignoreCap = (category) => {
     setSuggestedCaps((prev) => prev.filter((c) => c.category !== category));
   };
+
+  const visibleSuggestedCaps = useMemo(() => {
+    const activeSet = new Set(
+      (forecast?.cap_forecasts || []).map((c) => String(c.category || '').toLowerCase())
+    );
+    return (suggestedCaps || []).filter(
+      (cap) => !activeSet.has(String(cap.category || '').toLowerCase())
+    );
+  }, [suggestedCaps, forecast]);
+
+  const isReportStale = useMemo(() => {
+    if (!insights || !forecast) return false;
+    if (reportMeta?.month && forecast.month && reportMeta.month !== forecast.month) {
+      return true;
+    }
+    if (
+      reportMeta?.expense !== null &&
+      reportMeta?.expense !== undefined &&
+      Math.abs(Number(forecast.current_expense || 0) - Number(reportMeta.expense)) >= 1
+    ) {
+      return true;
+    }
+    if (
+      reportMeta?.capsSignature !== null &&
+      reportMeta?.capsSignature !== undefined &&
+      reportMeta.capsSignature !== buildCapsSignature(forecast)
+    ) {
+      return true;
+    }
+    if (reportMeta?.lang && reportMeta.lang !== language) {
+      return true;
+    }
+    return false;
+  }, [insights, forecast, reportMeta, language]);
 
   const getStatusColors = (status) => {
     if (status === 'exceeded' || status === 'delay') {
@@ -1149,6 +1216,13 @@ export default function CoachScreen({ navigation }) {
               </View>
             )}
 
+            {insights && isReportStale && (
+              <View style={[styles.noticeBar, { marginTop: 10 }]}>
+                <Ionicons name="time-outline" size={16} color={COLORS.primaryDark} />
+                <Text style={styles.noticeText}>{t('coach.stale_notice')}</Text>
+              </View>
+            )}
+
             {insights && (
               <View style={{ width: '100%', gap: 14, marginTop: 8 }}>
                 {pieItems.length > 0 && (
@@ -1216,10 +1290,10 @@ export default function CoachScreen({ navigation }) {
                   );
                 })}
 
-                {suggestedCaps.length > 0 && (
+                {visibleSuggestedCaps.length > 0 && (
                   <View style={styles.subPanel}>
                     <Text style={styles.subTitle}>{t('coach.suggested_caps')}</Text>
-                    {suggestedCaps.map((cap, idx) => {
+                    {visibleSuggestedCaps.map((cap, idx) => {
                       const busy = handlingCap === cap.category;
                       return (
                         <View key={idx} style={styles.capCard}>

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import api from '../api/client';
+import { useLanguage } from './LanguageContext';
 
 const UploadContext = createContext(null);
 
@@ -11,6 +12,7 @@ export function useUpload() {
 }
 
 export function UploadProvider({ children }) {
+  const { t } = useLanguage();
   const [reviewTransactions, setReviewTransactions] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [batchProgress, setBatchProgress] = useState(null); // { current, total, filename }
@@ -43,13 +45,13 @@ export function UploadProvider({ children }) {
         });
       } else {
         Alert.alert(
-          'Thông báo',
-          `${data.filename || 'Sao kê'}: không tìm thấy giao dịch nào để duyệt.`
+          t('common.notice'),
+          `${data.filename || 'Statement'}: ${t('upload.no_txns_found')}`
         );
       }
     }
     return txnsToReview;
-  }, []);
+  }, [t]);
 
   const startPolling = useCallback(
     (jobId) => {
@@ -65,7 +67,7 @@ export function UploadProvider({ children }) {
           } else if (data.status === 'FAILED') {
             stopPolling(jobId);
             setUploading(false);
-            Alert.alert('Lỗi xử lý sao kê', data.error_message || 'Upload failed');
+            Alert.alert(t('upload.process_error_title'), data.error_message || 'Upload failed');
           }
         } catch {
           // Keep polling on transient network error
@@ -73,7 +75,7 @@ export function UploadProvider({ children }) {
       }, 3000);
       pollRefs.current[jobId] = interval;
     },
-    [handleCompletedData, stopPolling]
+    [handleCompletedData, stopPolling, t]
   );
 
   const submitUpload = useCallback(
@@ -98,7 +100,7 @@ export function UploadProvider({ children }) {
           const errMsg = data.error || data.error_message || 'Upload failed';
           if (!silent) {
             setUploading(false);
-            Alert.alert('Lỗi upload', `${file.name}: ${errMsg}`);
+            Alert.alert(t('upload.error_title'), `${file.name}: ${errMsg}`);
           }
           return { success: false, filename: file.name, error: errMsg, ...data };
         }
@@ -117,12 +119,12 @@ export function UploadProvider({ children }) {
         const errMsg = err.response?.data?.detail || err.message || 'Upload failed';
         if (!silent) {
           setUploading(false);
-          Alert.alert('Lỗi upload', `${file.name}: ${errMsg}`);
+          Alert.alert(t('upload.error_title'), `${file.name}: ${errMsg}`);
         }
         return { success: false, filename: file.name, error: errMsg };
       }
     },
-    [handleCompletedData, startPolling]
+    [handleCompletedData, startPolling, t]
   );
 
   const submitUploadBatch = useCallback(
@@ -169,7 +171,7 @@ export function UploadProvider({ children }) {
       if (aggregatedTxns.length > 0) {
         setReviewTransactions((prev) => [...prev, ...aggregatedTxns]);
       } else if (failedFiles.length === 0) {
-        Alert.alert('Thông báo', 'Không tìm thấy giao dịch nào trong các tệp đã chọn.');
+        Alert.alert(t('common.notice'), t('upload.no_txns_batch'));
       }
 
       if (failedFiles.length > 0) {
@@ -178,7 +180,9 @@ export function UploadProvider({ children }) {
           .map((f) => `${f.filename}: ${f.error}`)
           .join('\n');
         Alert.alert(
-          `${failedFiles.length}/${files.length} tệp không thể xử lý`,
+          t('upload.batch_failed_title')
+            .replace('{failed}', String(failedFiles.length))
+            .replace('{total}', String(files.length)),
           failedSummary
         );
       }
@@ -192,7 +196,7 @@ export function UploadProvider({ children }) {
         errors: failedFiles,
       };
     },
-    [submitUpload]
+    [submitUpload, t]
   );
 
   return (

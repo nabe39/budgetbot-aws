@@ -1,6 +1,10 @@
 """Env-driven config for BudgetBot."""
+import logging
 import os
 from dataclasses import dataclass
+
+_DEFAULT_INSECURE_JWT_SECRET = "budgetbot-secure-jwt-secret-key-32bytes-auth-token"
+logger = logging.getLogger(__name__)
 
 try:
     from dotenv import load_dotenv
@@ -50,7 +54,7 @@ class Config:
     serve_frontend: bool = _env("SERVE_FRONTEND", "true").lower() == "true"
     cors_origins: str = _env("CORS_ORIGINS", "*")
     allow_insecure_x_user_id: bool = _env("ALLOW_INSECURE_X_USER_ID", "false").strip().lower() in ("1", "true", "yes")
-    jwt_secret: str = _env("JWT_SECRET", "budgetbot-secure-jwt-secret-key-32bytes-auth-token")
+    jwt_secret: str = _env("JWT_SECRET", _DEFAULT_INSECURE_JWT_SECRET)
     jwt_algorithm: str = _env("JWT_ALGORITHM", "HS256")
     jwt_exp_minutes: int = int(_env("JWT_EXP_MINUTES", "60"))
 
@@ -96,3 +100,9 @@ class Config:
     upload_max_file_mb: int = int(_env("UPLOAD_MAX_FILE_MB", "10"))
 
 config = Config()
+
+if config.jwt_secret == _DEFAULT_INSECURE_JWT_SECRET or len(config.jwt_secret) < 32:
+    logger.warning(
+        "SECURITY WARNING: JWT_SECRET is using an insecure default or is shorter than 32 characters. "
+        "Set a strong random JWT_SECRET in your .env before deploying."
+    )

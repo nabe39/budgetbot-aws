@@ -101,10 +101,15 @@ function Transactions() {
   // Sorting state
   const [sortConfig, setSortConfig] = useState({ key: 'date', direction: 'desc' });
 
+  const getLocalDateString = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
   // Add Transaction state
   const [addingTxn, setAddingTxn] = useState(false);
   const [newTxn, setNewTxn] = useState({
-    date: new Date().toISOString().split('T')[0],
+    date: getLocalDateString(),
     description: '',
     amount: '',
     category: 'Food',
@@ -212,7 +217,7 @@ function Transactions() {
       });
       setAddingTxn(false);
       setNewTxn({
-        date: new Date().toISOString().split('T')[0],
+        date: getLocalDateString(),
         description: '',
         amount: '',
         category: 'Food',
@@ -453,7 +458,7 @@ function Transactions() {
                 <input
                   type="text"
                   className="txn-modal-input"
-                  placeholder="Ví dụ: Ăn trưa cơm tấm, CK mua hoa..."
+                  placeholder={t('txn.placeholder_desc')}
                   value={newTxn.description}
                   onChange={e => setNewTxn({ ...newTxn, description: e.target.value })}
                   required
@@ -480,7 +485,7 @@ function Transactions() {
                   step="1000"
                   min="0"
                   className="txn-modal-input"
-                  placeholder="Ví dụ: 50000"
+                  placeholder={t('txn.placeholder_amount')}
                   style={{ fontWeight: 700, fontSize: '1.02rem' }}
                   value={newTxn.amount}
                   onChange={e => setNewTxn({ ...newTxn, amount: e.target.value })}

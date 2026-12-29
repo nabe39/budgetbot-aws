@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import apiClient from '../api/client';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from 'recharts';
@@ -34,6 +34,12 @@ const SIM_PRESETS = [
 ];
 
 const COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207'];
+
+const buildCapsSignature = (fc) =>
+  (fc?.cap_forecasts || [])
+    .map((c) => `${String(c.category || '').toLowerCase()}:${Number(c.cap || 0)}`)
+    .sort()
+    .join('|');
 
 function Coach() {
   const { user } = useAuth();
@@ -88,6 +94,7 @@ function Coach() {
   const [suggestedCaps, setSuggestedCaps] = useState([]);
   const [chartData, setChartData] = useState(null);
   const [generatedAt, setGeneratedAt] = useState(null);
+  const [reportMeta, setReportMeta] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [handlingCap, setHandlingCap] = useState(null);
@@ -123,6 +130,15 @@ function Coach() {
         setSuggestedCaps(parsed.suggested_caps || []);
         setChartData(parsed.chartData || null);
         setGeneratedAt(parsed.generated_at || null);
+        const fallbackExpense = Array.isArray(parsed.chartData)
+          ? parsed.chartData.reduce((sum, item) => sum + Number(item?.value || 0), 0)
+          : null;
+        setReportMeta({
+          month: parsed.snapshot_month || null,
+          expense: typeof parsed.snapshot_expense === 'number' ? parsed.snapshot_expense : fallbackExpense,
+          capsSignature: typeof parsed.snapshot_caps === 'string' ? parsed.snapshot_caps : null,
+          lang: parsed.snapshot_lang || null,
+        });
       }
     } catch {
       // Ignore malformed cache
@@ -245,14 +261,31 @@ function Coach() {
     setLoading(true);
     setError('');
     try {
-      const res = await apiClient.get('/coach');
+      const res = await apiClient.get(`/coach?lang=${language}`);
       if (res.data.insights) {
         setInsights(res.data.insights);
         setSuggestedCaps(res.data.suggested_caps || []);
         setChartData(res.data.chartData);
         setGeneratedAt(res.data.generated_at || new Date().toISOString());
+        const chartSum = (res.data.chartData || []).reduce((sum, item) => sum + Number(item?.value || 0), 0);
+        const snapshot = {
+          month: forecast?.month || null,
+          expense: typeof forecast?.current_expense === 'number' ? forecast.current_expense : chartSum,
+          capsSignature: forecast ? buildCapsSignature(forecast) : null,
+          lang: language,
+        };
+        setReportMeta(snapshot);
         if (user?.user_id) {
-          localStorage.setItem(`coach_report_${user.user_id}`, JSON.stringify(res.data));
+          localStorage.setItem(
+            `coach_report_${user.user_id}`,
+            JSON.stringify({
+              ...res.data,
+              snapshot_month: snapshot.month,
+              snapshot_expense: snapshot.expense,
+              snapshot_caps: snapshot.capsSignature,
+              snapshot_lang: snapshot.lang,
+            })
+          );
         }
       } else {
         setError(t('coach.no_insights'));
@@ -278,6 +311,40 @@ function Coach() {
   const ignoreCap = (category) => {
     setSuggestedCaps((prev) => prev.filter((c) => c.category !== category));
   };
+
+  const visibleSuggestedCaps = useMemo(() => {
+    const activeSet = new Set(
+      (forecast?.cap_forecasts || []).map((c) => String(c.category || '').toLowerCase())
+    );
+    return (suggestedCaps || []).filter(
+      (cap) => !activeSet.has(String(cap.category || '').toLowerCase())
+    );
+  }, [suggestedCaps, forecast]);
+
+  const isReportStale = useMemo(() => {
+    if (!insights || !forecast) return false;
+    if (reportMeta?.month && forecast.month && reportMeta.month !== forecast.month) {
+      return true;
+    }
+    if (
+      reportMeta?.expense !== null &&
+      reportMeta?.expense !== undefined &&
+      Math.abs(Number(forecast.current_expense || 0) - Number(reportMeta.expense)) >= 1
+    ) {
+      return true;
+    }
+    if (
+      reportMeta?.capsSignature !== null &&
+      reportMeta?.capsSignature !== undefined &&
+      reportMeta.capsSignature !== buildCapsSignature(forecast)
+    ) {
+      return true;
+    }
+    if (reportMeta?.lang && reportMeta.lang !== language) {
+      return true;
+    }
+    return false;
+  }, [insights, forecast, reportMeta, language]);
 
   const getIcon = (type) => {
     if (type === 'positive') return <i className="fa-solid fa-piggy-bank"></i>;
@@ -1038,6 +1105,13 @@ function Coach() {
           </div>
         )}
 
+        {insights && isReportStale && (
+          <div className="coach-notice-bar" style={{ marginBottom: '1rem' }}>
+            <i className="fa-solid fa-clock-rotate-left"></i>
+            <span>{t('coach.stale_notice')}</span>
+          </div>
+        )}
+
         {insights && (
           <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '1.5rem' }}>
             {chartData && chartData.length > 0 && (
@@ -1114,14 +1188,14 @@ function Coach() {
               </div>
             </div>
 
-            {suggestedCaps && suggestedCaps.length > 0 && (
+            {visibleSuggestedCaps && visibleSuggestedCaps.length > 0 && (
               <div className="coach-subpanel">
                 <h4 style={{ marginTop: 0, color: 'var(--text-color)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <i className="fa-solid fa-bullseye" style={{ color: 'var(--primary)' }}></i>
                   {t('coach.suggested_caps')}
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                  {suggestedCaps.map((cap, idx) => (
+                  {visibleSuggestedCaps.map((cap, idx) => (
                     <div key={idx} className="coach-list-row" style={{ flexWrap: 'wrap' }}>
                       <div style={{ flex: '1 1 280px' }}>
                         <h5 style={{ margin: '0 0 0.35rem 0', color: 'var(--text-color)', fontSize: '1rem' }}>

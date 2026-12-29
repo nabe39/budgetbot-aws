@@ -81,8 +81,10 @@ def handle_upload(
     rag_service=None,
     receipt_extractor=None,
 ) -> dict:
+    import re
     import uuid
     from datetime import datetime, timezone
+    from pathlib import Path
     from src.adapters.receipt_extractor import (
         ReceiptExtractionError,
         get_default_receipt_extractor,
@@ -98,11 +100,15 @@ def handle_upload(
             "error_message": f"Tệp vượt quá dung lượng tối đa {config.upload_max_file_mb}MB.",
         }
 
-    key = f"{user_id}/{filename}"
-    
     # Create a unique job ID
     job_id = f"JOB#{uuid.uuid4().hex[:12]}"
     now = datetime.now(timezone.utc).isoformat()
+
+    safe_user_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(user_id or "anonymous")).strip("._") or "anonymous"
+    raw_base_name = Path(str(filename or "upload.bin").replace("\\", "/")).name
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", raw_base_name).lstrip(".") or "upload.bin"
+    safe_job = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
+    key = f"{safe_user_id}/{safe_job}_{safe_name}"
 
     location = storage.put(key, data)
 
@@ -226,7 +232,28 @@ def handle_upload(
                 if len(samples) < 5:
                     samples.append(txn)
     else:
-        rows = parse_statement(data, filename)
+        try:
+            rows = parse_statement(data, filename)
+        except Exception as exc:
+            err_msg = str(exc) or "Không thể đọc tệp sao kê. Vui lòng kiểm tra định dạng tệp."
+            _store_local_job(job_id, {
+                "job_id": job_id,
+                "user_id": user_id,
+                "status": "FAILED",
+                "filename": filename,
+                "created_at": now,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "error": err_msg,
+                "error_message": err_msg,
+            })
+            return {
+                "job_id": job_id,
+                "filename": filename,
+                "stored_at": location,
+                "status": "FAILED",
+                "error": err_msg,
+                "error_message": err_msg,
+            }
         parsed_count = len(rows)
         for row in rows:
             cat_result = categorize_for_user(
@@ -751,13 +778,18 @@ def _extract_txn_parts(
     if amount is not None and amount_span is not None:
         msg = msg[:amount_span[0]] + " " + msg[amount_span[1]:]
 
-    # 3. Clean filler words from description
+    # 3. Clean filler words and leading entry command verbs from description
     cleaned_desc = re.sub(
         r"(?i)\b(on|ngày|ngay|hôm nay|hom nay|hôm qua|hom qua|yesterday|today|tầm|khoảng|khoang|giao dịch|giao dich|khoản|khoan)\b",
         " ",
         msg,
     )
     cleaned_desc = re.sub(r"\s+", " ", cleaned_desc).strip(" .,-:\"'")
+    cleaned_desc = re.sub(
+        r"(?i)^(?:hãy\s+|hay\s+|giúp tôi\s+|giup toi\s+)?(?:add|log|record|thêm|them|ghi\s+nhận|ghi\s+nhan|ghi|nhập|nhap)\s+(?=\S)",
+        "",
+        cleaned_desc,
+    ).strip(" .,-:\"'")
 
     return {
         "date": date_iso,
@@ -1220,7 +1252,7 @@ def handle_coach_simulate_purchase(
     )
 
 
-def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
+def handle_coach(user_id: str, ai_client, userstore, rag_service=None, lang: str = "vi") -> dict:
     """Generate budget insights based on the user's spending data, income, caps, forecast, and goals."""
     from datetime import datetime, timezone
     import json
@@ -1266,6 +1298,7 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
             prev_totals=prev_totals,
             current_month_str=current_month_str,
             prev_month_str=prev_month_str,
+            lang=lang,
         )
         return {
             "insights": coach_payload["insights"],
@@ -1294,7 +1327,7 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
 Data Summary: {summary_text}
 
 Guidelines:
-- Respond in Vietnamese if most transaction descriptions or context are Vietnamese, otherwise English.
+- {"Respond in English for all user-facing strings (keep category keys in PascalCase)." if str(lang or "vi").strip().lower().startswith("en") else "Respond in Vietnamese for all user-facing strings (keep category keys in PascalCase)."}
 - Reference the user's actual income, spending categories, projected end-of-month balance, recurring leaks, or savings goals when relevant.
 - Do NOT suggest a budget cap for a category that already has one in Active Budget Caps unless raising/lowering it is clearly justified.
 

@@ -85,11 +85,16 @@ export default function TransactionsScreen({ route }) {
   const [filterCalOpen, setFilterCalOpen] = useState(false);
   const [formDateOpen, setFormDateOpen] = useState(false);
 
+  const getLocalDateString = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
   // Add / Edit modal state
   const [formVisible, setFormVisible] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [formState, setFormState] = useState({
-    date: new Date().toISOString().split('T')[0],
+    date: getLocalDateString(),
     description: '',
     amount: '',
     category: 'Food',
@@ -200,7 +205,7 @@ export default function TransactionsScreen({ route }) {
   const openAddModal = () => {
     setEditingId(null);
     setFormState({
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateString(),
       description: '',
       amount: '',
       category: 'Food',
@@ -216,7 +221,7 @@ export default function TransactionsScreen({ route }) {
     const cat = txn.category || 'Other';
     setEditingId(txn.id);
     setFormState({
-      date: txn.date || new Date().toISOString().split('T')[0],
+      date: txn.date || getLocalDateString(),
       description: txn.description || '',
       amount: String(Math.abs(amt)),
       category: cat,
@@ -230,7 +235,7 @@ export default function TransactionsScreen({ route }) {
   const handleSaveForm = async () => {
     const num = parseFloat(formState.amount);
     if (!formState.description.trim() || Number.isNaN(num) || num <= 0) {
-      Alert.alert('Thiếu thông tin', 'Vui lòng nhập mô tả và số tiền hợp lệ.');
+      Alert.alert(t('common.missing_info'), t('txn.invalid_input'));
       return;
     }
     const cat = formState.category || 'Food';
@@ -260,24 +265,24 @@ export default function TransactionsScreen({ route }) {
       setFormVisible(false);
       fetchTransactions();
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = (txn) => {
-    Alert.alert('Xác nhận xóa', t('txn.delete_confirm'), [
+    Alert.alert(t('common.confirm_delete'), t('txn.delete_confirm'), [
       { text: t('txn.cancel'), style: 'cancel' },
       {
-        text: 'Xóa',
+        text: t('common.delete'),
         style: 'destructive',
         onPress: async () => {
           try {
             await api.delete(`/transactions/${encodeURIComponent(txn.id)}`);
             fetchTransactions();
           } catch (err) {
-            Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+            Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
           }
         },
       },
@@ -435,7 +440,7 @@ export default function TransactionsScreen({ route }) {
                   style={styles.pageSizeBtn}
                   onPress={() => setPageSizeOpen(true)}
                 >
-                  <Text style={styles.selectText}>{itemsPerPage} / trang</Text>
+                  <Text style={styles.selectText}>{itemsPerPage} {t('txn.per_page')}</Text>
                   <Ionicons name="chevron-down" size={14} color={COLORS.textMuted} />
                 </TouchableOpacity>
 
@@ -611,7 +616,7 @@ export default function TransactionsScreen({ route }) {
                     setPageSizeOpen(false);
                   }}
                 >
-                  <Text style={styles.pickerOptionText}>{size} / trang</Text>
+                  <Text style={styles.pickerOptionText}>{size} {t('txn.per_page')}</Text>
                 </TouchableOpacity>
               ))}
             </Pressable>

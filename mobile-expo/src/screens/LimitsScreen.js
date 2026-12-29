@@ -190,7 +190,7 @@ export default function LimitsScreen() {
       setModalData((prev) => ({ ...prev, isOpen: false }));
       await fetchData(selectedMonth);
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     } finally {
       setModalSaving(false);
     }
@@ -198,19 +198,19 @@ export default function LimitsScreen() {
 
   const handleDeleteCap = (cat) => {
     Alert.alert(
-      'Xác nhận',
+      t('common.confirm'),
       t('limits.confirm_delete').replace('{category}', getCategoryName(cat)),
       [
         { text: t('txn.cancel'), style: 'cancel' },
         {
-          text: 'Xóa',
+          text: t('common.delete'),
           style: 'destructive',
           onPress: async () => {
             try {
               await api.delete(`/caps/${encodeURIComponent(cat)}`);
               await fetchData(selectedMonth);
             } catch {
-              Alert.alert('Lỗi', t('limits.delete_failed'));
+              Alert.alert(t('common.error'), t('limits.delete_failed'));
             }
           },
         },

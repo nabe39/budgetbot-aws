@@ -48,7 +48,7 @@ function Topbar() {
             type="button"
             className={`lang-btn ${language === 'vi' ? 'active' : ''}`}
             onClick={() => setLanguage('vi')}
-            title="Chuyển sang Tiếng Việt"
+            title={language === 'vi' ? 'Chuyển sang Tiếng Việt' : 'Switch to Vietnamese'}
           >
             VI
           </button>

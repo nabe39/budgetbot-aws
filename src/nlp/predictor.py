@@ -26,7 +26,7 @@ CONFIDENCE_MEDIUM_THRESHOLD = 0.45
 
 # Food intent pattern to disambiguate street food, meals, and grocery food purchases
 FOOD_INTENT_PATTERN = re.compile(
-    r"\b(xôi|xoi|bánh mì|banh mi|bún chả|bun cha|cơm tấm|com tam|phở|pho\s+bo|pho\s+ga|quan\s+pho|an\s+pho|hủ tiếu|hu tieu|bánh cuốn|banh cuon|trà sữa|tra sua|trà đá|tra da|cà phê|ca phe|cafe|coffee|cf|caphe|ăn sáng|an sang|ăn trưa|an trua|ăn tối|an toi|tiền ăn|tien an|bún bò|bun bo|cơm trưa|com trua|bữa lẩu|bua lau|tiền lẩu|tien lau|đi nhậu|di nhau|tiền nhậu|tien nhau|bữa nhậu|bua nhau|nhậu|ăn vặt|an vat|thực phẩm|thuc pham|rau củ|rau cu|thịt cá|thit ca|bách hóa xanh|bach hoa xanh|đi chợ|di cho|mua đồ ăn|mua do an)\b",
+    r"\b(grab\s*food|shopee\s*food|xôi|xoi|bánh mì|banh mi|bún chả|bun cha|cơm tấm|com tam|phở|pho\s+bo|pho\s+ga|quan\s+pho|an\s+pho|hủ tiếu|hu tieu|bánh cuốn|banh cuon|trà sữa|tra sua|trà đá|tra da|cà phê|ca phe|cafe|coffee|cf|caphe|ăn sáng|an sang|ăn trưa|an trua|ăn tối|an toi|tiền ăn|tien an|bún bò|bun bo|cơm trưa|com trua|bữa lẩu|bua lau|tiền lẩu|tien lau|đi nhậu|di nhau|tiền nhậu|tien nhau|bữa nhậu|bua nhau|nhậu|ăn vặt|an vat|thực phẩm(?!\s+chức\s+năng)|thuc pham(?!\s+chuc\s+nang)|rau củ|rau cu|thịt cá|thit ca|bách hóa xanh|bach hoa xanh|đi chợ|di cho|mua đồ ăn|mua do an)\b",
     re.I,
 )
 
@@ -39,6 +39,12 @@ SHOPPING_INTENT_PATTERN = re.compile(
     r"mua hoa|bó hoa|bo hoa|hoa tươi|hoa tuoi|quà tặng|qua tang|tặng quà|tang qua|mua quà|mua qua|"
     r"mừng cưới|mung cuoi|tiền mừng|tien mung|góp tiền sinh nhật|gop tien sinh nhat|quà sinh nhật|qua sinh nhat|"
     r"biếu tặng|bieu tang|lì xì cho|li xi cho)\b",
+    re.I,
+)
+
+# Retail/e-commerce channels (excluding Shopee Food) so generic food words don't hijack Shopping orders
+_RETAIL_CHANNEL_PATTERN = re.compile(
+    r"\b(winmart\+?|shopee(?!\s*food)|lazada|tiki|coopmart|aeon|lotte\s*mart|big\s*c|topmarket)\b",
     re.I,
 )
 
@@ -603,7 +609,10 @@ def predict_transaction(
     )
 
     # Disambiguation: Food / Shopping intent takes precedence over generic Transfer for purchases & meals
-    if not is_income_keyword and (
+    _is_retail_shopping_ml = predicted_category == "Shopping" and bool(
+        _RETAIL_CHANNEL_PATTERN.search(raw_desc) or _RETAIL_CHANNEL_PATTERN.search(cleaned_unaccented)
+    )
+    if not is_income_keyword and not _is_retail_shopping_ml and (
         FOOD_INTENT_PATTERN.search(raw_desc) or FOOD_INTENT_PATTERN.search(cleaned_unaccented)
     ):
         predicted_category = "Food"

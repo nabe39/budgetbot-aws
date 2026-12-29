@@ -37,7 +37,9 @@ def _ensure_postgres_table(conn) -> None:
                 target_amount NUMERIC(14, 2) NOT NULL CHECK (target_amount > 0),
                 target_months INTEGER NOT NULL CHECK (target_months >= 1),
                 monthly_required NUMERIC(14, 2) NOT NULL CHECK (monthly_required >= 0),
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                CONSTRAINT fk_savings_goals_user
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_savings_goals_user_id ON savings_goals(user_id);
             """

@@ -395,7 +395,7 @@ function Limits() {
                   {exceededAlerts.map((i, idx) => (
                     <span key={i.cat}>
                       {idx > 0 && ' • '}
-                      <strong>{getCategoryName(i.cat)}</strong>: đã chi {formatCurrency(i.spent)} / {formatCurrency(i.limit)}
+                      <strong>{getCategoryName(i.cat)}</strong>: {language === 'vi' ? 'đã chi' : 'spent'} {formatCurrency(i.spent)} / {formatCurrency(i.limit)}
                       <span style={{ color: '#b91c1c', fontWeight: 700 }}> (+{formatCurrency(i.over)})</span>
                     </span>
                   ))}
@@ -409,7 +409,7 @@ function Limits() {
                   {warningAlerts.map((i, idx) => (
                     <span key={i.cat}>
                       {idx > 0 && ' • '}
-                      <strong>{getCategoryName(i.cat)}</strong>: đã chi {formatCurrency(i.spent)} / {formatCurrency(i.limit)} ({i.pct}%)
+                      <strong>{getCategoryName(i.cat)}</strong>: {language === 'vi' ? 'đã chi' : 'spent'} {formatCurrency(i.spent)} / {formatCurrency(i.limit)} ({i.pct}%)
                     </span>
                   ))}
                 </div>

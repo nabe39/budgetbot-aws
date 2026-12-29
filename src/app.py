@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile, Depends
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from pfm_rag.adapters.providers import ProviderError
@@ -93,8 +93,8 @@ class TransactionBatchRequest(BaseModel):
 
 
 class CapRequest(BaseModel):
-    category: str
-    amount: float
+    category: str = Field(..., min_length=1)
+    amount: float = Field(..., gt=0)
 
 
 class GoalRequest(BaseModel):
@@ -234,17 +234,21 @@ async def upload_batch(
             errors.append({"filename": fname, "error": "Empty file"})
             continue
 
-        res = await run_in_threadpool(
-            handlers.handle_upload,
-            user_id=user_id,
-            filename=fname,
-            data=data,
-            ai_client=ai_client,
-            storage=storage,
-            userstore=userstore,
-            auto_commit=auto_commit,
-            rag_service=rag_service,
-        )
+        try:
+            res = await run_in_threadpool(
+                handlers.handle_upload,
+                user_id=user_id,
+                filename=fname,
+                data=data,
+                ai_client=ai_client,
+                storage=storage,
+                userstore=userstore,
+                auto_commit=auto_commit,
+                rag_service=rag_service,
+            )
+        except Exception as exc:
+            errors.append({"filename": fname, "error": str(exc) or "Upload failed"})
+            continue
         results.append(res)
         if res.get("status") == "FAILED" or res.get("error"):
             errors.append({"filename": fname, "error": res.get("error") or res.get("error_message") or "Upload failed"})
@@ -558,9 +562,12 @@ def chat_transaction(
 
 
 @app.get("/coach")
-def get_coach_insights(user_id: str = Depends(get_current_user)) -> dict:
+def get_coach_insights(
+    lang: str = "vi",
+    user_id: str = Depends(get_current_user),
+) -> dict:
     """Get AI generated budget insights for the user."""
-    return handlers.handle_coach(user_id, ai_client, userstore, rag_service=rag_service)
+    return handlers.handle_coach(user_id, ai_client, userstore, rag_service=rag_service, lang=lang)
 
 
 @app.get("/rag/anomalies")
