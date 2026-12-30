@@ -555,17 +555,26 @@ export default function OverviewScreen({ navigation }) {
 
                   {/* Savings Rate — Soft Cream-Olive */}
                   <View style={[styles.kpiTile, styles.kpiOliveTile]}>
-                    <View style={styles.rateHeaderRow}>
-                      <Text style={[styles.kpiLabel, { color: COLORS.success }]} numberOfLines={1}>
-                        {t('overview.savings_rate')}
+                    <Text style={[styles.kpiLabel, { color: COLORS.success }]} numberOfLines={1}>
+                      {t('overview.savings_rate')}
+                    </Text>
+                    <View style={styles.rateValueRow}>
+                      <Text
+                        style={[styles.kpiVal, { marginTop: 0, flexShrink: 1 }]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                      >
+                        {savingsRate}%
                       </Text>
                       <View style={[styles.rateBadge, { backgroundColor: savingsBadge.bg }]}>
-                        <Text style={[styles.rateBadgeText, { color: savingsBadge.color }]}>
+                        <Text
+                          style={[styles.rateBadgeText, { color: savingsBadge.color }]}
+                          numberOfLines={1}
+                        >
                           {savingsBadge.text}
                         </Text>
                       </View>
                     </View>
-                    <Text style={[styles.kpiVal, { marginTop: 4 }]}>{savingsRate}%</Text>
                     <View style={styles.progressTrack}>
                       <View
                         style={[
@@ -1014,13 +1023,21 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
   },
   kpiVal: { fontSize: 16.5, fontWeight: '800', color: COLORS.textMain, marginTop: 6 },
-  rateHeaderRow: {
+  rateValueRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 4,
+    gap: 6,
+    marginTop: 6,
+    flexWrap: 'wrap',
   },
-  rateBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999 },
+  rateBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    maxWidth: '100%',
+    flexShrink: 1,
+  },
   rateBadgeText: { fontSize: 9.5, fontWeight: '700' },
   progressTrack: {
     height: 4,
