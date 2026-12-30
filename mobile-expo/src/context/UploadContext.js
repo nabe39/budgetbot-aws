@@ -5,6 +5,16 @@ import { useLanguage } from './LanguageContext';
 
 const UploadContext = createContext(null);
 
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|heic|heif)$/i;
+
+function isImageUploadFile(file) {
+  if (!file) return false;
+  if (typeof file.mimeType === 'string' && file.mimeType.toLowerCase().startsWith('image/')) {
+    return true;
+  }
+  return IMAGE_EXT_RE.test(file.name || file.uri || '');
+}
+
 export function useUpload() {
   const ctx = useContext(UploadContext);
   if (!ctx) throw new Error('useUpload must be used within UploadProvider');
@@ -30,28 +40,38 @@ export function UploadProvider({ children }) {
     }
   }, []);
 
-  const handleCompletedData = useCallback((jobId, data, { silent = false } = {}) => {
-    const txnsToReview =
-      data.all_transactions && data.all_transactions.length > 0
-        ? data.all_transactions
-        : data.needs_review || [];
+  const handleCompletedData = useCallback(
+    (jobId, data, { silent = false, previewUrl = null, sourceFilename = null } = {}) => {
+      const rawTxns =
+        data.all_transactions && data.all_transactions.length > 0
+          ? data.all_transactions
+          : data.needs_review || [];
 
-    if (!silent) {
-      if (txnsToReview.length > 0) {
-        const txnsWithJobId = txnsToReview.map((t) => ({ ...t, jobId }));
-        setReviewTransactions((prev) => {
-          const filtered = prev.filter((t) => t.jobId !== jobId);
-          return [...filtered, ...txnsWithJobId];
-        });
-      } else {
-        Alert.alert(
-          t('common.notice'),
-          `${data.filename || 'Statement'}: ${t('upload.no_txns_found')}`
-        );
+      const txnsToReview = rawTxns.map((item) => ({
+        ...item,
+        sourceFile: item.source_file || sourceFilename || data.filename || null,
+        sourceMode: data.source_mode || item.sourceMode || (previewUrl ? 'vision_image' : null),
+        ...(previewUrl ? { previewUrl } : {}),
+      }));
+
+      if (!silent) {
+        if (txnsToReview.length > 0) {
+          const txnsWithJobId = txnsToReview.map((item) => ({ ...item, jobId }));
+          setReviewTransactions((prev) => {
+            const filtered = prev.filter((item) => item.jobId !== jobId);
+            return [...filtered, ...txnsWithJobId];
+          });
+        } else {
+          Alert.alert(
+            t('common.notice'),
+            `${sourceFilename || data.filename || 'Statement'}: ${t('upload.no_txns_found')}`
+          );
+        }
       }
-    }
-    return txnsToReview;
-  }, [t]);
+      return txnsToReview;
+    },
+    [t]
+  );
 
   const startPolling = useCallback(
     (jobId) => {
@@ -107,7 +127,12 @@ export function UploadProvider({ children }) {
 
         if (status === 'COMPLETED') {
           if (!silent) setUploading(false);
-          const txnsToReview = handleCompletedData(job_id, data, { silent });
+          const previewUrl = isImageUploadFile(file) ? file.uri : null;
+          const txnsToReview = handleCompletedData(job_id, data, {
+            silent,
+            previewUrl,
+            sourceFilename: file.name || null,
+          });
           return { success: true, job_id, filename: file.name, txnsToReview, ...data };
         }
 
