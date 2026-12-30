@@ -264,7 +264,13 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
             params.extend(c.lower() for c in target_cats)
         sql += " ORDER BY txn_date DESC, id DESC"
 
-        cur = self.userstore.conn.execute(sql, params)
+        if hasattr(self.userstore, "_lock"):
+            with self.userstore._lock:
+                cur = self.userstore.conn.execute(sql, params)
+                rows = cur.fetchall()
+        else:
+            cur = self.userstore.conn.execute(sql, params)
+            rows = cur.fetchall()
         return [
             {
                 "id": r[0],
@@ -275,7 +281,7 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
                 "confidence": r[5],
                 "engine": r[6],
             }
-            for r in cur.fetchall()
+            for r in rows
         ]
 
     def _query_generic(

@@ -226,6 +226,56 @@ class PostgresUserStore:
                 txn["id"] = item["id"]
                 return item
 
+    def add_transactions_batch(self, user_id: str, txns: list[dict]) -> list[dict]:
+        """Atomically insert multiple transactions inside a single PostgreSQL transaction."""
+        if not txns:
+            return []
+        sql = """
+            INSERT INTO transactions (user_id, txn_date, description, amount, category, confidence, engine)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, txn_date, description, amount, category, confidence, engine, created_at, updated_at
+        """
+        created_items: list[dict] = []
+        with self.connection() as conn:
+            conn.autocommit = False
+            try:
+                with conn.cursor() as cur:
+                    for txn in txns:
+                        date_val = txn.get("date") or txn.get("txn_date") or today_local().isoformat()
+                        description = txn.get("description", "")
+                        amount = float(txn.get("amount", 0.0))
+                        category = txn.get("category") or "Other"
+                        confidence = txn.get("confidence") or "high"
+                        engine = txn.get("engine") or "nlp_linear_svc"
+                        cur.execute(sql, (user_id, date_val, description, amount, category, confidence, engine))
+                        r = cur.fetchone()
+                        item = {
+                            "id": r[0],
+                            "date": str(r[1]),
+                            "description": r[2],
+                            "amount": float(r[3]),
+                            "category": r[4],
+                            "confidence": r[5],
+                            "engine": r[6],
+                            "created_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+                            "updated_at": r[8].isoformat() if hasattr(r[8], "isoformat") else str(r[8]),
+                        }
+                        txn["id"] = item["id"]
+                        created_items.append(item)
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                try:
+                    conn.autocommit = True
+                except Exception:
+                    pass
+        return created_items
+
     def get_transaction(self, user_id: str, transaction_id: str | int) -> dict | None:
         try:
             tid = int(transaction_id)
@@ -597,6 +647,45 @@ class SQLiteUserStore:
             "confidence": confidence,
             "engine": engine,
         }
+
+    def add_transactions_batch(self, user_id: str, txns: list[dict]) -> list[dict]:
+        """Atomically insert multiple transactions inside a single SQLite transaction."""
+        if not txns:
+            return []
+        created_items: list[dict] = []
+        with self._lock:
+            try:
+                for txn in txns:
+                    date_val = txn.get("date") or txn.get("txn_date") or today_local().isoformat()
+                    description = txn.get("description", "")
+                    amount = float(txn.get("amount", 0.0))
+                    category = txn.get("category") or "Other"
+                    confidence = txn.get("confidence") or "high"
+                    engine = txn.get("engine") or "nlp_linear_svc"
+                    cur = self.conn.execute(
+                        "INSERT INTO transactions (user_id, txn_date, description, amount, category, confidence, engine) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (user_id, date_val, description, amount, category, confidence, engine),
+                    )
+                    inserted_id = cur.lastrowid
+                    txn["id"] = inserted_id
+                    created_items.append({
+                        "id": inserted_id,
+                        "date": date_val,
+                        "description": description,
+                        "amount": amount,
+                        "category": category,
+                        "confidence": confidence,
+                        "engine": engine,
+                    })
+                self.conn.commit()
+            except Exception:
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass
+                raise
+        return created_items
 
     def get_transaction(self, user_id: str, transaction_id: str | int) -> dict | None:
         try:

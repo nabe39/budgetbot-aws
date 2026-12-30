@@ -17,9 +17,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PieChart } from 'react-native-gifted-charts';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useUpload } from '../context/UploadContext';
 import { formatCurrency, formatShortVND } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import { COLORS } from '../theme';
@@ -72,6 +74,7 @@ const buildGoalsSignature = (goals) =>
 export default function CoachScreen({ navigation }) {
   const { user } = useAuth();
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
+  const { refreshTrigger } = useUpload();
 
   const askAiDeeper = (promptText) => {
     if (!promptText || !navigation) return;
@@ -138,14 +141,25 @@ export default function CoachScreen({ navigation }) {
 
   useEffect(() => {
     loadForecastAndGoals();
-  }, [loadForecastAndGoals]);
+  }, [loadForecastAndGoals, refreshTrigger]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadForecastAndGoals();
+    }, [loadForecastAndGoals])
+  );
 
   useEffect(() => {
     if (!user?.user_id) return;
     AsyncStorage.getItem(`coach_report_${user.user_id}`)
       .then((cached) => {
         if (!cached) return;
-        const parsed = JSON.parse(cached);
+        let parsed;
+        try {
+          parsed = JSON.parse(cached);
+        } catch {
+          return;
+        }
         setInsights(parsed.insights || null);
         setSuggestedCaps(parsed.suggested_caps || []);
         setChartData(parsed.chartData || []);

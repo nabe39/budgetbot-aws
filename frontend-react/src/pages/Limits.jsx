@@ -208,7 +208,7 @@ function Limits() {
   const handleDeleteCap = async (cat) => {
     if (!window.confirm(t('limits.confirm_delete', { category: getCategoryName(cat) }))) return;
     try {
-      await apiClient.delete(`/caps/${cat}`);
+      await apiClient.delete(`/caps/${encodeURIComponent(cat)}`);
       await fetchData(selectedMonth);
     } catch (err) {
       console.error('Error deleting cap:', err);

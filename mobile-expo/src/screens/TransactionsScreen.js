@@ -72,8 +72,13 @@ export default function TransactionsScreen({ route }) {
 
   // Filters & Pagination (matching web Transactions.jsx)
   const initialPrefilter = route?.params?.prefilter || {};
-  const [periodMode, setPeriodMode] = useState(initialPrefilter.month ? 'month' : 'all'); // 'all' | 'day' | 'month' | 'year'
-  const [periodValue, setPeriodValue] = useState(initialPrefilter.month || '');
+  const [summaryMonths, setSummaryMonths] = useState([]);
+  const [periodMode, setPeriodMode] = useState(
+    initialPrefilter.month ? 'month' : initialPrefilter.year ? 'year' : 'all'
+  ); // 'all' | 'day' | 'month' | 'year'
+  const [periodValue, setPeriodValue] = useState(
+    initialPrefilter.month || initialPrefilter.year || ''
+  );
   const [searchQuery, setSearchQuery] = useState(initialPrefilter.search || '');
   const [category, setCategory] = useState(initialPrefilter.category || '');
   const [currentPage, setCurrentPage] = useState(1);
@@ -134,23 +139,43 @@ export default function TransactionsScreen({ route }) {
     if (pf.month) {
       setPeriodMode('month');
       setPeriodValue(pf.month);
+    } else if (pf.year) {
+      setPeriodMode('year');
+      setPeriodValue(pf.year);
     }
     if (pf.category !== undefined) setCategory(pf.category);
     if (pf.search !== undefined) setSearchQuery(pf.search);
   }, [route?.params?.prefilter]);
 
   useEffect(() => {
+    let active = true;
+    api
+      .get('/summary')
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res.data?.available_months)
+          ? res.data.available_months
+          : (res.data?.monthly_trends || []).map((item) => item.month);
+        setSummaryMonths(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [refreshTrigger]);
+
+  useEffect(() => {
     fetchTransactions();
   }, [fetchTransactions, refreshTrigger]);
 
   const availableMonthsSet = useMemo(() => {
-    const s = new Set();
+    const s = new Set(summaryMonths);
     for (const item of transactions) {
       const m = String(item.date || '').slice(0, 7);
       if (m.length === 7) s.add(m);
     }
     return s;
-  }, [transactions]);
+  }, [summaryMonths, transactions]);
 
   const filteredTransactions = useMemo(() => {
     const q = normalizeForSearch(searchQuery.trim());

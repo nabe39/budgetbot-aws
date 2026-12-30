@@ -317,3 +317,442 @@ def test_b07_local_ai_coach_supports_english():
     assert "Spent " in en_data["suggested_caps"][0]["reason"]
 
 
+def test_aud_01_pg_rag_adapter_get_transactions_signature():
+    import inspect
+    from pfm_rag.adapters.db import PostgreSQLDatabaseAdapter
+
+    params = inspect.signature(PostgreSQLDatabaseAdapter.get_transactions).parameters
+    for name in ("excluded_categories", "excluded_keywords", "weekdays"):
+        assert name in params
+
+
+def test_aud_02_statement_parser_edge_cases():
+    from src.adapters.statement_parser import (
+        detect_header_and_extract_rows,
+        normalize_date,
+        parse_vietnamese_amount,
+    )
+
+    assert normalize_date("2026-02-31") is None
+    assert normalize_date("31/02/2026") is None
+    assert normalize_date("2026-02-28") == "2026-02-28"
+    assert parse_vietnamese_amount("VND -150.000") == -150000.0
+    assert parse_vietnamese_amount("đ -50.000") == -50000.0
+
+    rows = [
+        ["No.", "Ngày giao dịch", "Nội dung", "Số tiền"],
+        ["1", "10/05/2026", "Thanh toán phí kế toán", "-200.000"],
+        ["2", "11/05/2026", "Giao dịch 0đ", "0"],
+        ["Tổng cộng", "", "", "-200.000"],
+        ["3", "31/02/2026", "Ngày sai", "-50.000"],
+    ]
+    parsed = detect_header_and_extract_rows(rows)
+    assert len(parsed) == 1
+    assert parsed[0]["date"] == "2026-05-10"
+    assert parsed[0]["amount"] == -200000.0
+    assert "kế toán" in parsed[0]["description"]
+
+
+def test_aud_03_16_auth_active_check_and_register_validation(monkeypatch):
+    import uuid
+    from src.app import app
+    from src.adapters import user_repository
+
+    client = TestClient(app)
+
+    r_empty = client.post(
+        "/register",
+        json={"full_name": "   ", "username": f"u_emp_{uuid.uuid4().hex[:6]}", "password": "password123"},
+    )
+    assert r_empty.status_code == 400
+
+    r_short = client.post(
+        "/register",
+        json={"full_name": "Test User", "username": f"u_sht_{uuid.uuid4().hex[:6]}", "password": "123"},
+    )
+    assert r_short.status_code == 400
+
+    uname = f"u_inact_{uuid.uuid4().hex[:6]}"
+    r_ok = client.post(
+        "/register",
+        json={"full_name": "Active User", "username": uname, "password": "password123"},
+    )
+    assert r_ok.status_code == 200
+    uid = r_ok.json()["user_id"]
+
+    r_dup = client.post(
+        "/register",
+        json={"full_name": "Dup User", "username": uname, "password": "password123"},
+    )
+    assert r_dup.status_code == 409
+
+    # Simulate deactivated account
+    orig_by_name = user_repository.get_user_by_username
+    orig_by_id = user_repository.get_user_by_id
+
+    def _fake_by_name(u):
+        rec = orig_by_name(u)
+        if rec and rec["id"] == uid:
+            rec = {**rec, "is_active": False}
+        return rec
+
+    def _fake_by_id(i):
+        rec = orig_by_id(i)
+        if rec and rec["id"] == uid:
+            rec = {**rec, "is_active": False}
+        return rec
+
+    monkeypatch.setattr(user_repository, "get_user_by_username", _fake_by_name)
+    monkeypatch.setattr(user_repository, "get_user_by_id", _fake_by_id)
+
+    r_login = client.post("/login", json={"username": uname, "password": "password123"})
+    assert r_login.status_code == 403
+
+    tok = create_access_token({"sub": uid})
+    r_prof = client.get("/profile", headers={"Authorization": f"Bearer {tok}"})
+    assert r_prof.status_code == 403
+
+
+def test_aud_04_validation_sign_norm_and_atomic_batch():
+    import uuid
+    import pytest
+    from src.app import app
+
+    client = TestClient(app)
+    uid = f"aud04-{uuid.uuid4().hex[:8]}"
+    headers = {"Authorization": f"Bearer {create_access_token({'sub': uid})}"}
+
+    assert client.post("/transactions", headers=headers, json={"date": "2026-02-31", "description": "Bad", "amount": -1000, "category": "Food"}).status_code == 422
+    assert client.post("/transactions", headers=headers, json={"date": "2026-05-01", "description": "Zero", "amount": 0, "category": "Food"}).status_code == 422
+    assert client.post("/transactions", headers=headers, json={"date": "2026-05-01", "description": "BadCat", "amount": -1000, "category": "Crypto"}).status_code == 422
+
+    # Sign normalization: positive Food -> stored as negative
+    r_food = client.post("/transactions", headers=headers, json={"date": "2026-05-01", "description": "Pho", "amount": 50000, "category": "Food"})
+    assert r_food.status_code == 201
+    assert r_food.json()["transaction"]["amount"] == -50000.0
+
+    # Atomic batch rollback check on SQLiteUserStore
+    from src.adapters.userstore import SQLiteUserStore
+    import tempfile, os
+
+    with tempfile.TemporaryDirectory() as td:
+        store = SQLiteUserStore(os.path.join(td, "atomic.db"))
+        try:
+            with pytest.raises(ValueError):
+                store.add_transactions_batch(
+                    uid,
+                    [
+                        {"date": "2026-05-01", "description": "OK", "amount": -10000, "category": "Food"},
+                        {"date": "2026-05-02", "description": "BAD", "amount": "not-a-number", "category": "Food"},
+                    ],
+                )
+            assert store.count_transactions(uid) == 0
+        finally:
+            store.close()
+
+
+def test_aud_11_24_goal_deficit_and_last_day_safe_daily():
+    from datetime import date
+    from src import advisor
+
+    plan = advisor.plan_savings_goal(
+        name="Emergency Fund",
+        target_amount=15_000_000.0,
+        target_months=5,
+        baseline={"avg_income": 8_000_000.0, "avg_expense": 10_000_000.0, "avg_by_category": {"Shopping": 2_000_000.0}},
+        caps={},
+    )
+    assert plan["current_surplus"] == -2_000_000.0
+    assert plan["break_even_gap"] == 2_000_000.0
+    assert plan["monthly_gap"] == 5_000_000.0
+
+    class _OneTxnStore:
+        def list_transactions(self, user_id, month=None):
+            if month == "2026-05":
+                return [{"date": "2026-05-10", "description": "Food", "amount": -400_000.0, "category": "Food"}]
+            return []
+
+    fc = advisor.build_forecast(
+        user_id="u_last",
+        userstore=_OneTxnStore(),
+        caps={"Food": 1_000_000.0},
+        month="2026-05",
+        today=date(2026, 5, 31),
+    )
+    assert fc["days_remaining"] == 0
+    assert fc["cap_forecasts"][0]["safe_daily_allowance"] == 600_000.0
+
+
+def test_aud_14_refund_and_bank_transfer_inflow(tmp_path):
+    from src.adapters.receipt_extractor import ExtractedTransactionItem, ExtractionPayload, normalize_extracted_payload
+
+    payload = ExtractionPayload(
+        doc_type="bank_transfer",
+        transactions=[
+            ExtractedTransactionItem(
+                date="2026-05-12",
+                description="Nhan tien tu Minh",
+                amount=500000,
+                suggested_category="Transfer",
+            )
+        ],
+    )
+    norm = normalize_extracted_payload(payload)
+    assert len(norm) == 1
+    assert norm[0]["amount"] == 500000.0
+
+    class _RefundAI:
+        def categorize(self, desc, amt, dt):
+            return {"category": "Shopping", "confidence": "high", "confidence_level": "high", "engine": "stub"}
+
+    store = _StubStore()
+    res = handlers.handle_upload(
+        user_id="u_ref",
+        filename="refund.csv",
+        data=b"date,description,amount\n2026-05-12,Shopee refund,200000\n",
+        ai_client=_RefundAI(),
+        storage=LocalStorage(str(tmp_path / "uploads")),
+        userstore=store,
+        auto_commit=False,
+    )
+    assert res["status"] == "COMPLETED"
+    tx = res["all_transactions"][0]
+    assert tx["amount"] == 200000.0
+    assert tx["confidence"] == "low"
+
+
+def test_aud_17_22_23_plain_amount_csv_sign_and_upload_limit():
+    from pfm_rag.ingestion.csv_importer import BankCSVImporter
+    from src.app import app
+    from src.config import config
+
+    parts = handlers._extract_txn_parts("Mua 2 cái áo 150000")
+    assert parts["amount"] == 150000.0
+    assert parts["description"] == "Mua 2 cái áo"
+
+    csv_text = "date,description,amount,category\n2026-05-01,Salary,25000000,Income\n2026-05-02,Lunch,-50000,Food\n"
+    txs = BankCSVImporter.parse_csv(csv_text, user_id="u_signed")
+    assert len(txs) == 2
+    assert txs[0].is_income is True and txs[0].amount == 25000000.0
+    assert txs[1].is_income is False and txs[1].amount == 50000.0
+
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {create_access_token({'sub': 'u_bigfile'})}"}
+    oversized = b"x" * (max(1, config.upload_max_file_mb) * 1024 * 1024 + 10)
+    r_big = client.post(
+        "/upload?auto_commit=false",
+        headers=headers,
+        files={"file": ("big.csv", oversized, "text/csv")},
+    )
+    assert r_big.status_code == 413
+
+
+def test_aud_08_ambiguous_chat_edit_per_candidate_updates():
+    class _TwoLunchStore:
+        def __init__(self):
+            self.rows = [
+                {"id": 101, "date": "2026-05-10", "description": "Ăn trưa", "amount": -45000.0, "category": "Food", "confidence": "high"},
+                {"id": 102, "date": "2026-05-11", "description": "Ăn trưa", "amount": -120000.0, "category": "Food", "confidence": "high"},
+            ]
+
+        def list_transactions(self, user_id, month=None):
+            return list(self.rows)
+
+    res = handlers.handle_chat_transaction(
+        user_id="u_amb",
+        message="đổi danh mục ăn trưa thành Entertainment",
+        ai_client=_StubAI(),
+        userstore=_TwoLunchStore(),
+    )
+    assert res["status"] == "ambiguous"
+    assert res["action"] == "edit"
+    # Top-level updates must NOT leak candidate 1's amount
+    assert "amount" not in res["updates"]
+    assert res["updates"]["category"] == "Entertainment"
+    by_id = {c["id"]: c["resolved_updates"] for c in res["candidates"]}
+    assert by_id[101]["amount"] == -45000.0
+    assert by_id[102]["amount"] == -120000.0
+    assert by_id[101]["category"] == "Entertainment"
+    assert by_id[102]["category"] == "Entertainment"
+
+
+def test_aud_09_handle_summary_year_scoped_trends_and_available_months():
+    class _MultiYearStore:
+        def __init__(self):
+            self.rows = [
+                {"id": i + 1, "date": f"2025-{m:02d}-10", "description": "Food 25", "amount": -100000.0, "category": "Food"}
+                for i, m in enumerate(range(1, 13))
+            ] + [
+                {"id": 20 + i, "date": f"2026-{m:02d}-10", "description": "Food 26", "amount": -200000.0, "category": "Food"}
+                for i, m in enumerate(range(1, 7))
+            ]
+
+        def summary(self, user_id, month=None):
+            matched = [r for r in self.rows if not month or r["date"].startswith(month)]
+            total = sum(r["amount"] for r in matched)
+            return {"Food": {"total": total, "count": len(matched)}} if matched else {}
+
+        def list_transactions(self, user_id, month=None):
+            return [r for r in self.rows if not month or r["date"].startswith(month)]
+
+    s_2025 = handlers.handle_summary("u_yr", "2025", _MultiYearStore())
+    assert len(s_2025["available_months"]) == 18
+    assert s_2025["available_months"][0] == "2025-01"
+    assert s_2025["available_months"][-1] == "2026-06"
+    assert len(s_2025["monthly_trends"]) == 12
+    assert all(item["month"].startswith("2025-") for item in s_2025["monthly_trends"])
+
+
+def test_aud_12_suggested_cap_vn_format_and_category_correction_is_income():
+    from datetime import datetime
+    from pfm_rag.adapters.db import SQLiteDatabaseAdapter
+    from pfm_rag.adapters.providers import MockEmbeddingProvider, MockLLMProvider
+    from pfm_rag.adapters.vector import ChromaVectorAdapter
+    from pfm_rag.engine import BudgetRAGEngine
+    from pfm_rag.schema import Transaction
+    from src.rag.service import SuggestedCapModel
+
+    cap = SuggestedCapModel(category="Food", suggested_cap="2.000.000 VNĐ", reason="Giảm 10%")
+    assert cap.suggested_cap == 2_000_000.0
+
+    emb = MockEmbeddingProvider()
+    vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_aud12_{id(emb)}")
+    db = SQLiteDatabaseAdapter(":memory:")
+    engine = BudgetRAGEngine(
+        db_adapter=db,
+        vector_adapter=vec,
+        llm_provider=MockLLMProvider(),
+        embedding_provider=emb,
+    )
+    uid = "u_aud12"
+    engine.sync_transactions(
+        uid,
+        [Transaction(id="t1", user_id=uid, date=datetime(2026, 5, 10), amount=5_000_000.0, category="Other", description="Bonus", is_income=False)],
+    )
+    assert engine.handle_category_correction(uid, "t1", "Income") is True
+    updated = db.get_transaction(uid, "t1")
+    assert updated is not None
+    assert updated.category == "Income"
+    assert updated.is_income is True
+
+
+def test_aud_15_fallback_faithfulness_and_year_prefilter():
+    from datetime import datetime
+    from pfm_rag.adapters.db import SQLiteDatabaseAdapter
+    from pfm_rag.adapters.providers import LLMProvider, MockEmbeddingProvider
+    from pfm_rag.adapters.vector import ChromaVectorAdapter
+    from pfm_rag.engine import BudgetRAGEngine
+    from pfm_rag.normalizer import VietnameseNormalizer
+    from pfm_rag.schema import Transaction
+
+    class _BadLLM(LLMProvider):
+        def generate(self, prompt: str, system_prompt=None) -> str:
+            return "Tổng chi tiêu là 99.999.999 VNĐ."
+
+    emb = MockEmbeddingProvider()
+    vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_aud15_{id(emb)}")
+    engine = BudgetRAGEngine(
+        db_adapter=SQLiteDatabaseAdapter(":memory:"),
+        vector_adapter=vec,
+        llm_provider=_BadLLM(),
+        embedding_provider=emb,
+        normalizer=VietnameseNormalizer(reference_time=datetime(2026, 5, 31), taxonomy="budgetbot"),
+    )
+    uid = "u_aud15"
+    engine.sync_transactions(
+        uid,
+        [Transaction(id="y1", user_id=uid, date=datetime(2026, 3, 15), amount=300_000.0, category="Food", description="Bún bò")],
+    )
+    resp = engine.ask(uid, "liệt kê tất cả giao dịch năm 2026")
+    assert resp.verification_status == "failed"
+    assert resp.faithfulness_score == 1.0
+    assert "draft_faithfulness_score" in resp.execution_trace
+    filter_action = next((a for a in resp.suggested_actions if a["type"] == "filter_transactions"), None)
+    assert filter_action is not None
+    assert filter_action["payload"].get("year") == "2026"
+
+
+def test_aud_10_coach_sync_anomaly_transfer_and_local_ai_word_boundary():
+    from datetime import datetime
+    import json
+    from pfm_rag.anomaly import AnomalyDetector
+    from pfm_rag.adapters.db import SQLiteDatabaseAdapter
+    from pfm_rag.adapters.providers import LLMProvider, MockEmbeddingProvider
+    from pfm_rag.adapters.vector import ChromaVectorAdapter
+    from pfm_rag.engine import BudgetRAGEngine
+    from pfm_rag.schema import Transaction
+    from src.adapters.ai import LocalAI
+    from src.rag.service import BudgetBotRAGService
+
+    # 1. AnomalyDetector must exclude Transfer transactions
+    det = AnomalyDetector()
+    txs = [
+        Transaction(id="tr1", user_id="u1", date=datetime(2026, 5, 1), amount=100_000.0, category="Transfer", description="CK A"),
+        Transaction(id="tr2", user_id="u1", date=datetime(2026, 5, 2), amount=100_000.0, category="Transfer", description="CK B"),
+        Transaction(id="tr3", user_id="u1", date=datetime(2026, 5, 3), amount=5_000_000.0, category="Transfer", description="CK lon"),
+    ]
+    assert det.detect_anomalies(txs) == []
+
+    # 2. BudgetBotRAGService.generate_coach_insights passes income, forecast, recurring_leaks, goals to live LLM
+    captured = {}
+
+    class _CapLLM(LLMProvider):
+        def generate(self, prompt: str, system_prompt=None) -> str:
+            captured["prompt"] = prompt
+            return json.dumps({"insights": [{"title": "OK", "description": "Sync ok", "type": "neutral", "actionable_steps": []}], "suggested_caps": []})
+
+    emb = MockEmbeddingProvider()
+    vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_aud10_{id(emb)}")
+    engine = BudgetRAGEngine(
+        db_adapter=SQLiteDatabaseAdapter(":memory:"),
+        vector_adapter=vec,
+        llm_provider=_CapLLM(),
+        embedding_provider=emb,
+    )
+    svc = BudgetBotRAGService(userstore=_StubStore(), engine=engine, chroma_dir=":memory:", allow_mock=True)
+    svc.generate_coach_insights(
+        user_id="u1",
+        curr_totals={"Food": 2_000_000.0},
+        prev_totals={"Food": 1_000_000.0},
+        current_month_str="2026-05",
+        prev_month_str="2026-04",
+        curr_income=10_000_000.0,
+        forecast={
+            "current_income": 10_000_000.0,
+            "projected_expense": 12_000_000.0,
+            "projected_net": -2_000_000.0,
+            "cap_forecasts": [],
+            "recurring_leaks": [{"pattern": "Highlands Coffee", "count": 4, "total_amount": 260_000.0}],
+            "anomalies": [],
+        },
+        goals=[{"name": "Mua PC", "target_amount": 20_000_000.0, "target_months": 6}],
+    )
+    p = captured["prompt"]
+    assert "Income (VND): 10000000.0" in p
+    assert "Projected Net (VND): -2000000.0" in p
+    assert "Highlands Coffee" in p
+    assert "Mua PC" in p
+
+    # 3. LocalAI.chat word-boundary checks
+    class _CatStore:
+        def summary(self, user_id, month=None):
+            return {"Transport": {"total": -150_000.0, "count": 1}, "Food": {"total": -50_000.0, "count": 1}}
+
+        def list_transactions(self, user_id, month=None):
+            return [{"id": 1, "date": "2026-05-01", "description": "Đổ xăng", "amount": -150_000.0, "category": "Transport"}]
+
+    reply_xang = LocalAI().chat("u1", "Chi tiêu tiền xăng tháng này tăng bao nhiêu?", _CatStore())
+    assert "Transport" in reply_xang
+    assert "Food" not in reply_xang
+
+    reply_xem = LocalAI().chat("u1", "Cho tôi xem tổng chi tiêu", _CatStore())
+    assert "Transport" in reply_xem and "Food" in reply_xem
+    assert "Báo cáo chi tiêu: Transport" not in reply_xem
+
+    reply_nhap = LocalAI().chat("u1", "Hướng dẫn nhập sao kê chi tiêu", _CatStore())
+    assert "Tổng Thu Nhập" not in reply_nhap
+
+
+
+
+

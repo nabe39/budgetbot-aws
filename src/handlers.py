@@ -1,6 +1,4 @@
 """Endpoint business logic for BudgetBot."""
-import csv
-import io
 import logging
 from typing import Optional
 from src.config import config
@@ -16,11 +14,6 @@ def _store_local_job(job_id: str, payload: dict) -> None:
     while len(_local_jobs) > _MAX_LOCAL_JOBS:
         oldest_key = next(iter(_local_jobs))
         _local_jobs.pop(oldest_key, None)
-
-
-def _parse_csv(data: bytes) -> list:
-    """Parse CSV or tabular statement data with full Vietnamese bank support."""
-    return parse_statement(data, "statement.csv")
 
 
 def categorize_for_user(
@@ -121,6 +114,10 @@ def handle_upload(
     parsed_count = 0
     doc_type = None
     source_mode = None
+    upload_warning = None
+    upload_truncated = False
+    pages_processed = None
+    pages_total = None
 
     if is_media_file(filename):
         extractor = receipt_extractor or get_default_receipt_extractor()
@@ -149,6 +146,10 @@ def handle_upload(
 
         doc_type = extracted.get("doc_type")
         source_mode = extracted.get("source_mode")
+        upload_warning = extracted.get("warning")
+        upload_truncated = bool(extracted.get("truncated", False))
+        pages_processed = extracted.get("pages_processed")
+        pages_total = extracted.get("pages_total")
         rows = extracted.get("transactions") or []
         if not rows:
             err_msg = "Không tìm thấy giao dịch nào trong tệp ảnh/PDF này. Vui lòng thử ảnh rõ nét hơn."
@@ -211,7 +212,11 @@ def handle_upload(
             if cat_lower == "income":
                 txn["amount"] = abs(txn["amount"])
             elif cat_lower in {"food", "transport", "shopping", "utilities", "entertainment", "health", "subscriptions"}:
-                txn["amount"] = -abs(txn["amount"])
+                if row["amount"] > 0:
+                    txn["amount"] = abs(txn["amount"])
+                    txn["confidence"] = "low"
+                else:
+                    txn["amount"] = -abs(txn["amount"])
             else:
                 txn["amount"] = -abs(txn["amount"]) if row["amount"] < 0 else abs(txn["amount"])
 
@@ -279,7 +284,11 @@ def handle_upload(
             if cat_lower == "income":
                 txn["amount"] = abs(txn["amount"])
             elif cat_lower in {"food", "transport", "shopping", "utilities", "entertainment", "health", "subscriptions"}:
-                txn["amount"] = -abs(txn["amount"])
+                if row["amount"] > 0:
+                    txn["amount"] = abs(txn["amount"])
+                    txn["confidence"] = "low"
+                else:
+                    txn["amount"] = -abs(txn["amount"])
             else:
                 if row["amount"] < 0:
                     txn["amount"] = -abs(txn["amount"])
@@ -307,7 +316,7 @@ def handle_upload(
         rag_service.sync_after_batch(user_id, inserted_txns)
 
     # Store completed job status locally (bounded + scoped to user_id)
-    _store_local_job(job_id, {
+    job_payload = {
         "job_id": job_id,
         "user_id": user_id,
         "status": "COMPLETED",
@@ -319,9 +328,8 @@ def handle_upload(
         "needs_review": needs_review,
         "all_transactions": all_transactions,
         "sample_categorized": samples,
-    })
-
-    return {
+    }
+    response_payload = {
         "job_id": job_id,
         "filename": filename,
         "stored_at": location,
@@ -335,6 +343,21 @@ def handle_upload(
         "all_transactions": all_transactions,
         "sample_categorized": samples,
     }
+    if upload_warning:
+        job_payload["warning"] = upload_warning
+        response_payload["warning"] = upload_warning
+    if upload_truncated:
+        job_payload["truncated"] = True
+        response_payload["truncated"] = True
+    if pages_processed is not None:
+        job_payload["pages_processed"] = pages_processed
+        response_payload["pages_processed"] = pages_processed
+    if pages_total is not None:
+        job_payload["pages_total"] = pages_total
+        response_payload["pages_total"] = pages_total
+
+    _store_local_job(job_id, job_payload)
+    return response_payload
 
 
 def handle_upload_status(user_id: str, job_id: str, userstore) -> dict:
@@ -472,7 +495,14 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
             else:
                 monthly_map[m]["expense"] += abs(amt)
 
-        for m in sorted(monthly_map.keys())[-12:]:
+        available_months = sorted(monthly_map.keys())
+        if month and len(str(month)) >= 4 and str(month)[:4].isdigit():
+            target_year_prefix = f"{str(month)[:4]}-"
+            selected_months = [m for m in available_months if m.startswith(target_year_prefix)]
+        else:
+            selected_months = available_months[-12:]
+
+        for m in selected_months:
             inc = round(monthly_map[m]["income"], 2)
             exp = round(monthly_map[m]["expense"], 2)
             monthly_trends.append({
@@ -483,6 +513,7 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
             })
     except Exception as exc:
         logger.warning("handle_summary could not compute monthly trends for user '%s': %s", user_id, exc)
+        available_months = []
         monthly_trends = []
 
     return {
@@ -497,6 +528,7 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
         "top_3_drivers": top_3_drivers,
         "total_spend": -total_expense,
         "monthly_trends": monthly_trends,
+        "available_months": available_months,
     }
 
 
@@ -762,16 +794,45 @@ def _extract_txn_parts(
             except ValueError:
                 pass
         else:
-            pattern_plain = re.search(
-                r"(?i)(?<![\w/.-])([+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:đ|vnd|đồng|dong)?\b",
-                msg,
+            plain_matches = list(
+                re.finditer(
+                    r"(?i)(?<![\w/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?P<curr_pre>\$|usd)?\s*(?P<num>\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?P<curr_post>đ|vnd|đồng|dong)?\b",
+                    msg,
+                )
             )
-            if pattern_plain:
-                explicit_sign = pattern_plain.group(1)
-                raw_s = pattern_plain.group(2).replace(".", "").replace(",", "")
+            if plain_matches:
+                _qty_unit_re = re.compile(
+                    r"(?i)^\s*(?:cái|cai|chiếc|chiec|ly|cốc|coc|phần|phan|suất|suat|bộ|bo|"
+                    r"người|nguoi|chai|lon|hộp|hop|gói|goi|tờ|to|cuốn|cuon|quyển|quyen|"
+                    r"kg|g|ml|lít|lit|tháng|thang|ngày|ngay|năm|nam|tuần|tuan|giờ|gio|phút|phut|"
+                    r"items?|pcs?)\b"
+                )
+                candidates = [
+                    m for m in plain_matches
+                    if not (
+                        not m.group("curr_pre")
+                        and not m.group("curr_post")
+                        and _qty_unit_re.match(msg[m.end():])
+                    )
+                ]
+                pool = candidates if candidates else plain_matches
+
+                def _score_plain(m):
+                    has_curr = bool(m.group("curr_pre") or m.group("curr_post"))
+                    has_sep = bool(re.search(r"[.,]\d{3}", m.group("num")))
+                    raw_val = m.group("num").replace(".", "").replace(",", "")
+                    try:
+                        val = float(raw_val)
+                    except ValueError:
+                        val = 0.0
+                    return (1 if has_curr else 0, 1 if has_sep else 0, val, m.start())
+
+                best_match = max(pool, key=_score_plain)
+                explicit_sign = best_match.group("sign")
+                raw_s = best_match.group("num").replace(".", "").replace(",", "")
                 try:
                     amount = float(raw_s)
-                    amount_span = pattern_plain.span()
+                    amount_span = best_match.span()
                 except ValueError:
                     pass
 
@@ -1130,12 +1191,18 @@ def handle_chat_transaction(
             return final_u
 
         if _are_distinct_txns(matches):
-            sample_updates = _finalize_updates(matches[0], updates, explicit_sign=new_explicit_sign)
+            resolved_candidates = []
+            for cand in matches[:5]:
+                cand_copy = dict(cand)
+                cand_copy["resolved_updates"] = _finalize_updates(
+                    cand, updates, explicit_sign=new_explicit_sign
+                )
+                resolved_candidates.append(cand_copy)
             return {
                 "status": "ambiguous",
                 "action": "edit",
-                "candidates": matches[:5],
-                "updates": sample_updates,
+                "candidates": resolved_candidates,
+                "updates": dict(updates),
                 "detail": f"Tìm thấy {len(matches)} giao dịch phù hợp. Hãy chọn đúng giao dịch muốn cập nhật:"
             }
 
@@ -1305,6 +1372,10 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None, lang: str
     chartData = [{"name": k, "value": v} for k, v in curr_totals.items()]
     chartData = sorted(chartData, key=lambda x: x["value"], reverse=True)
 
+    caps = caps_store.get_caps(user_id)
+    goals = goals_store.list_goals(user_id)
+    forecast = advisor.build_forecast(user_id=user_id, userstore=userstore, caps=caps, month=current_month_str)
+
     if rag_service is not None:
         coach_payload = rag_service.generate_coach_insights(
             user_id=user_id,
@@ -1313,6 +1384,9 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None, lang: str
             current_month_str=current_month_str,
             prev_month_str=prev_month_str,
             lang=lang,
+            curr_income=curr_income,
+            forecast=forecast,
+            goals=goals,
         )
         return {
             "insights": coach_payload["insights"],
@@ -1321,10 +1395,6 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None, lang: str
             "anomalies": coach_payload.get("anomalies", []),
             "generated_at": now.isoformat(),
         }
-
-    caps = caps_store.get_caps(user_id)
-    goals = goals_store.list_goals(user_id)
-    forecast = advisor.build_forecast(user_id=user_id, userstore=userstore, caps=caps, month=current_month_str)
 
     summary_text = (
         f"Previous Month ({prev_month_str}) Spending: {prev_totals}. "

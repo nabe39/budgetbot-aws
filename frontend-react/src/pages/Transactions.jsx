@@ -26,13 +26,15 @@ function Transactions() {
   const [searchParams] = useSearchParams();
   const initialPrefilter = location.state?.prefilter || {};
   const initMonth = initialPrefilter.month || searchParams.get('month') || '';
+  const initYear = initialPrefilter.year || searchParams.get('year') || '';
   const initCat = initialPrefilter.category || searchParams.get('category') || '';
   const initSearch = initialPrefilter.search || searchParams.get('search') || '';
 
   const [transactions, setTransactions] = useState([]);
+  const [summaryMonths, setSummaryMonths] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [periodMode, setPeriodMode] = useState(initMonth ? 'month' : 'all'); // 'all' | 'day' | 'month' | 'year'
-  const [periodValue, setPeriodValue] = useState(initMonth);
+  const [periodMode, setPeriodMode] = useState(initMonth ? 'month' : (initYear ? 'year' : 'all')); // 'all' | 'day' | 'month' | 'year'
+  const [periodValue, setPeriodValue] = useState(initMonth || initYear || '');
   const [searchQuery, setSearchQuery] = useState(initSearch);
   const [category, setCategory] = useState(initCat);
   const [editingTxn, setEditingTxn] = useState(null);
@@ -41,14 +43,43 @@ function Transactions() {
   const { refreshTrigger } = useUpload();
   const { t, getCategoryName, getConfidenceLabel } = useLanguage();
 
+  useEffect(() => {
+    const pf = location.state?.prefilter;
+    if (!pf) return;
+    if (pf.month) {
+      setPeriodMode('month');
+      setPeriodValue(pf.month);
+    } else if (pf.year) {
+      setPeriodMode('year');
+      setPeriodValue(pf.year);
+    }
+    if (typeof pf.category === 'string') setCategory(pf.category);
+    if (typeof pf.search === 'string') setSearchQuery(pf.search);
+    setCurrentPage(1);
+  }, [location.state?.prefilter]);
+
+  useEffect(() => {
+    let active = true;
+    apiClient.get('/summary').then((res) => {
+      if (!active) return;
+      const list = Array.isArray(res.data?.available_months)
+        ? res.data.available_months
+        : (res.data?.monthly_trends || []).map((item) => item.month);
+      setSummaryMonths(list);
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [refreshTrigger]);
+
   const availableMonthsSet = useMemo(() => {
-    const s = new Set();
+    const s = new Set(summaryMonths);
     for (const item of transactions) {
       const m = String(item.date || '').slice(0, 7);
       if (m.length === 7) s.add(m);
     }
     return s;
-  }, [transactions]);
+  }, [summaryMonths, transactions]);
 
   const categoryOptions = useMemo(() => [
     { value: '', label: t('txn.all_categories'), icon: 'fa-solid fa-layer-group' },
@@ -192,7 +223,7 @@ function Transactions() {
         description: editingTxn.description,
         amount: finalAmount,
         category: editingTxn.category,
-        confidence: 'high',
+        confidence: editingTxn.confidence || 'high',
         ...(categoryChanged ? { engine: 'user_confirmed' } : {})
       });
       setEditingTxn(null);
@@ -287,8 +318,9 @@ function Transactions() {
     let totalOut = 0;
     for (const t of filteredTransactions) {
       const amt = Number(t.amount) || 0;
-      if (amt >= 0) totalIn += amt;
-      else totalOut += Math.abs(amt);
+      const isIncome = String(t.category || '').trim().toLowerCase() === 'income' || amt > 0;
+      if (isIncome) totalIn += Math.abs(amt);
+      else if (amt < 0) totalOut += Math.abs(amt);
     }
     return {
       count: filteredTransactions.length,

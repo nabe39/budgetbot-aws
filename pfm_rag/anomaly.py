@@ -21,7 +21,12 @@ class AnomalyDetector:
         self.min_category_samples = min_category_samples
 
     def detect_anomalies(self, transactions: List[Transaction]) -> List[AnomalyReport]:
-        expenses = [t for t in transactions if not t.is_income]
+        expenses = [
+            t
+            for t in transactions
+            if not t.is_income
+            and str(t.category or "").strip().lower() not in ("transfer", "chuyển khoản")
+        ]
         if not expenses:
             return []
 

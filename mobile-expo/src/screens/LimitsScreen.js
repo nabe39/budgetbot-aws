@@ -15,8 +15,10 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import api from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
+import { useUpload } from '../context/UploadContext';
 import { formatCurrency } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import CalendarPickerModal from '../components/CalendarPickerModal';
@@ -44,6 +46,7 @@ const QUICK_AMOUNTS = [
 
 export default function LimitsScreen() {
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
+  const { refreshTrigger } = useUpload();
   const [caps, setCaps] = useState({});
   const [currentSpends, setCurrentSpends] = useState({});
   const [loading, setLoading] = useState(false);
@@ -124,7 +127,13 @@ export default function LimitsScreen() {
 
   useEffect(() => {
     fetchData(selectedMonth);
-  }, [fetchData, selectedMonth]);
+  }, [fetchData, selectedMonth, refreshTrigger]);
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchData(selectedMonth);
+    }, [fetchData, selectedMonth])
+  );
 
   const handlePrevPeriod = () => {
     if (periodMode === 'year') {

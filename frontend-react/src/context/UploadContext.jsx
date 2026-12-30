@@ -34,6 +34,7 @@ export function UploadProvider({ children }) {
 
   const pollRefs = useRef({});
   const objectUrlsRef = useRef(new Set());
+  const toastSeqRef = useRef(0);
 
   const revokeUnusedUrls = useCallback((nextList) => {
     const activeUrls = new Set();
@@ -66,6 +67,8 @@ export function UploadProvider({ children }) {
 
   useEffect(() => {
     return () => {
+      Object.values(pollRefs.current).forEach((intervalId) => clearInterval(intervalId));
+      pollRefs.current = {};
       for (const url of Array.from(objectUrlsRef.current)) {
         try {
           URL.revokeObjectURL(url);
@@ -78,7 +81,7 @@ export function UploadProvider({ children }) {
   }, []);
 
   const addToast = useCallback((toast) => {
-    const id = Date.now();
+    const id = `${Date.now()}_${++toastSeqRef.current}`;
     setToasts(prev => [...prev, { id, ...toast }]);
     // Auto-dismiss after 8 seconds if not clicked
     setTimeout(() => {
@@ -93,10 +96,19 @@ export function UploadProvider({ children }) {
 
   const startPolling = useCallback((jobId) => {
     if (pollRefs.current[jobId]) return; // Already polling
+    let consecutiveErrors = 0;
+
+    const stopPolling = () => {
+      if (pollRefs.current[jobId]) {
+        clearInterval(pollRefs.current[jobId]);
+        delete pollRefs.current[jobId];
+      }
+    };
 
     const interval = setInterval(async () => {
       try {
         const res = await apiClient.get(`/upload/status/${encodeURIComponent(jobId)}`);
+        consecutiveErrors = 0;
         const data = res.data;
 
         setJobs(prev => ({
@@ -104,9 +116,10 @@ export function UploadProvider({ children }) {
           [jobId]: data,
         }));
 
-        if (data.status === 'COMPLETED') {
-          clearInterval(pollRefs.current[jobId]);
-          delete pollRefs.current[jobId];
+        if (data.status === 'NOT_FOUND') {
+          stopPolling();
+        } else if (data.status === 'COMPLETED') {
+          stopPolling();
 
           const txnsToReview = data.all_transactions && data.all_transactions.length > 0
             ? data.all_transactions
@@ -132,8 +145,7 @@ export function UploadProvider({ children }) {
             needsReview: txnsToReview,
           });
         } else if (data.status === 'FAILED') {
-          clearInterval(pollRefs.current[jobId]);
-          delete pollRefs.current[jobId];
+          stopPolling();
 
           addToast({
             type: 'error',
@@ -143,7 +155,11 @@ export function UploadProvider({ children }) {
           });
         }
       } catch (err) {
+        consecutiveErrors += 1;
         console.error('Polling error:', err);
+        if (consecutiveErrors >= 5) {
+          stopPolling();
+        }
       }
     }, 3000); // Poll every 3 seconds
 

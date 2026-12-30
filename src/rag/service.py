@@ -31,6 +31,7 @@ from pfm_rag.normalizer import VietnameseNormalizer
 from src import advisor
 from src.adapters import caps as caps_store
 from src.adapters import goals as goals_store
+from src.adapters.statement_parser import parse_vietnamese_amount
 from src.config import config
 from src.rag.db_adapter import BudgetBotDatabaseAdapter, canonicalize_category, parse_txn_date
 
@@ -73,8 +74,8 @@ class SuggestedCapModel(BaseModel):
     @classmethod
     def _normalize_cap_amount(cls, v: Any) -> float:
         if isinstance(v, str):
-            digits = re.sub(r"[^\d.]", "", v.replace(",", ""))
-            return float(digits) if digits else 0.0
+            parsed = parse_vietnamese_amount(v)
+            return abs(float(parsed)) if parsed is not None else 0.0
         return float(v)
 
 
@@ -598,19 +599,65 @@ class BudgetBotRAGService:
         current_month_str: str,
         prev_month_str: str,
         lang: str = "vi",
+        curr_income: Optional[float] = None,
+        forecast: Optional[Dict[str, Any]] = None,
+        goals: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         is_en = str(lang or "vi").strip().lower().startswith("en")
         anomalies = self.get_anomalies(user_id, period=current_month_str)
         active_caps = self._safe_get_caps(user_id)
 
+        if forecast is None or goals is None:
+            ctx = self._safe_get_advisor_context(user_id, month=current_month_str)
+            if forecast is None:
+                forecast = ctx.get("forecast") or {}
+            if goals is None:
+                goals = ctx.get("goals") or []
+
+        eff_income = (
+            float(curr_income)
+            if curr_income is not None
+            else float((forecast or {}).get("current_income", 0.0) or 0.0)
+        )
+        proj_expense = float((forecast or {}).get("projected_expense", 0.0) or 0.0)
+        proj_net = float((forecast or {}).get("projected_net", eff_income - proj_expense) or 0.0)
+        cap_risks = [
+            c for c in ((forecast or {}).get("cap_forecasts") or [])
+            if c.get("status") in ("exceeded", "at_risk", "warning")
+        ]
+        recurring_leaks = ((forecast or {}).get("recurring_leaks") or [])[:3]
+        active_goals = (goals or [])[:3]
+
         if not self.engine.is_using_mock_llm:
-            anomaly_lines = [a["message"] for a in anomalies[:3]]
+            anomaly_lines: List[str] = []
+            seen_anom_descs: Set[str] = set()
+            for a in anomalies[:3]:
+                msg = str(a.get("message") or "").strip()
+                if msg and msg not in seen_anom_descs:
+                    anomaly_lines.append(msg)
+                    seen_anom_descs.add(msg)
+            for a in ((forecast or {}).get("anomalies") or [])[:3]:
+                desc = str(a.get("description") or "").strip()
+                cat = str(a.get("category") or "").strip()
+                amt = float(a.get("amount", 0.0) or 0.0)
+                line = f"{desc} ({cat}: {format_currency_vn(amt)})" if desc else ""
+                if line and not any(desc.lower() in existing.lower() for existing in anomaly_lines):
+                    anomaly_lines.append(line)
+
             prompt = (
                 "Analyze the user's financial data and return personalized insights and budget cap suggestions.\n"
                 f"Previous Month ({prev_month_str}) Expenses (VND): {json.dumps(prev_totals, ensure_ascii=False)}\n"
+                f"Current Month ({current_month_str}) Income (VND): {round(eff_income, 2)}\n"
                 f"Current Month ({current_month_str}) Expenses (VND): {json.dumps(curr_totals, ensure_ascii=False)}\n"
+                f"Projected End-of-Month Expense (VND): {round(proj_expense, 2)}, Projected Net (VND): {round(proj_net, 2)}\n"
                 f"Active Budget Caps (VND): {json.dumps(active_caps, ensure_ascii=False)}\n"
-                f"Statistical Anomalies: {json.dumps(anomaly_lines, ensure_ascii=False)}\n\n"
+                f"At-Risk/Exceeded Caps: {json.dumps(cap_risks, ensure_ascii=False)}\n"
+                f"Recurring Spending Leaks: {json.dumps(recurring_leaks, ensure_ascii=False)}\n"
+                f"Active Savings Goals: {json.dumps(active_goals, ensure_ascii=False)}\n"
+                f"Statistical Anomalies (excluding Transfer): {json.dumps(anomaly_lines, ensure_ascii=False)}\n\n"
+                "Guidelines:\n"
+                "- Reference the user's actual income, projected end-of-month surplus/deficit, recurring leaks, or savings goals when relevant.\n"
+                "- Do NOT suggest a new budget cap for a category already listed in Active Budget Caps unless raising/lowering it is clearly justified.\n\n"
                 "Respond STRICTLY with raw JSON (no markdown code fences, no prose). Schema:\n"
                 "{\n"
                 '  "insights": [\n'
@@ -657,6 +704,9 @@ class BudgetBotRAGService:
             anomalies=anomalies,
             active_caps=active_caps,
             lang=lang,
+            curr_income=eff_income,
+            forecast=forecast,
+            goals=active_goals,
         )
 
     @staticmethod
@@ -689,6 +739,9 @@ class BudgetBotRAGService:
         anomalies: List[Dict[str, Any]],
         active_caps: Dict[str, float],
         lang: str = "vi",
+        curr_income: Optional[float] = None,
+        forecast: Optional[Dict[str, Any]] = None,
+        goals: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         is_en = str(lang or "vi").strip().lower().startswith("en")
         insights: List[Dict[str, Any]] = []
@@ -696,6 +749,44 @@ class BudgetBotRAGService:
 
         curr_sum = sum(curr_totals.values())
         prev_sum = sum(prev_totals.values())
+        eff_income = (
+            float(curr_income)
+            if curr_income is not None
+            else float((forecast or {}).get("current_income", 0.0) or 0.0)
+        )
+        proj_expense = float((forecast or {}).get("projected_expense", curr_sum) or 0.0)
+        proj_net = float((forecast or {}).get("projected_net", eff_income - proj_expense) or 0.0)
+        recurring_leaks = (forecast or {}).get("recurring_leaks") or []
+
+        if eff_income > 0 and proj_net < 0:
+            if is_en:
+                insights.append(
+                    {
+                        "title": "Month-end deficit warning",
+                        "description": (
+                            f"Projected spending reaches {format_currency_vn(proj_expense)}, "
+                            f"exceeding your {format_currency_vn(eff_income)} income by {format_currency_vn(abs(proj_net))}."
+                        ),
+                        "type": "warning",
+                        "actionable_steps": [
+                            "Trim non-essential spending for the rest of the month to avoid a deficit."
+                        ],
+                    }
+                )
+            else:
+                insights.append(
+                    {
+                        "title": "Cảnh báo thâm hụt cuối tháng",
+                        "description": (
+                            f"Chi tiêu dự kiến cuối tháng đạt {format_currency_vn(proj_expense)}, "
+                            f"vượt thu nhập {format_currency_vn(eff_income)} khoảng {format_currency_vn(abs(proj_net))}."
+                        ),
+                        "type": "warning",
+                        "actionable_steps": [
+                            "Cắt giảm các khoản chi không thiết yếu trong phần còn lại của tháng để tránh thâm hụt."
+                        ],
+                    }
+                )
 
         if curr_totals:
             top_cat, top_val = max(curr_totals.items(), key=lambda x: x[1])
@@ -824,6 +915,37 @@ class BudgetBotRAGService:
                         "description": top_anom["message"],
                         "type": "warning",
                         "actionable_steps": ["Kiểm tra lại xem đây là chi tiêu phát sinh một lần hay định kỳ."],
+                    }
+                )
+
+        if recurring_leaks:
+            top_leak = recurring_leaks[0]
+            leak_pat = str(top_leak.get("pattern") or "")
+            leak_cnt = int(top_leak.get("count") or 0)
+            leak_tot = float(top_leak.get("total_amount") or 0.0)
+            leak_ann = float(top_leak.get("annualized_impact") or leak_tot * 12)
+            if is_en:
+                insights.append(
+                    {
+                        "title": f"Recurring leak detected: {leak_pat}",
+                        "description": (
+                            f"You spent {leak_cnt} times this month totaling {format_currency_vn(leak_tot)} "
+                            f"(~{format_currency_vn(leak_ann)}/year)."
+                        ),
+                        "type": "neutral",
+                        "actionable_steps": [f"Review '{leak_pat}' frequency and aim to cut 20–30%."],
+                    }
+                )
+            else:
+                insights.append(
+                    {
+                        "title": f"Phát hiện khoản chi lặp lại: {leak_pat}",
+                        "description": (
+                            f"Bạn đã chi {leak_cnt} lần trong tháng này với tổng {format_currency_vn(leak_tot)} "
+                            f"(~{format_currency_vn(leak_ann)}/năm)."
+                        ),
+                        "type": "neutral",
+                        "actionable_steps": [f"Rà soát lại tần suất chi cho '{leak_pat}' để cắt giảm 20–30%."],
                     }
                 )
 

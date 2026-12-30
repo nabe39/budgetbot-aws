@@ -276,11 +276,12 @@ function Chat() {
             ? { sender: 'bot', status: 'deleted', transaction: candidate, text: '' }
             : m
         ));
-      } else if (action === 'edit' && updates) {
-        const res = await apiClient.put(`/transactions/${encodeURIComponent(candidate.id)}`, updates);
+      } else if (action === 'edit' && (candidate?.resolved_updates || updates)) {
+        const resolvedPayload = candidate?.resolved_updates || updates;
+        const res = await apiClient.put(`/transactions/${encodeURIComponent(candidate.id)}`, resolvedPayload);
         setTxnHistory(prev => prev.map((m, idx) =>
           idx === msgIndex
-            ? { sender: 'bot', status: 'updated', transaction: res.data.transaction || { ...candidate, ...updates }, previous: candidate, text: '' }
+            ? { sender: 'bot', status: 'updated', transaction: res.data.transaction || { ...candidate, ...resolvedPayload }, previous: candidate, text: '' }
             : m
         ));
       }

@@ -32,8 +32,8 @@ function Overview() {
   }, []);
 
   const previousMonthStr = useMemo(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() - 1);
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }, []);
 
@@ -43,8 +43,11 @@ function Overview() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   });
 
-  // Set of months that have data in monthly_trends
+  // Set of months that have data across all years (prefer available_months over monthly_trends)
   const availableMonthsSet = useMemo(() => {
+    if (Array.isArray(summaryData?.available_months) && summaryData.available_months.length > 0) {
+      return new Set(summaryData.available_months);
+    }
     if (!summaryData || !summaryData.monthly_trends) return new Set();
     return new Set(summaryData.monthly_trends.map(item => item.month));
   }, [summaryData]);

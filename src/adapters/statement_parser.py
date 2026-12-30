@@ -55,15 +55,19 @@ def normalize_date(val: Any) -> Optional[str]:
     m_iso = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", s)
     if m_iso:
         y, m, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
-        if 1 <= m <= 12 and 1 <= d <= 31:
-            return f"{y:04d}-{m:02d}-{d:02d}"
+        try:
+            return datetime(y, m, d).strftime("%Y-%m-%d")
+        except ValueError:
+            return None
 
     # Regex matches: DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
     m_dmy = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", s)
     if m_dmy:
         d, m, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
-        if 1 <= m <= 12 and 1 <= d <= 31:
-            return f"{y:04d}-{m:02d}-{d:02d}"
+        try:
+            return datetime(y, m, d).strftime("%Y-%m-%d")
+        except ValueError:
+            return None
 
     # Fallback to dateutil parser
     try:
@@ -101,9 +105,9 @@ def parse_vietnamese_amount(val: Any) -> Optional[float]:
     if s.startswith("(") and s.endswith(")"):
         is_negative = True
         s = s[1:-1].strip()
-    elif s.startswith("-"):
+    elif re.match(r"^(?:[^\d+-]*?)-\s*\d", s):
         is_negative = True
-        s = s[1:].strip()
+        s = re.sub(r"^(?:[^\d+-]*?)-\s*", "", s, count=1).strip()
     elif s.endswith("-"):
         is_negative = True
         s = s[:-1].strip()
@@ -192,13 +196,13 @@ DESC_KEYWORDS = [
 DEBIT_KEYWORDS = [
     "số tiền ghi nợ", "so tien ghi no", "phát sinh nợ", "phat sinh no",
     "tiền ghi nợ", "tien ghi no", "ghi nợ", "ghi no", "tiền ra", "tien ra",
-    "rút ra", "rut ra", "chi tiêu", "chi tieu", "debit", "nợ", "no"
+    "rút ra", "rut ra", "chi tiêu", "chi tieu", "debit", "nợ"
 ]
 
 CREDIT_KEYWORDS = [
     "số tiền ghi có", "so tien ghi co", "phát sinh có", "phat sinh co",
     "tiền ghi có", "tien ghi co", "ghi có", "ghi co", "tiền vào", "tien vao",
-    "nạp vào", "nap vao", "thu nhập", "thu nhap", "credit", "có", "co"
+    "nạp vào", "nap vao", "thu nhập", "thu nhap", "credit", "có"
 ]
 
 AMOUNT_KEYWORDS = [
@@ -309,19 +313,25 @@ def detect_header_and_extract_rows(table_rows: List[List[str]]) -> List[Dict[str
         if not row or not any(c.strip() for c in row):
             continue
 
-        # Check for footer indicator in row
-        row_str = " ".join(c.lower() for c in row)
-        if any(fk in row_str for fk in FOOTER_KEYWORDS):
-            # End of statement data or summary footer line
-            continue
-
-        # Extract Date
+        # Extract Date first so dated transactions mentioning words like "kế toán" or "giám đốc" are kept
         if col_date >= len(row):
             continue
         raw_date = row[col_date].strip()
         norm_date = normalize_date(raw_date)
         if not norm_date:
-            # Not a valid transaction line
+            # Not a valid transaction line (metadata/footer row)
+            continue
+
+        # Skip summary footer rows whose leading text starts with a summary phrase
+        first_non_empty = next((c.strip().lower() for c in row if c.strip()), "")
+        raw_desc_probe = (row[col_desc] if col_desc < len(row) else "").strip().lower()
+        summary_footer_prefixes = (
+            "tổng cộng", "tong cong", "cộng phát sinh", "cong phat sinh",
+            "tổng phát sinh", "tong phat sinh", "cộng chuyển", "cong chuyen",
+            "tổng số giao dịch", "tong so giao dich", "số dư cuối", "so du cuoi",
+            "closing balance",
+        )
+        if any(first_non_empty.startswith(fk) or raw_desc_probe.startswith(fk) for fk in summary_footer_prefixes):
             continue
 
         # Extract Description
@@ -342,10 +352,6 @@ def detect_header_and_extract_rows(table_rows: List[List[str]]) -> List[Dict[str
                 amount = -abs(val_deb)
             elif val_cred and abs(val_cred) > 0:
                 amount = abs(val_cred)
-            elif val_deb is not None and val_deb != 0:
-                amount = -abs(val_deb)
-            elif val_cred is not None:
-                amount = abs(val_cred)
         elif col_amount != -1 and col_amount < len(row):
             raw_amt = row[col_amount]
             amount = parse_vietnamese_amount(raw_amt)
@@ -355,7 +361,7 @@ def detect_header_and_extract_rows(table_rows: List[List[str]]) -> List[Dict[str
             if val_deb:
                 amount = -abs(val_deb)
 
-        if amount is None:
+        if amount is None or amount == 0:
             continue
 
         parsed_transactions.append({

@@ -322,16 +322,17 @@ class LocalAI:
         income_keywords = (
             "income",
             "thu nhập",
+            "thu nhap",
             "doanh thu",
             "lương",
+            "luong",
             "salary",
-            "nhập",
         )
 
         def _extract_category() -> str | None:
             category_map = [
                 ("Food", ("ăn uống", "an uong", "food", "ăn", "uong", "thực phẩm")),
-                ("Transport", ("di chuyển", "transport", "xe", "grab", "taxi", "bus", "metro")),
+                ("Transport", ("di chuyển", "transport", "xe", "xăng", "xang", "grab", "taxi", "bus", "metro")),
                 ("Shopping", ("mua sắm", "shopping", "shop", "shopee", "lazada", "tiki")),
                 ("Utilities", ("hóa đơn", "utilities", "điện", "nước", "internet", "evn", "fpt", "vnpt")),
                 ("Entertainment", ("giải trí", "entertainment", "movie", "cinema", "game", "concert")),
@@ -339,11 +340,11 @@ class LocalAI:
                 ("Subscriptions", ("subscription", "gói", "đăng ký", "netflix", "spotify", "chatgpt")),
             ]
             for category, keywords in category_map:
-                if any(keyword in msg for keyword in keywords):
+                if any(self._keyword_matches(keyword, msg) for keyword in keywords):
                     return category
             return None
 
-        if any(keyword in msg for keyword in income_keywords):
+        if any(self._keyword_matches(keyword, msg) for keyword in income_keywords):
             summary = userstore.summary(user_id, month=month)
             if not summary:
                 return "Bạn chưa có giao dịch nào được lưu trữ. Hãy tải sao kê hoặc thêm giao dịch trước nhé!"
@@ -358,7 +359,7 @@ class LocalAI:
                 f"- **Tổng thu:** `+{formatted_income}đ`\n"
             )
             
-        if any(keyword in msg for keyword in expense_keywords):
+        if any(self._keyword_matches(keyword, msg) for keyword in expense_keywords):
             summary = userstore.summary(user_id, month=month)
             if not summary:
                 return "Bạn chưa có giao dịch nào được lưu trữ. Hãy tải sao kê hoặc thêm giao dịch trước nhé!"

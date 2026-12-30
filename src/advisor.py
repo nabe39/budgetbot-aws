@@ -268,8 +268,8 @@ def build_forecast(
         remaining = round(cap_amt - spent, 2)
         safe_daily = (
             round(max(0.0, remaining) / days_remaining, 2)
-            if is_current_month and days_remaining > 0
-            else 0.0
+            if (is_current_month and days_remaining > 0)
+            else (round(max(0.0, remaining), 2) if is_current_month else 0.0)
         )
 
         cap_forecasts.append({
@@ -350,8 +350,8 @@ def plan_savings_goal(
     avg_income = float(baseline.get("avg_income", 0.0))
     avg_expense = float(baseline.get("avg_expense", 0.0))
     current_surplus = round(avg_income - avg_expense, 2)
-    effective_surplus = max(0.0, current_surplus)
-    monthly_gap = round(max(0.0, monthly_required - effective_surplus), 2)
+    break_even_gap = round(max(0.0, -current_surplus), 2)
+    monthly_gap = round(max(0.0, monthly_required - current_surplus), 2)
 
     avg_by_cat = baseline.get("avg_by_category", {})
 
@@ -405,7 +405,12 @@ def plan_savings_goal(
     else:
         feasibility = "stretch"
 
-    achievable_monthly = max(effective_surplus + min(max_reducible_total, total_planned_cut or max_reducible_total), 100_000.0)
+    net_after_cuts = current_surplus + min(max_reducible_total, total_planned_cut or max_reducible_total)
+    achievable_monthly = (
+        max(net_after_cuts, 100_000.0)
+        if net_after_cuts > 0
+        else max(total_planned_cut or max_reducible_total, 100_000.0)
+    )
     recommended_months = max(target_months, math.ceil(target_amount / achievable_monthly))
 
     return {
@@ -416,6 +421,7 @@ def plan_savings_goal(
         "avg_income": avg_income,
         "avg_expense": avg_expense,
         "current_surplus": current_surplus,
+        "break_even_gap": break_even_gap,
         "monthly_gap": monthly_gap,
         "feasibility": feasibility,
         "recommended_months": int(recommended_months),

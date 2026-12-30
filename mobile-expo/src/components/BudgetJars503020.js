@@ -11,6 +11,7 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { formatShortVND } from '../utils/format';
 import GlassCard from './GlassCard';
@@ -105,16 +106,23 @@ function GlassJarSVG({ idSuffix, fillPercent, centerText, isCenterLabel, fillCol
 }
 
 export default function BudgetJars503020({ summaryData, currentMonthLabel, onNavigateTransactions }) {
+  const { user } = useAuth();
   const { language } = useLanguage();
+  const storageKey = user?.user_id ? `${STORAGE_KEY}_${user.user_id}` : STORAGE_KEY;
   const [ratios, setRatios] = useState(DEFAULT_RATIOS);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ needs: '50', wants: '30', savings: '20' });
 
   useEffect(() => {
     let mounted = true;
-    AsyncStorage.getItem(STORAGE_KEY)
+    AsyncStorage.getItem(storageKey)
       .then((raw) => {
-        if (!mounted || !raw) return;
+        if (!mounted) return;
+        if (!raw) {
+          setRatios(DEFAULT_RATIOS);
+          setDraft({ needs: '50', wants: '30', savings: '20' });
+          return;
+        }
         const parsed = JSON.parse(raw);
         const n = Number(parsed?.needs);
         const w = Number(parsed?.wants);
@@ -125,13 +133,18 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
           Math.round(n + w + s) === 100
         ) {
           setRatios({ needs: n, wants: w, savings: s });
+          setDraft({ needs: String(n), wants: String(w), savings: String(s) });
+        } else {
+          setRatios(DEFAULT_RATIOS);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (mounted) setRatios(DEFAULT_RATIOS);
+      });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [storageKey]);
 
   const metrics = useMemo(() => {
     const byCat = summaryData?.by_category || {};
@@ -187,7 +200,7 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
     setRatios(draftNums);
     setEditing(false);
     try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(draftNums));
+      await AsyncStorage.setItem(storageKey, JSON.stringify(draftNums));
     } catch {
       // Ignore storage error
     }

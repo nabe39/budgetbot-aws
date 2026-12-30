@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { formatCurrency } from '../utils/format';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import './BudgetJars503020.css';
 
@@ -10,9 +11,9 @@ const DEFAULT_RATIOS = { needs: 50, wants: 30, savings: 20 };
 const NEEDS_CATEGORIES = ['Food', 'Utilities', 'Transport', 'Health'];
 const WANTS_CATEGORIES = ['Shopping', 'Entertainment', 'Subscriptions', 'Transfer', 'Other'];
 
-function loadSavedRatios() {
+function loadSavedRatios(storageKey = STORAGE_KEY) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return DEFAULT_RATIOS;
     const parsed = JSON.parse(raw);
     const n = Number(parsed?.needs);
@@ -110,12 +111,20 @@ function GlassJarSVG({ idSuffix, fillPercent, centerText, isCenterLabel, fillCol
 }
 
 export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
+  const { user } = useAuth();
   const { language, getCategoryName } = useLanguage();
   const navigate = useNavigate();
 
-  const [ratios, setRatios] = useState(loadSavedRatios);
+  const storageKey = user?.user_id ? `${STORAGE_KEY}_${user.user_id}` : STORAGE_KEY;
+  const [ratios, setRatios] = useState(() => loadSavedRatios(storageKey));
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(ratios);
+
+  useEffect(() => {
+    const next = loadSavedRatios(storageKey);
+    setRatios(next);
+    setDraft(next);
+  }, [storageKey]);
 
   const metrics = useMemo(() => {
     const byCat = summaryData?.by_category || {};
@@ -171,7 +180,7 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
     };
     setRatios(clean);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+      localStorage.setItem(storageKey, JSON.stringify(clean));
     } catch {
       // Ignore storage error
     }

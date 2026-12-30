@@ -184,7 +184,20 @@ def create_app(
         authorization: Optional[str] = Header(default=None),
     ) -> None:
         if not expected_api_key:
-            return
+            allow_unauth = os.getenv("PFM_RAG_ALLOW_UNAUTHENTICATED", "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            if allow_unauth:
+                return
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "PFM_RAG_API_KEY is not configured. "
+                    "Set PFM_RAG_API_KEY or PFM_RAG_ALLOW_UNAUTHENTICATED=true for local development."
+                ),
+            )
         candidate = x_api_key
         if not candidate and authorization and authorization.lower().startswith("bearer "):
             candidate = authorization[7:].strip()

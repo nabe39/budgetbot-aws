@@ -421,16 +421,19 @@ class BudgetRAGEngine:
         if actual_old_cat == new_category and (old_category is None or old_category == new_category):
             return True
 
+        was_income = target.is_income
         target.category = new_category
+        target.is_income = new_category.strip().lower() in ("income", "thu nhập", "lương")
         self.db.save_transactions([target])
 
         period = target.date.strftime("%Y-%m")
         touched: Set[str] = set()
-        if not target.is_income:
+        if not was_income:
             touched.add(actual_old_cat)
-            touched.add(new_category)
             if old_category:
                 touched.add(old_category)
+        if not target.is_income:
+            touched.add(new_category)
 
         self._reindex_period(user_id, period, touched_categories=touched)
         self.vector_store.update_transaction_chunk_category(user_id, transaction_id, new_category)
@@ -553,7 +556,7 @@ class BudgetRAGEngine:
         user_id: str,
         query_text: str,
         *,
-        top_k: int = 30,
+        top_k: int = 80,
         categories: Optional[List[str]] = None,
         periods: Optional[List[str]] = None,
         max_distance: float = 0.48,
@@ -631,7 +634,7 @@ class BudgetRAGEngine:
             vec_ids = self._safe_tx_vector_query(
                 user_id,
                 effective_query_text,
-                top_k=30,
+                top_k=80,
                 categories=kw_cat_filter,
                 periods=vec_periods if len(vec_periods) <= 12 else None,
                 query_embedding=query_embedding,
@@ -1061,6 +1064,11 @@ class BudgetRAGEngine:
             if primary_scope and _is_monthly_period_key(primary_scope.period_key)
             else None
         )
+        primary_year = (
+            primary_scope.period_key
+            if primary_scope and re.fullmatch(r"\d{4}", primary_scope.period_key or "")
+            else None
+        )
         primary_cat = norm_query.target_categories[0] if norm_query.target_categories else None
         primary_kw = norm_query.search_keywords[0] if norm_query.search_keywords else None
 
@@ -1230,6 +1238,8 @@ class BudgetRAGEngine:
                 filter_payload["search"] = primary_kw
             if primary_month:
                 filter_payload["month"] = primary_month
+            elif primary_year:
+                filter_payload["year"] = primary_year
             suggested_actions.append(
                 {
                     "type": "filter_transactions",
@@ -2209,10 +2219,13 @@ class BudgetRAGEngine:
             )
 
         used_deterministic_fallback = False
+        draft_faithfulness: Optional[float] = None
         if not verification_passed or not draft_answer.strip():
             # ADR 0010 Step 4: Replace hallucinated or empty draft with verified deterministic summary
             status = "failed"
             rejected_draft = draft_answer.strip()
+            draft_faithfulness = faithfulness
+            faithfulness = 1.0
             used_deterministic_fallback = True
             draft_answer = self._build_deterministic_fallback_answer(norm_query, metrics, evidence)
 
@@ -2260,6 +2273,8 @@ class BudgetRAGEngine:
         }
         if rejected_draft is not None:
             trace["rejected_draft"] = rejected_draft
+        if draft_faithfulness is not None:
+            trace["draft_faithfulness_score"] = draft_faithfulness
         if llm_error_fallback_msg is not None:
             trace["llm_error_fallback"] = llm_error_fallback_msg
 

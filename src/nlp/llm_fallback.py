@@ -153,11 +153,19 @@ def classify_low_confidence_with_llm(
     # Guardrails when using default global config client
     base_url = (getattr(config, "rag_llm_base_url", "") or "").strip() or None
     api_key = (getattr(config, "rag_llm_api_key", "") or "").strip()
+    provider_cfg = (getattr(config, "rag_llm_provider", "") or "").strip().lower()
+    gemini_key = (getattr(config, "gemini_api_key", "") or "").strip()
+    using_gemini_compat = False
     if client is None:
         if not getattr(config, "nlp_llm_low_conf_fallback", False):
             return None
         if not base_url and not api_key:
-            return None
+            if gemini_key and provider_cfg in ("", "gemini", "google"):
+                base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+                api_key = gemini_key
+                using_gemini_compat = True
+            else:
+                return None
 
     amount_num: Optional[float] = None
     if amount is not None:
@@ -176,7 +184,7 @@ def classify_low_confidence_with_llm(
 
     candidates = _resolve_candidate_models(model)
     if not candidates:
-        candidates = ["gpt-4o-mini"]
+        candidates = ["gemini-2.0-flash"] if using_gemini_compat else ["gpt-4o-mini"]
 
     resolved_timeout = float(
         timeout if timeout is not None else getattr(config, "nlp_llm_fallback_timeout", 6.0) or 6.0

@@ -415,7 +415,8 @@ def render_pdf_pages_to_jpeg_bytes(
     max_pages: Optional[int] = None,
     max_dim: Optional[int] = None,
     dpi: int = 170,
-) -> list[bytes]:
+    return_total: bool = False,
+):
     """Render PDF pages to normalized JPEG bytes via PyMuPDF (fitz)."""
     try:
         import pymupdf
@@ -432,7 +433,8 @@ def render_pdf_pages_to_jpeg_bytes(
         raise ReceiptExtractionError(f"Không thể mở tệp PDF: {exc}") from exc
 
     try:
-        page_count = min(len(doc), max(1, resolved_max_pages))
+        total_pages = len(doc)
+        page_count = min(total_pages, max(1, resolved_max_pages))
         zoom = dpi / 72.0
         matrix = pymupdf.Matrix(zoom, zoom)
         for idx in range(page_count):
@@ -442,6 +444,8 @@ def render_pdf_pages_to_jpeg_bytes(
     finally:
         doc.close()
 
+    if return_total:
+        return page_jpegs, total_pages
     return page_jpegs
 
 
@@ -531,7 +535,14 @@ def normalize_extracted_payload(
             norm_date = today_str
 
         suggested_cat = _canonicalize_category(item.suggested_category)
-        is_income = item.is_income is True or suggested_cat == "Income" or (doc_type == "bank_statement" and amount > 0)
+        if item.is_income is True:
+            is_income = True
+        elif item.is_income is False:
+            is_income = False
+        else:
+            is_income = suggested_cat == "Income" or (
+                doc_type in ("bank_statement", "bank_transfer") and amount > 0
+            )
         if is_income:
             amount = abs(amount)
         else:
@@ -804,16 +815,43 @@ class VisionReceiptExtractor:
     def extract_from_pdf(self, data: bytes, filename: str = "statement.pdf") -> dict[str, Any]:
         extracted_text = extract_pdf_text(data)
         if len(extracted_text) >= 80:
-            raw_reply = self._call_text_llm(extracted_text, filename=filename)
-            payload = _parse_extraction_json(raw_reply)
-            txns = normalize_extracted_payload(payload, fallback_filename=filename)
-            return {
-                "doc_type": payload.doc_type,
-                "source_mode": "pdf_text",
-                "transactions": txns,
-            }
+            max_chars_total = 100_000
+            chunk_size = 20_000
+            truncated = len(extracted_text) > max_chars_total
+            usable_text = extracted_text[:max_chars_total]
 
-        page_jpegs = render_pdf_pages_to_jpeg_bytes(data)
+            if len(usable_text) <= 24_000:
+                chunks = [usable_text]
+            else:
+                chunks = [
+                    usable_text[start : start + chunk_size]
+                    for start in range(0, len(usable_text), chunk_size)
+                ]
+
+            all_txns: list[dict[str, Any]] = []
+            detected_doc_type = "bank_statement"
+            for idx, chunk in enumerate(chunks, start=1):
+                chunk_name = filename if len(chunks) == 1 else f"{filename} (part {idx}/{len(chunks)})"
+                raw_reply = self._call_text_llm(chunk, filename=chunk_name)
+                payload = _parse_extraction_json(raw_reply)
+                if idx == 1 and payload.doc_type:
+                    detected_doc_type = payload.doc_type
+                all_txns.extend(normalize_extracted_payload(payload, fallback_filename=filename))
+
+            result: dict[str, Any] = {
+                "doc_type": detected_doc_type,
+                "source_mode": "pdf_text",
+                "transactions": all_txns,
+            }
+            if truncated:
+                result["truncated"] = True
+                result["warning"] = (
+                    f"Tệp PDF văn bản rất dài ({len(extracted_text):,} ký tự); "
+                    f"hệ thống đã xử lý {max_chars_total:,} ký tự đầu tiên."
+                )
+            return result
+
+        page_jpegs, total_pages = render_pdf_pages_to_jpeg_bytes(data, return_total=True)
         all_txns: list[dict[str, Any]] = []
         detected_doc_type = "bank_statement"
         use_ocr_mode = False
@@ -858,11 +896,19 @@ class VisionReceiptExtractor:
                 detected_doc_type = payload.doc_type
             all_txns.extend(normalize_extracted_payload(payload, fallback_filename=filename))
 
-        return {
+        result = {
             "doc_type": detected_doc_type,
             "source_mode": "pdf_scan_ocr_fallback" if use_ocr_mode else "pdf_scan_vision",
             "transactions": all_txns,
         }
+        if total_pages > len(page_jpegs):
+            result["truncated"] = True
+            result["pages_processed"] = len(page_jpegs)
+            result["pages_total"] = total_pages
+            result["warning"] = (
+                f"Tệp PDF có {total_pages} trang; hệ thống đã xử lý {len(page_jpegs)} trang đầu tiên."
+            )
+        return result
 
     def extract_from_file(self, filename: str, data: bytes) -> dict[str, Any]:
         if is_image_file(filename):

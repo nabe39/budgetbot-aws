@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 
 _DEFAULT_INSECURE_JWT_SECRET = "budgetbot-secure-jwt-secret-key-32bytes-auth-token"
+_GEMINI_OPENAI_COMPAT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 logger = logging.getLogger(__name__)
 
 try:
@@ -84,15 +85,33 @@ class Config:
     rag_embedding_batch_size: str = _env_any(("PFM_RAG_EMBEDDING_BATCH_SIZE", "RAG_EMBEDDING_BATCH_SIZE"), "")
 
     # Vision / Receipt & PDF extraction (OpenAI-compatible VLM: Unsloth Studio / Ollama / OpenAI / Gemini OpenAI-compat)
-    vision_llm_base_url: str = _env_any(
-        ("VISION_LLM_BASE_URL", "PFM_RAG_LLM_BASE_URL", "RAG_LLM_BASE_URL", "OPENAI_BASE_URL"),
-        "",
+    vision_llm_base_url: str = (
+        _env_any(("VISION_LLM_BASE_URL", "PFM_RAG_LLM_BASE_URL", "RAG_LLM_BASE_URL", "OPENAI_BASE_URL"), "")
+        or (
+            _GEMINI_OPENAI_COMPAT_BASE_URL
+            if (
+                not _env_any(("VISION_LLM_API_KEY", "PFM_RAG_LLM_API_KEY", "RAG_LLM_API_KEY", "OPENAI_API_KEY"), "")
+                and bool(_env_any(("GEMINI_API_KEY", "GOOGLE_API_KEY"), ""))
+            )
+            else ""
+        )
     )
     vision_llm_api_key: str = _env_any(
-        ("VISION_LLM_API_KEY", "PFM_RAG_LLM_API_KEY", "RAG_LLM_API_KEY", "OPENAI_API_KEY"),
+        ("VISION_LLM_API_KEY", "PFM_RAG_LLM_API_KEY", "RAG_LLM_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
         "",
     )
-    vision_llm_model: str = _env_any(("VISION_LLM_MODEL", "PFM_RAG_LLM_MODEL", "RAG_LLM_MODEL"), "")
+    vision_llm_model: str = (
+        _env_any(("VISION_LLM_MODEL", "PFM_RAG_LLM_MODEL", "RAG_LLM_MODEL"), "")
+        or (
+            "gemini-2.0-flash"
+            if (
+                not _env_any(("VISION_LLM_BASE_URL", "PFM_RAG_LLM_BASE_URL", "RAG_LLM_BASE_URL", "OPENAI_BASE_URL"), "")
+                and not _env_any(("VISION_LLM_API_KEY", "PFM_RAG_LLM_API_KEY", "RAG_LLM_API_KEY", "OPENAI_API_KEY"), "")
+                and bool(_env_any(("GEMINI_API_KEY", "GOOGLE_API_KEY"), ""))
+            )
+            else ""
+        )
+    )
     vision_image_max_dim: int = int(_env("VISION_IMAGE_MAX_DIM", "1600"))
     vision_max_pdf_pages: int = int(_env("VISION_MAX_PDF_PAGES", "8"))
     vision_timeout_seconds: float = float(_env("VISION_TIMEOUT_SECONDS", "120"))
@@ -102,6 +121,11 @@ class Config:
 config = Config()
 
 if config.jwt_secret == _DEFAULT_INSECURE_JWT_SECRET or len(config.jwt_secret) < 32:
+    _app_env = os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "")).strip().lower()
+    if _app_env in ("prod", "production"):
+        raise RuntimeError(
+            "JWT_SECRET must be a strong random secret (>=32 chars) in production."
+        )
     logger.warning(
         "SECURITY WARNING: JWT_SECRET is using an insecure default or is shorter than 32 characters. "
         "Set a strong random JWT_SECRET in your .env before deploying."
