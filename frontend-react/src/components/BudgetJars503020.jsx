@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { formatCurrency } from '../utils/format';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import './BudgetJars503020.css';
 
@@ -10,9 +11,9 @@ const DEFAULT_RATIOS = { needs: 50, wants: 30, savings: 20 };
 const NEEDS_CATEGORIES = ['Food', 'Utilities', 'Transport', 'Health'];
 const WANTS_CATEGORIES = ['Shopping', 'Entertainment', 'Subscriptions', 'Transfer', 'Other'];
 
-function loadSavedRatios() {
+function loadSavedRatios(storageKey = STORAGE_KEY) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return DEFAULT_RATIOS;
     const parsed = JSON.parse(raw);
     const n = Number(parsed?.needs);
@@ -110,12 +111,20 @@ function GlassJarSVG({ idSuffix, fillPercent, centerText, isCenterLabel, fillCol
 }
 
 export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
+  const { user } = useAuth();
   const { language, getCategoryName } = useLanguage();
   const navigate = useNavigate();
 
-  const [ratios, setRatios] = useState(loadSavedRatios);
+  const storageKey = user?.user_id ? `${STORAGE_KEY}_${user.user_id}` : STORAGE_KEY;
+  const [ratios, setRatios] = useState(() => loadSavedRatios(storageKey));
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(ratios);
+
+  useEffect(() => {
+    const next = loadSavedRatios(storageKey);
+    setRatios(next);
+    setDraft(next);
+  }, [storageKey]);
 
   const metrics = useMemo(() => {
     const byCat = summaryData?.by_category || {};
@@ -131,12 +140,21 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
         .filter((v) => v.total < 0)
         .reduce((s, v) => s + Math.abs(v.total), 0);
 
+    const expenseMap = {};
+    if (Array.isArray(summaryData?.spending_allocation)) {
+      summaryData.spending_allocation.forEach((item) => {
+        if (item.category !== 'Income' && Number(item.amount) > 0) {
+          expenseMap[item.category] = Number(item.amount);
+        }
+      });
+    } else {
+      Object.entries(byCat).forEach(([cat, entry]) => {
+        if (entry && entry.total < 0) expenseMap[cat] = Math.abs(entry.total);
+      });
+    }
+
     const sumCategories = (catList) =>
-      catList.reduce((acc, cat) => {
-        const entry = byCat[cat];
-        if (entry && entry.total < 0) return acc + Math.abs(entry.total);
-        return acc;
-      }, 0);
+      catList.reduce((acc, cat) => acc + (expenseMap[cat] || 0), 0);
 
     return {
       totalIncome,
@@ -162,7 +180,7 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
     };
     setRatios(clean);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+      localStorage.setItem(storageKey, JSON.stringify(clean));
     } catch {
       // Ignore storage error
     }

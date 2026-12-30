@@ -3,19 +3,15 @@ import sqlite3
 from pathlib import Path
 
 from src.config import config
+from src.adapters.pg_pool import borrow_postgres_conn
 
 
 def _use_postgres() -> bool:
     return config.userstore_backend == "postgres"
 
 
-def _get_postgres_conn():
-    import psycopg2
-    if not config.userstore_postgres_url:
-        raise ValueError("USERSTORE_POSTGRES_URL must be set for Postgres backend")
-    conn = psycopg2.connect(config.userstore_postgres_url)
-    conn.autocommit = True
-    return conn
+def _postgres_conn():
+    return borrow_postgres_conn(config.userstore_postgres_url)
 
 
 def _get_sqlite_conn():
@@ -28,7 +24,7 @@ def _get_sqlite_conn():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT NOT NULL,
             category TEXT NOT NULL,
-            amount REAL NOT NULL,
+            amount REAL NOT NULL CHECK (amount > 0),
             month TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -46,14 +42,11 @@ def _get_sqlite_conn():
 def get_caps(user_id: str) -> dict:
     """Get active budget caps for a user."""
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT category, amount FROM budget_caps WHERE user_id = %s;", (user_id,))
                 rows = cur.fetchall()
             return {r[0]: float(r[1]) for r in rows}
-        finally:
-            conn.close()
 
     # SQLite
     conn = _get_sqlite_conn()
@@ -66,9 +59,11 @@ def get_caps(user_id: str) -> dict:
 
 def set_cap(user_id: str, category: str, amount: float) -> dict:
     """Set or update a budget cap for a category."""
+    numeric_amount = float(amount)
+    if numeric_amount <= 0:
+        raise ValueError("Budget cap amount must be greater than 0")
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -77,11 +72,9 @@ def set_cap(user_id: str, category: str, amount: float) -> dict:
                     ON CONFLICT (user_id, category)
                     DO UPDATE SET amount = EXCLUDED.amount, updated_at = NOW();
                     """,
-                    (user_id, category, float(amount)),
+                    (user_id, category, numeric_amount),
                 )
-            return get_caps(user_id)
-        finally:
-            conn.close()
+        return get_caps(user_id)
 
     conn = _get_sqlite_conn()
     try:
@@ -92,7 +85,7 @@ def set_cap(user_id: str, category: str, amount: float) -> dict:
             ON CONFLICT(user_id, category)
             DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP;
             """,
-            (user_id, category, float(amount)),
+            (user_id, category, numeric_amount),
         )
         conn.commit()
     finally:
@@ -103,13 +96,10 @@ def set_cap(user_id: str, category: str, amount: float) -> dict:
 def delete_cap(user_id: str, category: str) -> dict:
     """Delete a budget cap for a category."""
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM budget_caps WHERE user_id = %s AND category = %s;", (user_id, category))
-            return get_caps(user_id)
-        finally:
-            conn.close()
+        return get_caps(user_id)
 
     conn = _get_sqlite_conn()
     try:

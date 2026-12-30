@@ -6,19 +6,19 @@ from pathlib import Path
 from typing import Optional
 
 from src.config import config
+from src.adapters.pg_pool import borrow_postgres_conn
+
+
+class UsernameTakenError(ValueError):
+    """Raised when attempting to register a username that already exists."""
 
 
 def _use_postgres() -> bool:
     return config.userstore_backend == "postgres"
 
 
-def _get_postgres_conn():
-    import psycopg2
-    if not config.userstore_postgres_url:
-        raise ValueError("USERSTORE_POSTGRES_URL must be set for Postgres backend")
-    conn = psycopg2.connect(config.userstore_postgres_url)
-    conn.autocommit = True
-    return conn
+def _postgres_conn():
+    return borrow_postgres_conn(config.userstore_postgres_url)
 
 
 def _get_sqlite_conn():
@@ -52,11 +52,10 @@ def _get_sqlite_conn():
 def get_user_by_username(username: str) -> Optional[dict]:
     """Find user record by username."""
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, username, full_name, password_hash, created_at FROM users WHERE username = %s;",
+                    "SELECT id, username, full_name, password_hash, created_at, is_active FROM users WHERE username = %s;",
                     (username,),
                 )
                 row = cur.fetchone()
@@ -70,15 +69,14 @@ def get_user_by_username(username: str) -> Optional[dict]:
                     "full_name": row[2],
                     "password_hash": row[3],
                     "created_at": str(row[4]),
+                    "is_active": bool(row[5]) if row[5] is not None else True,
                 }
-        finally:
-            conn.close()
 
     # SQLite fallback
     conn = _get_sqlite_conn()
     try:
         cur = conn.execute(
-            "SELECT id, username, full_name, password_hash, created_at FROM users WHERE username = ?",
+            "SELECT id, username, full_name, password_hash, created_at, is_active FROM users WHERE username = ?",
             (username,),
         )
         row = cur.fetchone()
@@ -94,17 +92,17 @@ def get_user_by_username(username: str) -> Optional[dict]:
         "full_name": row[2],
         "password_hash": row[3],
         "created_at": str(row[4]),
+        "is_active": bool(row[5]) if row[5] is not None else True,
     }
 
 
 def get_user_by_id(user_id: str) -> Optional[dict]:
     """Find user record by primary key id."""
     if _use_postgres():
-        conn = _get_postgres_conn()
-        try:
+        with _postgres_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, username, full_name, password_hash, created_at FROM users WHERE id = %s;",
+                    "SELECT id, username, full_name, password_hash, created_at, is_active FROM users WHERE id = %s;",
                     (user_id,),
                 )
                 row = cur.fetchone()
@@ -118,15 +116,14 @@ def get_user_by_id(user_id: str) -> Optional[dict]:
                     "full_name": row[2],
                     "password_hash": row[3],
                     "created_at": str(row[4]),
+                    "is_active": bool(row[5]) if row[5] is not None else True,
                 }
-        finally:
-            conn.close()
 
     # SQLite fallback
     conn = _get_sqlite_conn()
     try:
         cur = conn.execute(
-            "SELECT id, username, full_name, password_hash, created_at FROM users WHERE id = ?",
+            "SELECT id, username, full_name, password_hash, created_at, is_active FROM users WHERE id = ?",
             (user_id,),
         )
         row = cur.fetchone()
@@ -142,24 +139,27 @@ def get_user_by_id(user_id: str) -> Optional[dict]:
         "full_name": row[2],
         "password_hash": row[3],
         "created_at": str(row[4]),
+        "is_active": bool(row[5]) if row[5] is not None else True,
     }
 
 
 def create_user(user_id: str, username: str, full_name: str, password_hash: str) -> dict:
-    """Insert a new user record. Raises ValueError if username already exists."""
+    """Insert a new user record. Raises UsernameTakenError if username already exists."""
     if get_user_by_username(username):
-        raise ValueError("Username already taken")
+        raise UsernameTakenError("Username already taken")
 
     if _use_postgres():
-        conn = _get_postgres_conn()
+        import psycopg2
+
         try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO users (id, username, full_name, password_hash) VALUES (%s, %s, %s, %s);",
-                    (user_id, username, full_name, password_hash),
-                )
-        finally:
-            conn.close()
+            with _postgres_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO users (id, username, full_name, password_hash) VALUES (%s, %s, %s, %s);",
+                        (user_id, username, full_name, password_hash),
+                    )
+        except psycopg2.IntegrityError as exc:
+            raise UsernameTakenError("Username already taken") from exc
     else:
         conn = _get_sqlite_conn()
         try:
@@ -168,6 +168,8 @@ def create_user(user_id: str, username: str, full_name: str, password_hash: str)
                 (user_id, username, full_name, password_hash),
             )
             conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise UsernameTakenError("Username already taken") from exc
         finally:
             conn.close()
 

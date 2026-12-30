@@ -135,7 +135,7 @@ class LocalAI:
         # Fallback to trained NLP Machine Learning predictor
         try:
             from src.nlp.predictor import predict_transaction
-            pred = predict_transaction(description, amount=amount)
+            pred = predict_transaction(description, amount=amount, allow_llm_fallback=True)
             return {
                 "category": pred["category"],
                 "confidence": pred["confidence_level"],
@@ -166,66 +166,116 @@ class LocalAI:
             from src.adapters import caps as caps_store
             from src import advisor
 
+            is_en = "respond in english" in msg
             caps = caps_store.get_caps(user_id)
             forecast = advisor.build_forecast(user_id=user_id, userstore=userstore, caps=caps)
             insights = []
 
             def _fmt(val: float) -> str:
-                return f"{abs(val):,.0f}".replace(",", ".") + "đ"
+                return f"{abs(val):,.0f}".replace(",", ".") + (" VND" if is_en else "đ")
 
             if forecast["current_income"] > 0:
                 if forecast["projected_net"] >= 0:
-                    insights.append({
-                        "title": "Dự báo cuối tháng khả quan",
-                        "description": f"Với tốc độ chi {_fmt(forecast['daily_burn_rate'])}/ngày, cuối tháng bạn dự kiến còn dư khoảng {_fmt(forecast['projected_net'])} từ thu nhập {_fmt(forecast['current_income'])}.",
-                        "type": "positive",
-                        "actionable_steps": ["Trích ngay khoản dư dự kiến vào mục tiêu tiết kiệm khi nhận lương."],
-                    })
+                    if is_en:
+                        insights.append({
+                            "title": "Positive month-end forecast",
+                            "description": f"At your burn rate of {_fmt(forecast['daily_burn_rate'])}/day, you are projected to finish the month with a surplus of {_fmt(forecast['projected_net'])} from {_fmt(forecast['current_income'])} income.",
+                            "type": "positive",
+                            "actionable_steps": ["Move your projected surplus straight into a savings goal when income arrives."],
+                        })
+                    else:
+                        insights.append({
+                            "title": "Dự báo cuối tháng khả quan",
+                            "description": f"Với tốc độ chi {_fmt(forecast['daily_burn_rate'])}/ngày, cuối tháng bạn dự kiến còn dư khoảng {_fmt(forecast['projected_net'])} từ thu nhập {_fmt(forecast['current_income'])}.",
+                            "type": "positive",
+                            "actionable_steps": ["Trích ngay khoản dư dự kiến vào mục tiêu tiết kiệm khi nhận lương."],
+                        })
                 else:
-                    insights.append({
-                        "title": "Cảnh báo thâm hụt cuối tháng",
-                        "description": f"Dự kiến tổng chi cuối tháng đạt {_fmt(forecast['projected_expense'])}, vượt thu nhập {_fmt(forecast['current_income'])} khoảng {_fmt(abs(forecast['projected_net']))}.",
-                        "type": "warning",
-                        "actionable_steps": [
-                            "Giảm ngay các khoản mua sắm và giải trí không thiết yếu trong những ngày còn lại.",
-                            "Kiểm tra bảng dự báo hạn mức để giữ mức chi tối đa mỗi ngày.",
-                        ],
-                    })
+                    if is_en:
+                        insights.append({
+                            "title": "Month-end deficit warning",
+                            "description": f"Projected month-end expenses reach {_fmt(forecast['projected_expense'])}, exceeding your {_fmt(forecast['current_income'])} income by {_fmt(abs(forecast['projected_net']))}.",
+                            "type": "warning",
+                            "actionable_steps": [
+                                "Trim non-essential shopping and entertainment for the rest of the month.",
+                                "Check the cap forecast table to stick to a safe daily spending allowance.",
+                            ],
+                        })
+                    else:
+                        insights.append({
+                            "title": "Cảnh báo thâm hụt cuối tháng",
+                            "description": f"Dự kiến tổng chi cuối tháng đạt {_fmt(forecast['projected_expense'])}, vượt thu nhập {_fmt(forecast['current_income'])} khoảng {_fmt(abs(forecast['projected_net']))}.",
+                            "type": "warning",
+                            "actionable_steps": [
+                                "Giảm ngay các khoản mua sắm và giải trí không thiết yếu trong những ngày còn lại.",
+                                "Kiểm tra bảng dự báo hạn mức để giữ mức chi tối đa mỗi ngày.",
+                            ],
+                        })
 
             risk_caps = [c for c in forecast["cap_forecasts"] if c["status"] in ("exceeded", "at_risk")]
             if risk_caps:
                 top_risk = risk_caps[0]
-                insights.append({
-                    "title": f"Nguy cơ vượt hạn mức {top_risk['category']}",
-                    "description": f"Danh mục {top_risk['category']} đã chi {_fmt(top_risk['spent'])} / hạn mức {_fmt(top_risk['cap'])}, dự báo cuối tháng đạt {_fmt(top_risk['projected_spend'])}.",
-                    "type": "warning",
-                    "actionable_steps": [
-                        f"Giới hạn chi tiêu {top_risk['category']} tối đa {_fmt(top_risk['safe_daily_allowance'])}/ngày từ nay đến cuối tháng."
-                    ],
-                })
+                if is_en:
+                    insights.append({
+                        "title": f"Risk of exceeding {top_risk['category']} cap",
+                        "description": f"{top_risk['category']} has spent {_fmt(top_risk['spent'])} / {_fmt(top_risk['cap'])} cap, projected to reach {_fmt(top_risk['projected_spend'])} by month end.",
+                        "type": "warning",
+                        "actionable_steps": [
+                            f"Limit {top_risk['category']} spending to {_fmt(top_risk['safe_daily_allowance'])}/day for the rest of the month."
+                        ],
+                    })
+                else:
+                    insights.append({
+                        "title": f"Nguy cơ vượt hạn mức {top_risk['category']}",
+                        "description": f"Danh mục {top_risk['category']} đã chi {_fmt(top_risk['spent'])} / hạn mức {_fmt(top_risk['cap'])}, dự báo cuối tháng đạt {_fmt(top_risk['projected_spend'])}.",
+                        "type": "warning",
+                        "actionable_steps": [
+                            f"Giới hạn chi tiêu {top_risk['category']} tối đa {_fmt(top_risk['safe_daily_allowance'])}/ngày từ nay đến cuối tháng."
+                        ],
+                    })
 
             if forecast["recurring_leaks"]:
                 leak = forecast["recurring_leaks"][0]
-                insights.append({
-                    "title": f"Phát hiện khoản chi lặp lại: {leak['pattern']}",
-                    "description": f"Bạn đã chi {leak['count']} lần trong tháng này với tổng {_fmt(leak['total_amount'])} (~{_fmt(leak['annualized_impact'])}/năm).",
-                    "type": "neutral",
-                    "actionable_steps": [f"Rà soát lại tần suất chi cho '{leak['pattern']}' để cắt giảm 20-30%."],
-                })
+                if is_en:
+                    insights.append({
+                        "title": f"Recurring leak detected: {leak['pattern']}",
+                        "description": f"You spent {leak['count']} times this month totaling {_fmt(leak['total_amount'])} (~{_fmt(leak['annualized_impact'])}/year).",
+                        "type": "neutral",
+                        "actionable_steps": [f"Review how often you spend on '{leak['pattern']}' and aim to cut 20-30%."],
+                    })
+                else:
+                    insights.append({
+                        "title": f"Phát hiện khoản chi lặp lại: {leak['pattern']}",
+                        "description": f"Bạn đã chi {leak['count']} lần trong tháng này với tổng {_fmt(leak['total_amount'])} (~{_fmt(leak['annualized_impact'])}/năm).",
+                        "type": "neutral",
+                        "actionable_steps": [f"Rà soát lại tần suất chi cho '{leak['pattern']}' để cắt giảm 20-30%."],
+                    })
 
             if not insights:
-                insights.append({
-                    "title": "Sẵn sàng theo dõi tài chính",
-                    "description": "Hãy thêm giao dịch hoặc nhập sao kê tháng này để cố vấn phân tích sâu hơn tốc độ chi và gợi ý hạn mức.",
-                    "type": "neutral",
-                    "actionable_steps": ["Thiết lập hạn mức cho Food và Shopping ở tab Hạn mức & Cảnh báo."],
-                })
+                if is_en:
+                    insights.append({
+                        "title": "Ready to track your finances",
+                        "description": "Add transactions or import a statement this month so the coach can analyze your burn rate and suggest caps.",
+                        "type": "neutral",
+                        "actionable_steps": ["Set monthly caps for Food and Shopping under Caps & Alerts."],
+                    })
+                else:
+                    insights.append({
+                        "title": "Sẵn sàng theo dõi tài chính",
+                        "description": "Hãy thêm giao dịch hoặc nhập sao kê tháng này để cố vấn phân tích sâu hơn tốc độ chi và gợi ý hạn mức.",
+                        "type": "neutral",
+                        "actionable_steps": ["Thiết lập hạn mức cho Food và Shopping ở tab Hạn mức & Cảnh báo."],
+                    })
 
             suggested_caps = [
                 {
                     "category": item["category"],
                     "suggested_cap": item["suggested_cap"],
-                    "reason": f"Đã chi {_fmt(item['spent'])} (dự kiến {_fmt(item['projected_spend'])} cuối tháng) nhưng chưa đặt hạn mức.",
+                    "reason": (
+                        f"Spent {_fmt(item['spent'])} (projected {_fmt(item['projected_spend'])} by month end) with no cap set yet."
+                        if is_en
+                        else f"Đã chi {_fmt(item['spent'])} (dự kiến {_fmt(item['projected_spend'])} cuối tháng) nhưng chưa đặt hạn mức."
+                    ),
                 }
                 for item in forecast["uncapped_top_categories"]
             ]
@@ -272,16 +322,17 @@ class LocalAI:
         income_keywords = (
             "income",
             "thu nhập",
+            "thu nhap",
             "doanh thu",
             "lương",
+            "luong",
             "salary",
-            "nhập",
         )
 
         def _extract_category() -> str | None:
             category_map = [
                 ("Food", ("ăn uống", "an uong", "food", "ăn", "uong", "thực phẩm")),
-                ("Transport", ("di chuyển", "transport", "xe", "grab", "taxi", "bus", "metro")),
+                ("Transport", ("di chuyển", "transport", "xe", "xăng", "xang", "grab", "taxi", "bus", "metro")),
                 ("Shopping", ("mua sắm", "shopping", "shop", "shopee", "lazada", "tiki")),
                 ("Utilities", ("hóa đơn", "utilities", "điện", "nước", "internet", "evn", "fpt", "vnpt")),
                 ("Entertainment", ("giải trí", "entertainment", "movie", "cinema", "game", "concert")),
@@ -289,11 +340,11 @@ class LocalAI:
                 ("Subscriptions", ("subscription", "gói", "đăng ký", "netflix", "spotify", "chatgpt")),
             ]
             for category, keywords in category_map:
-                if any(keyword in msg for keyword in keywords):
+                if any(self._keyword_matches(keyword, msg) for keyword in keywords):
                     return category
             return None
 
-        if any(keyword in msg for keyword in income_keywords):
+        if any(self._keyword_matches(keyword, msg) for keyword in income_keywords):
             summary = userstore.summary(user_id, month=month)
             if not summary:
                 return "Bạn chưa có giao dịch nào được lưu trữ. Hãy tải sao kê hoặc thêm giao dịch trước nhé!"
@@ -308,7 +359,7 @@ class LocalAI:
                 f"- **Tổng thu:** `+{formatted_income}đ`\n"
             )
             
-        if any(keyword in msg for keyword in expense_keywords):
+        if any(self._keyword_matches(keyword, msg) for keyword in expense_keywords):
             summary = userstore.summary(user_id, month=month)
             if not summary:
                 return "Bạn chưa có giao dịch nào được lưu trữ. Hãy tải sao kê hoặc thêm giao dịch trước nhé!"
@@ -369,7 +420,7 @@ class LocalAI:
             return "Xin chào! Mình là BudgetBot AI 🤖. Mình có thể giúp bạn xem thống kê chi tiêu nhanh chóng. Bạn muốn hỏi gì nào?"
             
         else:
-            return f"**LocalAI** chỉ hỗ trợ một số câu lệnh cơ bản. Bạn vừa hỏi: '{message}'. Để trò chuyện phức tạp hơn, tài khoản AWS của bạn cần được mở giới hạn (Quota) trên Bedrock."
+            return f"**LocalAI** chỉ hỗ trợ một số câu lệnh cơ bản. Bạn vừa hỏi: '{message}'. Hãy bật RAG_ENABLED=true và cấu hình PFM_RAG_LLM_* trong .env để hỏi đáp phân tích chuyên sâu."
 
 
 class NLPAI:
@@ -385,7 +436,7 @@ class NLPAI:
         self._chat_fallback = LocalAI()
 
     def categorize(self, description: str, amount: float = 0.0, date: str = "") -> dict:
-        pred = self._predict_fn(description, amount=amount)
+        pred = self._predict_fn(description, amount=amount, allow_llm_fallback=True)
         return {
             "category": pred["category"],
             "confidence": pred["confidence_level"],  # "high" | "medium" | "low"

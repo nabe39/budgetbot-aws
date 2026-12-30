@@ -1,0 +1,63 @@
+description,category,source
+Dung tra no,Income,db_override
+uong tra xanh,Food,db_override
+duoc cho tien,Income,db_override
+chup hinh photobooth,Entertainment,db_override
+tang banh my,Shopping,db_override
+uong cf,Food,db_override
+An xoi,Food,db_confirmed
+tang son ysl,Shopping,db_confirmed
+tang hoa,Shopping,curated
+tang hoa cho ban gai,Shopping,curated
+tang hoa sinh nhat,Shopping,curated
+tang son,Shopping,curated
+tang nuoc hoa,Shopping,curated
+tang ao,Shopping,curated
+tang qua sinh nhat,Shopping,curated
+mua son,Shopping,curated
+mua my pham,Shopping,curated
+mua nuoc hoa,Shopping,curated
+mua tui xach,Shopping,curated
+mua dong ho,Shopping,curated
+mung cuoi ban,Shopping,curated
+an vat buoi chieu,Food,curated
+uong sinh to bo,Food,curated
+tra dao cam sa,Food,curated
+banh trang tron,Food,curated
+an com tam suon,Food,curated
+di bida cung ban,Entertainment,curated
+di bowling cuoi tuan,Entertainment,curated
+di karaoke cung nhom,Entertainment,curated
+du lich da lat,Entertainment,curated
+gui xe may,Transport,curated
+do xang xe may,Transport,curated
+thay nhot xe may,Transport,curated
+rua xe may,Transport,curated
+ve xe khach lien tinh,Transport,curated
+kham rang nha khoa,Health,curated
+mua vitamin c,Health,curated
+do huyet ap tai phong kham,Health,curated
+kham mat cat kinh can,Health,curated
+dong tien phong tro,Utilities,curated
+tien dien sinh hoat,Utilities,curated
+tien nuoc sinh hoat,Utilities,curated
+cuoc mang internet fpt,Utilities,curated
+nap tien dien thoai viettel,Utilities,curated
+gia han chatgpt plus,Subscriptions,curated
+gia han icloud dung luong,Subscriptions,curated
+dang ky spotify premium,Subscriptions,curated
+mua youtube premium,Subscriptions,curated
+gia han github copilot,Subscriptions,curated
+duoc tang tien,Income,curated
+bo me cho tien,Income,curated
+nhan li xi tet,Income,curated
+ban tra no cho minh,Income,curated
+nap vi momo,Transfer,curated
+rut vi zalopay,Transfer,curated
+gui tiet kiem ngan hang,Transfer,curated
+cho ban vay tien,Transfer,curated
+tra no ngan hang,Transfer,curated
+phi thuong nien the ngan hang,Other,curated
+phi sms banking hang thang,Other,curated
+rut tien mat atm,Other,curated
+quyen gop tu thien,Other,curated

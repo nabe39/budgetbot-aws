@@ -31,6 +31,7 @@ from pfm_rag.normalizer import VietnameseNormalizer
 from src import advisor
 from src.adapters import caps as caps_store
 from src.adapters import goals as goals_store
+from src.adapters.statement_parser import parse_vietnamese_amount
 from src.config import config
 from src.rag.db_adapter import BudgetBotDatabaseAdapter, canonicalize_category, parse_txn_date
 
@@ -73,8 +74,8 @@ class SuggestedCapModel(BaseModel):
     @classmethod
     def _normalize_cap_amount(cls, v: Any) -> float:
         if isinstance(v, str):
-            digits = re.sub(r"[^\d.]", "", v.replace(",", ""))
-            return float(digits) if digits else 0.0
+            parsed = parse_vietnamese_amount(v)
+            return abs(float(parsed)) if parsed is not None else 0.0
         return float(v)
 
 
@@ -597,18 +598,66 @@ class BudgetBotRAGService:
         prev_totals: Dict[str, float],
         current_month_str: str,
         prev_month_str: str,
+        lang: str = "vi",
+        curr_income: Optional[float] = None,
+        forecast: Optional[Dict[str, Any]] = None,
+        goals: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
+        is_en = str(lang or "vi").strip().lower().startswith("en")
         anomalies = self.get_anomalies(user_id, period=current_month_str)
         active_caps = self._safe_get_caps(user_id)
 
+        if forecast is None or goals is None:
+            ctx = self._safe_get_advisor_context(user_id, month=current_month_str)
+            if forecast is None:
+                forecast = ctx.get("forecast") or {}
+            if goals is None:
+                goals = ctx.get("goals") or []
+
+        eff_income = (
+            float(curr_income)
+            if curr_income is not None
+            else float((forecast or {}).get("current_income", 0.0) or 0.0)
+        )
+        proj_expense = float((forecast or {}).get("projected_expense", 0.0) or 0.0)
+        proj_net = float((forecast or {}).get("projected_net", eff_income - proj_expense) or 0.0)
+        cap_risks = [
+            c for c in ((forecast or {}).get("cap_forecasts") or [])
+            if c.get("status") in ("exceeded", "at_risk", "warning")
+        ]
+        recurring_leaks = ((forecast or {}).get("recurring_leaks") or [])[:3]
+        active_goals = (goals or [])[:3]
+
         if not self.engine.is_using_mock_llm:
-            anomaly_lines = [a["message"] for a in anomalies[:3]]
+            anomaly_lines: List[str] = []
+            seen_anom_descs: Set[str] = set()
+            for a in anomalies[:3]:
+                msg = str(a.get("message") or "").strip()
+                if msg and msg not in seen_anom_descs:
+                    anomaly_lines.append(msg)
+                    seen_anom_descs.add(msg)
+            for a in ((forecast or {}).get("anomalies") or [])[:3]:
+                desc = str(a.get("description") or "").strip()
+                cat = str(a.get("category") or "").strip()
+                amt = float(a.get("amount", 0.0) or 0.0)
+                line = f"{desc} ({cat}: {format_currency_vn(amt)})" if desc else ""
+                if line and not any(desc.lower() in existing.lower() for existing in anomaly_lines):
+                    anomaly_lines.append(line)
+
             prompt = (
                 "Analyze the user's financial data and return personalized insights and budget cap suggestions.\n"
                 f"Previous Month ({prev_month_str}) Expenses (VND): {json.dumps(prev_totals, ensure_ascii=False)}\n"
+                f"Current Month ({current_month_str}) Income (VND): {round(eff_income, 2)}\n"
                 f"Current Month ({current_month_str}) Expenses (VND): {json.dumps(curr_totals, ensure_ascii=False)}\n"
+                f"Projected End-of-Month Expense (VND): {round(proj_expense, 2)}, Projected Net (VND): {round(proj_net, 2)}\n"
                 f"Active Budget Caps (VND): {json.dumps(active_caps, ensure_ascii=False)}\n"
-                f"Statistical Anomalies: {json.dumps(anomaly_lines, ensure_ascii=False)}\n\n"
+                f"At-Risk/Exceeded Caps: {json.dumps(cap_risks, ensure_ascii=False)}\n"
+                f"Recurring Spending Leaks: {json.dumps(recurring_leaks, ensure_ascii=False)}\n"
+                f"Active Savings Goals: {json.dumps(active_goals, ensure_ascii=False)}\n"
+                f"Statistical Anomalies (excluding Transfer): {json.dumps(anomaly_lines, ensure_ascii=False)}\n\n"
+                "Guidelines:\n"
+                "- Reference the user's actual income, projected end-of-month surplus/deficit, recurring leaks, or savings goals when relevant.\n"
+                "- Do NOT suggest a new budget cap for a category already listed in Active Budget Caps unless raising/lowering it is clearly justified.\n\n"
                 "Respond STRICTLY with raw JSON (no markdown code fences, no prose). Schema:\n"
                 "{\n"
                 '  "insights": [\n'
@@ -619,9 +668,14 @@ class BudgetBotRAGService:
                 "  ]\n"
                 "}"
             )
+            system_lang = (
+                "Use English for all user-facing strings while keeping category keys in PascalCase."
+                if is_en
+                else "Use Vietnamese for user-facing strings while keeping category keys in PascalCase."
+            )
             system_prompt = (
                 "You are BudgetBot Financial Coach. Output ONLY valid JSON matching the exact schema. "
-                "Use Vietnamese for user-facing strings while keeping category keys in PascalCase."
+                f"{system_lang}"
             )
             try:
                 if isinstance(self.engine.llm, LangChainLLMProvider):
@@ -649,6 +703,10 @@ class BudgetBotRAGService:
             prev_month_str=prev_month_str,
             anomalies=anomalies,
             active_caps=active_caps,
+            lang=lang,
+            curr_income=eff_income,
+            forecast=forecast,
+            goals=active_goals,
         )
 
     @staticmethod
@@ -680,97 +738,255 @@ class BudgetBotRAGService:
         prev_month_str: str,
         anomalies: List[Dict[str, Any]],
         active_caps: Dict[str, float],
+        lang: str = "vi",
+        curr_income: Optional[float] = None,
+        forecast: Optional[Dict[str, Any]] = None,
+        goals: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
+        is_en = str(lang or "vi").strip().lower().startswith("en")
         insights: List[Dict[str, Any]] = []
         suggested_caps: List[Dict[str, Any]] = []
 
         curr_sum = sum(curr_totals.values())
         prev_sum = sum(prev_totals.values())
+        eff_income = (
+            float(curr_income)
+            if curr_income is not None
+            else float((forecast or {}).get("current_income", 0.0) or 0.0)
+        )
+        proj_expense = float((forecast or {}).get("projected_expense", curr_sum) or 0.0)
+        proj_net = float((forecast or {}).get("projected_net", eff_income - proj_expense) or 0.0)
+        recurring_leaks = (forecast or {}).get("recurring_leaks") or []
 
-        if curr_totals:
-            top_cat, top_val = max(curr_totals.items(), key=lambda x: x[1])
-            insights.append(
-                {
-                    "title": f"Danh mục chi lớn nhất: {top_cat}",
-                    "description": (
-                        f"Trong tháng {current_month_str}, bạn chi nhiều nhất cho {top_cat} "
-                        f"({format_currency_vn(top_val)} trên tổng chi {format_currency_vn(curr_sum)})."
-                    ),
-                    "type": "neutral",
-                    "actionable_steps": [
-                        f"Rà soát các giao dịch thuộc nhóm {top_cat} để tối ưu khoản chi lớn."
-                    ],
-                }
-            )
-        else:
-            insights.append(
-                {
-                    "title": "Chưa có dữ liệu chi tiêu tháng này",
-                    "description": f"Chưa ghi nhận khoản chi nào trong tháng {current_month_str}.",
-                    "type": "positive",
-                    "actionable_steps": ["Tải lên sao kê hoặc ghi chép giao dịch để AI phân tích."],
-                }
-            )
-
-        if prev_sum > 0 and curr_sum > 0:
-            diff = curr_sum - prev_sum
-            pct = (diff / prev_sum) * 100.0
-            if diff > 0:
+        if eff_income > 0 and proj_net < 0:
+            if is_en:
                 insights.append(
                     {
-                        "title": "Chi tiêu tăng so với tháng trước",
+                        "title": "Month-end deficit warning",
                         "description": (
-                            f"Tổng chi tháng {current_month_str} tăng {format_currency_vn(diff)} "
-                            f"(+{pct:.1f}%) so với tháng {prev_month_str}."
+                            f"Projected spending reaches {format_currency_vn(proj_expense)}, "
+                            f"exceeding your {format_currency_vn(eff_income)} income by {format_currency_vn(abs(proj_net))}."
                         ),
                         "type": "warning",
-                        "actionable_steps": ["Thiết lập hạn mức chi tiêu cho nhóm tăng mạnh."],
+                        "actionable_steps": [
+                            "Trim non-essential spending for the rest of the month to avoid a deficit."
+                        ],
                     }
                 )
             else:
                 insights.append(
                     {
-                        "title": "Kiểm soát chi tiêu hiệu quả",
+                        "title": "Cảnh báo thâm hụt cuối tháng",
                         "description": (
-                            f"Bạn đã giảm {format_currency_vn(abs(diff))} ({pct:.1f}%) "
-                            f"so với tháng {prev_month_str}."
+                            f"Chi tiêu dự kiến cuối tháng đạt {format_currency_vn(proj_expense)}, "
+                            f"vượt thu nhập {format_currency_vn(eff_income)} khoảng {format_currency_vn(abs(proj_net))}."
                         ),
-                        "type": "positive",
-                        "actionable_steps": ["Duy trì kỷ luật chi tiêu hiện tại."],
+                        "type": "warning",
+                        "actionable_steps": [
+                            "Cắt giảm các khoản chi không thiết yếu trong phần còn lại của tháng để tránh thâm hụt."
+                        ],
                     }
                 )
+
+        if curr_totals:
+            top_cat, top_val = max(curr_totals.items(), key=lambda x: x[1])
+            if is_en:
+                insights.append(
+                    {
+                        "title": f"Top spending category: {top_cat}",
+                        "description": (
+                            f"In {current_month_str}, you spent the most on {top_cat} "
+                            f"({format_currency_vn(top_val)} out of {format_currency_vn(curr_sum)} total spending)."
+                        ),
+                        "type": "neutral",
+                        "actionable_steps": [
+                            f"Review your {top_cat} transactions to optimize the largest expenses."
+                        ],
+                    }
+                )
+            else:
+                insights.append(
+                    {
+                        "title": f"Danh mục chi lớn nhất: {top_cat}",
+                        "description": (
+                            f"Trong tháng {current_month_str}, bạn chi nhiều nhất cho {top_cat} "
+                            f"({format_currency_vn(top_val)} trên tổng chi {format_currency_vn(curr_sum)})."
+                        ),
+                        "type": "neutral",
+                        "actionable_steps": [
+                            f"Rà soát các giao dịch thuộc nhóm {top_cat} để tối ưu khoản chi lớn."
+                        ],
+                    }
+                )
+        else:
+            if is_en:
+                insights.append(
+                    {
+                        "title": "No spending recorded this month",
+                        "description": f"No expenses have been recorded yet in {current_month_str}.",
+                        "type": "positive",
+                        "actionable_steps": ["Upload a statement or log transactions so AI can analyze them."],
+                    }
+                )
+            else:
+                insights.append(
+                    {
+                        "title": "Chưa có dữ liệu chi tiêu tháng này",
+                        "description": f"Chưa ghi nhận khoản chi nào trong tháng {current_month_str}.",
+                        "type": "positive",
+                        "actionable_steps": ["Tải lên sao kê hoặc ghi chép giao dịch để AI phân tích."],
+                    }
+                )
+
+        if prev_sum > 0 and curr_sum > 0:
+            diff = curr_sum - prev_sum
+            pct = (diff / prev_sum) * 100.0
+            if diff > 0:
+                if is_en:
+                    insights.append(
+                        {
+                            "title": "Spending increased vs. last month",
+                            "description": (
+                                f"Total spending in {current_month_str} rose by {format_currency_vn(diff)} "
+                                f"(+{pct:.1f}%) compared to {prev_month_str}."
+                            ),
+                            "type": "warning",
+                            "actionable_steps": ["Set a monthly budget cap for the fastest-growing category."],
+                        }
+                    )
+                else:
+                    insights.append(
+                        {
+                            "title": "Chi tiêu tăng so với tháng trước",
+                            "description": (
+                                f"Tổng chi tháng {current_month_str} tăng {format_currency_vn(diff)} "
+                                f"(+{pct:.1f}%) so với tháng {prev_month_str}."
+                            ),
+                            "type": "warning",
+                            "actionable_steps": ["Thiết lập hạn mức chi tiêu cho nhóm tăng mạnh."],
+                        }
+                    )
+            else:
+                if is_en:
+                    insights.append(
+                        {
+                            "title": "Strong spending discipline",
+                            "description": (
+                                f"You reduced spending by {format_currency_vn(abs(diff))} ({pct:.1f}%) "
+                                f"compared to {prev_month_str}."
+                            ),
+                            "type": "positive",
+                            "actionable_steps": ["Keep up your current spending pace."],
+                        }
+                    )
+                else:
+                    insights.append(
+                        {
+                            "title": "Kiểm soát chi tiêu hiệu quả",
+                            "description": (
+                                f"Bạn đã giảm {format_currency_vn(abs(diff))} ({pct:.1f}%) "
+                                f"so với tháng {prev_month_str}."
+                            ),
+                            "type": "positive",
+                            "actionable_steps": ["Duy trì kỷ luật chi tiêu hiện tại."],
+                        }
+                    )
 
         if anomalies:
             top_anom = anomalies[0]
-            insights.append(
-                {
-                    "title": "Phát hiện khoản chi bất thường",
-                    "description": top_anom["message"],
-                    "type": "warning",
-                    "actionable_steps": ["Kiểm tra lại xem đây là chi tiêu phát sinh một lần hay định kỳ."],
-                }
-            )
+            if is_en:
+                anom_desc = (
+                    f"'{top_anom['description']}' ({format_currency_vn(abs(float(top_anom['amount'])))} on "
+                    f"{top_anom['date']}) is well above your {top_anom['category']} average "
+                    f"({format_currency_vn(float(top_anom['category_mean']))})."
+                )
+                insights.append(
+                    {
+                        "title": "Unusual spending spike detected",
+                        "description": anom_desc,
+                        "type": "warning",
+                        "actionable_steps": ["Check whether this was a one-off purchase or a recurring expense."],
+                    }
+                )
+            else:
+                insights.append(
+                    {
+                        "title": "Phát hiện khoản chi bất thường",
+                        "description": top_anom["message"],
+                        "type": "warning",
+                        "actionable_steps": ["Kiểm tra lại xem đây là chi tiêu phát sinh một lần hay định kỳ."],
+                    }
+                )
+
+        if recurring_leaks:
+            top_leak = recurring_leaks[0]
+            leak_pat = str(top_leak.get("pattern") or "")
+            leak_cnt = int(top_leak.get("count") or 0)
+            leak_tot = float(top_leak.get("total_amount") or 0.0)
+            leak_ann = float(top_leak.get("annualized_impact") or leak_tot * 12)
+            if is_en:
+                insights.append(
+                    {
+                        "title": f"Recurring leak detected: {leak_pat}",
+                        "description": (
+                            f"You spent {leak_cnt} times this month totaling {format_currency_vn(leak_tot)} "
+                            f"(~{format_currency_vn(leak_ann)}/year)."
+                        ),
+                        "type": "neutral",
+                        "actionable_steps": [f"Review '{leak_pat}' frequency and aim to cut 20–30%."],
+                    }
+                )
+            else:
+                insights.append(
+                    {
+                        "title": f"Phát hiện khoản chi lặp lại: {leak_pat}",
+                        "description": (
+                            f"Bạn đã chi {leak_cnt} lần trong tháng này với tổng {format_currency_vn(leak_tot)} "
+                            f"(~{format_currency_vn(leak_ann)}/năm)."
+                        ),
+                        "type": "neutral",
+                        "actionable_steps": [f"Rà soát lại tần suất chi cho '{leak_pat}' để cắt giảm 20–30%."],
+                    }
+                )
 
         for cat, amt in sorted(curr_totals.items(), key=lambda x: x[1], reverse=True):
             if cat in active_caps and amt > active_caps[cat]:
-                insights.append(
-                    {
-                        "title": f"Vượt hạn mức {cat}",
-                        "description": (
-                            f"Bạn đã chi {format_currency_vn(amt)}, vượt hạn mức "
-                            f"{format_currency_vn(active_caps[cat])} đã đặt."
-                        ),
-                        "type": "warning",
-                        "actionable_steps": [f"Tạm dừng chi tiêu không thiết yếu cho {cat} trong phần còn lại của tháng."],
-                    }
-                )
+                if is_en:
+                    insights.append(
+                        {
+                            "title": f"{cat} budget cap exceeded",
+                            "description": (
+                                f"You have spent {format_currency_vn(amt)}, exceeding your "
+                                f"{format_currency_vn(active_caps[cat])} budget cap."
+                            ),
+                            "type": "warning",
+                            "actionable_steps": [f"Pause non-essential {cat} spending for the rest of the month."],
+                        }
+                    )
+                else:
+                    insights.append(
+                        {
+                            "title": f"Vượt hạn mức {cat}",
+                            "description": (
+                                f"Bạn đã chi {format_currency_vn(amt)}, vượt hạn mức "
+                                f"{format_currency_vn(active_caps[cat])} đã đặt."
+                            ),
+                            "type": "warning",
+                            "actionable_steps": [f"Tạm dừng chi tiêu không thiết yếu cho {cat} trong phần còn lại của tháng."],
+                        }
+                    )
             elif cat not in active_caps and amt > 0 and len(suggested_caps) < 3:
                 rec_cap = int(round(amt * 0.9 / 50000.0) * 50000) or int(amt)
+                reason = (
+                    f"Current spending is {format_currency_vn(amt)}; setting a {format_currency_vn(rec_cap)} cap targets 10% savings."
+                    if is_en
+                    else f"Chi tiêu hiện tại là {format_currency_vn(amt)}; đặt hạn mức {format_currency_vn(rec_cap)} giúp tiết kiệm 10%."
+                )
                 suggested_caps.append(
                     {
                         "category": cat,
                         "suggested_cap": rec_cap,
-                        "reason": f"Chi tiêu hiện tại là {format_currency_vn(amt)}; đặt hạn mức {format_currency_vn(rec_cap)} giúp tiết kiệm 10%.",
+                        "reason": reason,
                     }
                 )
 

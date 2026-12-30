@@ -110,7 +110,7 @@ export default function ReviewModal() {
   };
 
   const handleDiscard = () => {
-    Alert.alert('Xác nhận', t('review.discard_confirm'), [
+    Alert.alert(t('common.confirm'), t('review.discard_confirm'), [
       { text: t('txn.cancel'), style: 'cancel' },
       {
         text: t('review.discard_btn'),
@@ -149,7 +149,7 @@ export default function ReviewModal() {
       await api.post('/transactions/batch', { transactions: cleanTxns }, { timeout: 120000 });
       setReviewTransactions([]);
       triggerRefresh();
-      Alert.alert('Thành công', t('review.saved_success').replace('{count}', String(cleanTxns.length)));
+      Alert.alert(t('common.success'), t('review.saved_success').replace('{count}', String(cleanTxns.length)));
     } catch (err) {
       setErrorMsg(t('review.batch_failed') + (err.response?.data?.detail || err.message));
     } finally {

@@ -32,8 +32,8 @@ function Overview() {
   }, []);
 
   const previousMonthStr = useMemo(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() - 1);
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }, []);
 
@@ -43,8 +43,11 @@ function Overview() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   });
 
-  // Set of months that have data in monthly_trends
+  // Set of months that have data across all years (prefer available_months over monthly_trends)
   const availableMonthsSet = useMemo(() => {
+    if (Array.isArray(summaryData?.available_months) && summaryData.available_months.length > 0) {
+      return new Set(summaryData.available_months);
+    }
     if (!summaryData || !summaryData.monthly_trends) return new Set();
     return new Set(summaryData.monthly_trends.map(item => item.month));
   }, [summaryData]);
@@ -118,13 +121,6 @@ function Overview() {
     if (!mStr || mStr.length < 7) return mStr;
     const parts = mStr.split('-');
     return `${parts[1]}/${parts[0].slice(2)}`;
-  };
-
-  // Select month from calendar popover
-  const handleSelectCalendarMonth = (m) => {
-    const mKey = `${calendarYear}-${String(m).padStart(2, '0')}`;
-    setMonth(mKey);
-    setIsCalendarOpen(false);
   };
 
   // Custom Bar Chart Tooltip without gray hover background
@@ -226,7 +222,7 @@ function Overview() {
           <input
             type="file"
             multiple
-            accept=".csv,.txt,.xlsx,.xls,.pdf,.png,.jpg,.jpeg,.webp"
+            accept=".csv,.txt,.xlsx,.pdf,.png,.jpg,.jpeg,.webp"
             style={{ display: 'none' }}
             onChange={(e) => {
               handleUpload(e.target.files);
@@ -698,10 +694,15 @@ function Overview() {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2rem', alignItems: 'center' }}>
                     <div style={{ flex: '1 1 280px', height: '280px' }}>
                       {(() => {
-                        const data = Object.entries(summaryData.by_category)
-                          .filter(([_, v]) => v.total < 0)
-                          .map(([name, v]) => ({ name: getCategoryName(name), rawName: name, value: Math.abs(v.total) }))
-                          .sort((a, b) => b.value - a.value);
+                        const data = Array.isArray(summaryData.spending_allocation)
+                          ? summaryData.spending_allocation
+                              .filter(item => item.category !== 'Income' && Number(item.amount) > 0)
+                              .map(item => ({ name: getCategoryName(item.category), rawName: item.category, value: Number(item.amount) }))
+                              .sort((a, b) => b.value - a.value)
+                          : Object.entries(summaryData.by_category || {})
+                              .filter(([_, v]) => v.total < 0)
+                              .map(([name, v]) => ({ name: getCategoryName(name), rawName: name, value: Math.abs(v.total) }))
+                              .sort((a, b) => b.value - a.value);
 
                         const COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207', '#365314'];
 

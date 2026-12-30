@@ -72,8 +72,13 @@ export default function TransactionsScreen({ route }) {
 
   // Filters & Pagination (matching web Transactions.jsx)
   const initialPrefilter = route?.params?.prefilter || {};
-  const [periodMode, setPeriodMode] = useState(initialPrefilter.month ? 'month' : 'all'); // 'all' | 'day' | 'month' | 'year'
-  const [periodValue, setPeriodValue] = useState(initialPrefilter.month || '');
+  const [summaryMonths, setSummaryMonths] = useState([]);
+  const [periodMode, setPeriodMode] = useState(
+    initialPrefilter.month ? 'month' : initialPrefilter.year ? 'year' : 'all'
+  ); // 'all' | 'day' | 'month' | 'year'
+  const [periodValue, setPeriodValue] = useState(
+    initialPrefilter.month || initialPrefilter.year || ''
+  );
   const [searchQuery, setSearchQuery] = useState(initialPrefilter.search || '');
   const [category, setCategory] = useState(initialPrefilter.category || '');
   const [currentPage, setCurrentPage] = useState(1);
@@ -85,11 +90,16 @@ export default function TransactionsScreen({ route }) {
   const [filterCalOpen, setFilterCalOpen] = useState(false);
   const [formDateOpen, setFormDateOpen] = useState(false);
 
+  const getLocalDateString = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
   // Add / Edit modal state
   const [formVisible, setFormVisible] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [formState, setFormState] = useState({
-    date: new Date().toISOString().split('T')[0],
+    date: getLocalDateString(),
     description: '',
     amount: '',
     category: 'Food',
@@ -129,23 +139,43 @@ export default function TransactionsScreen({ route }) {
     if (pf.month) {
       setPeriodMode('month');
       setPeriodValue(pf.month);
+    } else if (pf.year) {
+      setPeriodMode('year');
+      setPeriodValue(pf.year);
     }
     if (pf.category !== undefined) setCategory(pf.category);
     if (pf.search !== undefined) setSearchQuery(pf.search);
   }, [route?.params?.prefilter]);
 
   useEffect(() => {
+    let active = true;
+    api
+      .get('/summary')
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res.data?.available_months)
+          ? res.data.available_months
+          : (res.data?.monthly_trends || []).map((item) => item.month);
+        setSummaryMonths(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [refreshTrigger]);
+
+  useEffect(() => {
     fetchTransactions();
   }, [fetchTransactions, refreshTrigger]);
 
   const availableMonthsSet = useMemo(() => {
-    const s = new Set();
+    const s = new Set(summaryMonths);
     for (const item of transactions) {
       const m = String(item.date || '').slice(0, 7);
       if (m.length === 7) s.add(m);
     }
     return s;
-  }, [transactions]);
+  }, [summaryMonths, transactions]);
 
   const filteredTransactions = useMemo(() => {
     const q = normalizeForSearch(searchQuery.trim());
@@ -200,7 +230,7 @@ export default function TransactionsScreen({ route }) {
   const openAddModal = () => {
     setEditingId(null);
     setFormState({
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateString(),
       description: '',
       amount: '',
       category: 'Food',
@@ -216,7 +246,7 @@ export default function TransactionsScreen({ route }) {
     const cat = txn.category || 'Other';
     setEditingId(txn.id);
     setFormState({
-      date: txn.date || new Date().toISOString().split('T')[0],
+      date: txn.date || getLocalDateString(),
       description: txn.description || '',
       amount: String(Math.abs(amt)),
       category: cat,
@@ -230,7 +260,7 @@ export default function TransactionsScreen({ route }) {
   const handleSaveForm = async () => {
     const num = parseFloat(formState.amount);
     if (!formState.description.trim() || Number.isNaN(num) || num <= 0) {
-      Alert.alert('Thiếu thông tin', 'Vui lòng nhập mô tả và số tiền hợp lệ.');
+      Alert.alert(t('common.missing_info'), t('txn.invalid_input'));
       return;
     }
     const cat = formState.category || 'Food';
@@ -260,24 +290,24 @@ export default function TransactionsScreen({ route }) {
       setFormVisible(false);
       fetchTransactions();
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = (txn) => {
-    Alert.alert('Xác nhận xóa', t('txn.delete_confirm'), [
+    Alert.alert(t('common.confirm_delete'), t('txn.delete_confirm'), [
       { text: t('txn.cancel'), style: 'cancel' },
       {
-        text: 'Xóa',
+        text: t('common.delete'),
         style: 'destructive',
         onPress: async () => {
           try {
             await api.delete(`/transactions/${encodeURIComponent(txn.id)}`);
             fetchTransactions();
           } catch (err) {
-            Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+            Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
           }
         },
       },
@@ -435,7 +465,7 @@ export default function TransactionsScreen({ route }) {
                   style={styles.pageSizeBtn}
                   onPress={() => setPageSizeOpen(true)}
                 >
-                  <Text style={styles.selectText}>{itemsPerPage} / trang</Text>
+                  <Text style={styles.selectText}>{itemsPerPage} {t('txn.per_page')}</Text>
                   <Ionicons name="chevron-down" size={14} color={COLORS.textMuted} />
                 </TouchableOpacity>
 
@@ -611,7 +641,7 @@ export default function TransactionsScreen({ route }) {
                     setPageSizeOpen(false);
                   }}
                 >
-                  <Text style={styles.pickerOptionText}>{size} / trang</Text>
+                  <Text style={styles.pickerOptionText}>{size} {t('txn.per_page')}</Text>
                 </TouchableOpacity>
               ))}
             </Pressable>
@@ -688,7 +718,7 @@ export default function TransactionsScreen({ route }) {
                 style={styles.modalInput}
                 value={formState.description}
                 onChangeText={(v) => setFormState((s) => ({ ...s, description: v }))}
-                placeholder="VD: Highlands Coffee"
+                placeholder={language === 'vi' ? 'VD: Highlands Coffee' : 'e.g. Highlands Coffee'}
               />
 
               <Text style={styles.inputLabel}>{t('txn.field_amount')}</Text>

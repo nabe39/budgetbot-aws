@@ -168,10 +168,12 @@ def test_empty_month_and_large_120_txn_month_edge_cases():
     # Large month (120 transactions)
     r_big = engine.ask(uid, "liệt kê tất cả giao dịch tháng 10/2026")
     assert r_big.metrics["total_transaction_count"] == 120
-    assert r_big.metrics["displayed_in_reply_count"] == 30
+    assert r_big.metrics["displayed_in_reply_count"] == 120
     assert len(r_big.evidence_transactions) == 120
-    assert "30/120" in llm.last_prompt
+    assert "120 giao dịch khớp yêu cầu" in llm.last_prompt
     assert "Tổng hợp số lượng giao dịch chi theo danh mục:" in llm.last_prompt
+    assert "### Danh sách đầy đủ 120 giao dịch" in r_big.answer
+    assert "| 120 |" in r_big.answer
 
 
 def test_faithfulness_verifier_catches_small_transaction_count_hallucination():

@@ -40,8 +40,8 @@ export default function OverviewScreen({ navigation }) {
   }, []);
 
   const previousMonthStr = useMemo(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() - 1);
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }, []);
 
@@ -58,6 +58,9 @@ export default function OverviewScreen({ navigation }) {
   const isCustomPeriod = Boolean(month) && month !== currentMonthStr && month !== previousMonthStr;
 
   const availableMonthsSet = useMemo(() => {
+    if (Array.isArray(summaryData?.available_months) && summaryData.available_months.length > 0) {
+      return new Set(summaryData.available_months);
+    }
     if (!summaryData?.monthly_trends) return new Set();
     return new Set(summaryData.monthly_trends.map((item) => item.month));
   }, [summaryData]);
@@ -132,7 +135,6 @@ export default function OverviewScreen({ navigation }) {
           'text/csv',
           'application/pdf',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'application/vnd.ms-excel',
           'image/*',
         ],
       });
@@ -280,13 +282,20 @@ export default function OverviewScreen({ navigation }) {
     };
   }
 
-  const pieData = Object.entries(byCat)
-    .filter(([cat, val]) => cat !== 'Income' && (val?.total ?? 0) < 0)
-    .sort((a, b) => Math.abs(b[1].total) - Math.abs(a[1].total))
-    .map(([cat, val], idx) => ({
-      value: Math.abs(val.total),
+  const pieData = (
+    Array.isArray(summaryData?.spending_allocation)
+      ? summaryData.spending_allocation
+          .filter((item) => item.category !== 'Income' && Number(item.amount) > 0)
+          .map((item) => ({ cat: item.category, val: Number(item.amount) }))
+      : Object.entries(byCat)
+          .filter(([cat, val]) => cat !== 'Income' && (val?.total ?? 0) < 0)
+          .map(([cat, val]) => ({ cat, val: Math.abs(val.total) }))
+  )
+    .sort((a, b) => b.val - a.val)
+    .map((entry, idx) => ({
+      value: entry.val,
       color: SYNEX_CHART_COLORS[idx % SYNEX_CHART_COLORS.length],
-      label: getCategoryName(cat),
+      label: getCategoryName(entry.cat),
     }));
 
   const barData = useMemo(() => {

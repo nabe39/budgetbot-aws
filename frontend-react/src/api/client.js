@@ -16,14 +16,18 @@ api.interceptors.request.use((cfg) => {
   return cfg;
 });
 
-// Auto-logout on 401
+// Auto-logout on 401 (skip login/register requests so wrong password errors stay visible)
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
+    const reqUrl = String(err.config?.url || '');
+    const isAuthReq = reqUrl.includes('/login') || reqUrl.includes('/register');
+    if (err.response?.status === 401 && !isAuthReq) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      window.location.href = '/login';
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(err);
   }

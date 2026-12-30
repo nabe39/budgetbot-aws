@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 
 from src.config import config
 from src.adapters import user_repository
+from src.adapters.user_repository import UsernameTakenError  # re-exported for API layer
 
 
 # =============================================================================
@@ -39,10 +40,12 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 def register_user(full_name: str, username: str, password: str) -> dict:
     """Register a new user directly in the database.
-    Raises ValueError on invalid input or if username is already taken.
+    Raises ValueError on invalid input or UsernameTakenError if username is already taken.
     """
     clean_username = username.strip().lower()
     clean_full_name = full_name.strip()
+    if not clean_full_name:
+        raise ValueError("Full name cannot be empty")
     if not clean_username:
         raise ValueError("Username cannot be empty")
     if not password or len(password) < 6:
@@ -65,6 +68,8 @@ def authenticate_user(username: str, password: str) -> Optional[dict]:
     if not user:
         return None
     if not verify_password(password, user.get("password_hash", "")):
+        return None
+    if not user.get("is_active", True):
         return None
     return user
 
@@ -116,7 +121,14 @@ def decode_token(token: str) -> dict:
 
 def login_user(username: str, password: str) -> dict:
     """Authenticate credentials and generate standard JWT access token."""
-    user = authenticate_user(username, password)
+    clean_username = username.strip().lower()
+    raw_user = user_repository.get_user_by_username(clean_username)
+    if raw_user and verify_password(password, raw_user.get("password_hash", "")):
+        if not raw_user.get("is_active", True):
+            raise HTTPException(status_code=403, detail="Account is deactivated")
+        user = raw_user
+    else:
+        user = None
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
@@ -164,4 +176,7 @@ def get_current_user(request: Request) -> str:
     user_id = payload.get("sub")
     if not user_id:
         raise HTTPException(status_code=401, detail="Token payload missing sub claim")
+    db_user = user_repository.get_user_by_id(user_id)
+    if db_user is not None and not db_user.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Account is deactivated")
     return user_id

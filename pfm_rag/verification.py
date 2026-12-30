@@ -173,13 +173,16 @@ class FaithfulnessVerifier:
         discrepancies: List[str] = []
 
         for num in extracted_numbers:
-            # Strict tolerance for small integer counts (< 100) so '41 giao dịch' vs '42' or '3' vs '47' is caught;
-            # Keep 1% / >=1.0 tolerance for monetary amounts and percentages.
+            # Strict tolerance for small integer counts (< 100) so '41 giao dịch' vs '42' or '3' vs '47' is caught.
+            # Strict <= 1.0 VND tolerance for monetary amounts (>= 1000) to prevent silent numerical hallucinations
+            # (e.g. 4.290.000 vs 4.250.000). Keep small 1% / >= 0.5 tolerance for percentages/decimals (< 1000).
             is_small_int = abs(num) < 100.0 and float(num).is_integer()
             if is_small_int:
                 is_matched = any(abs(num - fact) <= 0.5 for fact in known_facts)
+            elif abs(num) >= 1000.0:
+                is_matched = any(abs(num - fact) <= 1.0 for fact in known_facts)
             else:
-                is_matched = any(abs(num - fact) <= max(1.0, 0.01 * abs(fact)) for fact in known_facts)
+                is_matched = any(abs(num - fact) <= max(0.5, 0.01 * abs(fact)) for fact in known_facts)
             if is_matched:
                 verified_count += 1
             else:

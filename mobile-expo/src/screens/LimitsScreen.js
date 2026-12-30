@@ -15,8 +15,10 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import api from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
+import { useUpload } from '../context/UploadContext';
 import { formatCurrency } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import CalendarPickerModal from '../components/CalendarPickerModal';
@@ -44,6 +46,7 @@ const QUICK_AMOUNTS = [
 
 export default function LimitsScreen() {
   const { t, getCategoryName, language, toggleLanguage } = useLanguage();
+  const { refreshTrigger } = useUpload();
   const [caps, setCaps] = useState({});
   const [currentSpends, setCurrentSpends] = useState({});
   const [loading, setLoading] = useState(false);
@@ -99,7 +102,13 @@ export default function LimitsScreen() {
         ]);
         setCaps(capsRes.data.caps || {});
         const spends = {};
-        if (sumRes.data.by_category) {
+        if (Array.isArray(sumRes.data?.spending_allocation)) {
+          sumRes.data.spending_allocation.forEach((item) => {
+            if (item.category !== 'Income' && Number(item.amount) > 0) {
+              spends[item.category] = Number(item.amount);
+            }
+          });
+        } else if (sumRes.data?.by_category) {
           Object.entries(sumRes.data.by_category).forEach(([cat, val]) => {
             if ((val?.total ?? 0) < 0) {
               spends[cat] = Math.abs(val.total);
@@ -118,7 +127,13 @@ export default function LimitsScreen() {
 
   useEffect(() => {
     fetchData(selectedMonth);
-  }, [fetchData, selectedMonth]);
+  }, [fetchData, selectedMonth, refreshTrigger]);
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchData(selectedMonth);
+    }, [fetchData, selectedMonth])
+  );
 
   const handlePrevPeriod = () => {
     if (periodMode === 'year') {
@@ -177,7 +192,7 @@ export default function LimitsScreen() {
     const numericAmt = parseFloat(modalData.amount);
     if (!modalData.category || Number.isNaN(numericAmt) || numericAmt <= 0) {
       Alert.alert(
-        'Thiếu thông tin',
+        t('common.missing_info'),
         language === 'vi'
           ? 'Vui lòng nhập số tiền hạn mức hợp lệ (> 0).'
           : 'Please enter a valid budget amount (> 0).'
@@ -190,7 +205,7 @@ export default function LimitsScreen() {
       setModalData((prev) => ({ ...prev, isOpen: false }));
       await fetchData(selectedMonth);
     } catch (err) {
-      Alert.alert('Lỗi', err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
     } finally {
       setModalSaving(false);
     }
@@ -198,19 +213,19 @@ export default function LimitsScreen() {
 
   const handleDeleteCap = (cat) => {
     Alert.alert(
-      'Xác nhận',
+      t('common.confirm'),
       t('limits.confirm_delete').replace('{category}', getCategoryName(cat)),
       [
         { text: t('txn.cancel'), style: 'cancel' },
         {
-          text: 'Xóa',
+          text: t('common.delete'),
           style: 'destructive',
           onPress: async () => {
             try {
               await api.delete(`/caps/${encodeURIComponent(cat)}`);
               await fetchData(selectedMonth);
             } catch {
-              Alert.alert('Lỗi', t('limits.delete_failed'));
+              Alert.alert(t('common.error'), t('limits.delete_failed'));
             }
           },
         },
@@ -588,7 +603,7 @@ export default function LimitsScreen() {
                 style={styles.modalInput}
                 value={modalData.amount}
                 onChangeText={(v) => setModalData((p) => ({ ...p, amount: v }))}
-                placeholder="VD: 5000000"
+                placeholder={language === 'vi' ? 'VD: 5000000' : 'e.g. 5000000'}
                 keyboardType="numeric"
               />
 

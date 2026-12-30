@@ -719,12 +719,22 @@ class LangChainLLMProvider(LLMProvider):
         self.active_model = candidate_model
         self._auto_model = False
 
-        self.chat_model = ChatGoogleGenerativeAI(
-            model=self.model,
-            google_api_key=self.api_key,
-            temperature=self.temperature,
-        )
+        self.chat_model = self._build_gemini_chat_model(self.model)
         self._build_chains(self.chat_model)
+
+    def _build_gemini_chat_model(self, target_model: str) -> object:
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        kwargs: Dict[str, Any] = {
+            "model": target_model,
+            "google_api_key": self.api_key,
+            "temperature": self.temperature,
+            "timeout": self.timeout,
+            "max_retries": self.max_retries,
+        }
+        if self.max_tokens is not None:
+            kwargs["max_output_tokens"] = self.max_tokens
+        return ChatGoogleGenerativeAI(**kwargs)
 
     def _configure_ollama(
         self,
@@ -979,7 +989,7 @@ class LangChainLLMProvider(LLMProvider):
         return parsed
 
     def _next_fallback_model(self, failed_model: str) -> Optional[str]:
-        if not self.fallback_models or self.provider_name not in ("openai", "openai_compatible"):
+        if not self.fallback_models or self.provider_name not in ("openai", "openai_compatible", "gemini"):
             return None
         for candidate in self.fallback_models:
             if candidate and candidate != failed_model:
@@ -988,7 +998,10 @@ class LangChainLLMProvider(LLMProvider):
 
     def _switch_to_model(self, new_model: str) -> None:
         with self._lock:
-            self.chat_model = self._build_openai_chat_model(new_model)
+            if self.provider_name == "gemini":
+                self.chat_model = self._build_gemini_chat_model(new_model)
+            else:
+                self.chat_model = self._build_openai_chat_model(new_model)
             self.active_model = new_model
             self._auto_model = False
             self._build_chains(self.chat_model)
@@ -1046,7 +1059,7 @@ class LangChainLLMProvider(LLMProvider):
                             (m for m in self.fallback_models if m and m not in tried_models),
                             None,
                         )
-                        if fallback and self.provider_name in ("openai", "openai_compatible"):
+                        if fallback and self.provider_name in ("openai", "openai_compatible", "gemini"):
                             logger.warning(
                                 "Model '%s' unavailable (HTTP %s) on %s; failing over to '%s'.",
                                 current_model,

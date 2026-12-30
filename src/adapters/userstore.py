@@ -93,6 +93,14 @@ class PostgresUserStore:
         with self.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("""
+                    CREATE OR REPLACE FUNCTION update_timestamp_column()
+                    RETURNS TRIGGER AS $$
+                    BEGIN
+                        NEW.updated_at = NOW();
+                        RETURN NEW;
+                    END;
+                    $$ LANGUAGE plpgsql;
+
                     CREATE TABLE IF NOT EXISTS users (
                         id VARCHAR(64) PRIMARY KEY,
                         username VARCHAR(100) UNIQUE NOT NULL,
@@ -103,6 +111,11 @@ class PostgresUserStore:
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
+                    DROP TRIGGER IF EXISTS trg_users_updated_at ON users;
+                    CREATE TRIGGER trg_users_updated_at
+                    BEFORE UPDATE ON users
+                    FOR EACH ROW
+                    EXECUTE FUNCTION update_timestamp_column();
 
                     CREATE TABLE IF NOT EXISTS transactions (
                         id BIGSERIAL PRIMARY KEY,
@@ -114,10 +127,17 @@ class PostgresUserStore:
                         confidence VARCHAR(20) DEFAULT 'high',
                         engine VARCHAR(50) DEFAULT 'nlp_linear_svc',
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        CONSTRAINT fk_transactions_user
+                            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                     );
                     CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions(user_id, txn_date);
                     CREATE INDEX IF NOT EXISTS idx_transactions_user_category ON transactions(user_id, category);
+                    DROP TRIGGER IF EXISTS trg_transactions_updated_at ON transactions;
+                    CREATE TRIGGER trg_transactions_updated_at
+                    BEFORE UPDATE ON transactions
+                    FOR EACH ROW
+                    EXECUTE FUNCTION update_timestamp_column();
 
                     CREATE TABLE IF NOT EXISTS budget_caps (
                         id BIGSERIAL PRIMARY KEY,
@@ -127,9 +147,29 @@ class PostgresUserStore:
                         month VARCHAR(7),
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                        CONSTRAINT uq_budget_caps_user_category UNIQUE (user_id, category)
+                        CONSTRAINT uq_budget_caps_user_category UNIQUE (user_id, category),
+                        CONSTRAINT fk_budget_caps_user
+                            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                     );
                     CREATE INDEX IF NOT EXISTS idx_budget_caps_user ON budget_caps(user_id);
+                    DROP TRIGGER IF EXISTS trg_budget_caps_updated_at ON budget_caps;
+                    CREATE TRIGGER trg_budget_caps_updated_at
+                    BEFORE UPDATE ON budget_caps
+                    FOR EACH ROW
+                    EXECUTE FUNCTION update_timestamp_column();
+
+                    CREATE TABLE IF NOT EXISTS savings_goals (
+                        id VARCHAR(64) PRIMARY KEY,
+                        user_id VARCHAR(64) NOT NULL,
+                        name VARCHAR(255) NOT NULL,
+                        target_amount NUMERIC(14,2) NOT NULL CHECK (target_amount > 0),
+                        target_months INTEGER NOT NULL CHECK (target_months >= 1),
+                        monthly_required NUMERIC(14,2) NOT NULL CHECK (monthly_required >= 0),
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        CONSTRAINT fk_savings_goals_user
+                            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_savings_goals_user_id ON savings_goals(user_id);
 
                     CREATE TABLE IF NOT EXISTS user_category_overrides (
                         id BIGSERIAL PRIMARY KEY,
@@ -138,12 +178,19 @@ class PostgresUserStore:
                         raw_description TEXT NOT NULL,
                         original_category VARCHAR(50),
                         corrected_category VARCHAR(50) NOT NULL,
-                        hit_count INTEGER NOT NULL DEFAULT 1,
+                        hit_count INTEGER NOT NULL DEFAULT 1 CHECK (hit_count >= 1),
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                        CONSTRAINT uq_user_category_overrides UNIQUE (user_id, normalized_desc)
+                        CONSTRAINT uq_user_category_overrides UNIQUE (user_id, normalized_desc),
+                        CONSTRAINT fk_user_category_overrides_user
+                            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                     );
                     CREATE INDEX IF NOT EXISTS idx_user_category_overrides_user ON user_category_overrides(user_id);
+                    DROP TRIGGER IF EXISTS trg_user_category_overrides_updated_at ON user_category_overrides;
+                    CREATE TRIGGER trg_user_category_overrides_updated_at
+                    BEFORE UPDATE ON user_category_overrides
+                    FOR EACH ROW
+                    EXECUTE FUNCTION update_timestamp_column();
                 """)
 
     def add_transaction(self, user_id: str, txn: dict) -> dict:
@@ -178,6 +225,56 @@ class PostgresUserStore:
                 }
                 txn["id"] = item["id"]
                 return item
+
+    def add_transactions_batch(self, user_id: str, txns: list[dict]) -> list[dict]:
+        """Atomically insert multiple transactions inside a single PostgreSQL transaction."""
+        if not txns:
+            return []
+        sql = """
+            INSERT INTO transactions (user_id, txn_date, description, amount, category, confidence, engine)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, txn_date, description, amount, category, confidence, engine, created_at, updated_at
+        """
+        created_items: list[dict] = []
+        with self.connection() as conn:
+            conn.autocommit = False
+            try:
+                with conn.cursor() as cur:
+                    for txn in txns:
+                        date_val = txn.get("date") or txn.get("txn_date") or today_local().isoformat()
+                        description = txn.get("description", "")
+                        amount = float(txn.get("amount", 0.0))
+                        category = txn.get("category") or "Other"
+                        confidence = txn.get("confidence") or "high"
+                        engine = txn.get("engine") or "nlp_linear_svc"
+                        cur.execute(sql, (user_id, date_val, description, amount, category, confidence, engine))
+                        r = cur.fetchone()
+                        item = {
+                            "id": r[0],
+                            "date": str(r[1]),
+                            "description": r[2],
+                            "amount": float(r[3]),
+                            "category": r[4],
+                            "confidence": r[5],
+                            "engine": r[6],
+                            "created_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+                            "updated_at": r[8].isoformat() if hasattr(r[8], "isoformat") else str(r[8]),
+                        }
+                        txn["id"] = item["id"]
+                        created_items.append(item)
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                try:
+                    conn.autocommit = True
+                except Exception:
+                    pass
+        return created_items
 
     def get_transaction(self, user_id: str, transaction_id: str | int) -> dict | None:
         try:
@@ -550,6 +647,45 @@ class SQLiteUserStore:
             "confidence": confidence,
             "engine": engine,
         }
+
+    def add_transactions_batch(self, user_id: str, txns: list[dict]) -> list[dict]:
+        """Atomically insert multiple transactions inside a single SQLite transaction."""
+        if not txns:
+            return []
+        created_items: list[dict] = []
+        with self._lock:
+            try:
+                for txn in txns:
+                    date_val = txn.get("date") or txn.get("txn_date") or today_local().isoformat()
+                    description = txn.get("description", "")
+                    amount = float(txn.get("amount", 0.0))
+                    category = txn.get("category") or "Other"
+                    confidence = txn.get("confidence") or "high"
+                    engine = txn.get("engine") or "nlp_linear_svc"
+                    cur = self.conn.execute(
+                        "INSERT INTO transactions (user_id, txn_date, description, amount, category, confidence, engine) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (user_id, date_val, description, amount, category, confidence, engine),
+                    )
+                    inserted_id = cur.lastrowid
+                    txn["id"] = inserted_id
+                    created_items.append({
+                        "id": inserted_id,
+                        "date": date_val,
+                        "description": description,
+                        "amount": amount,
+                        "category": category,
+                        "confidence": confidence,
+                        "engine": engine,
+                    })
+                self.conn.commit()
+            except Exception:
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass
+                raise
+        return created_items
 
     def get_transaction(self, user_id: str, transaction_id: str | int) -> dict | None:
         try:

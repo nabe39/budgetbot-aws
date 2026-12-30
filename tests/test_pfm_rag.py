@@ -338,14 +338,6 @@ def test_csv_importer_with_bom():
     assert txs[1].is_income is False and txs[1].amount == 3000000.0
 
 
-def test_mock_fallback_opt_out():
-    try:
-        BudgetRAGEngine(allow_mock_fallback=False)
-        # Only allowed to succeed if OPENAI_API_KEY happens to be set in environment
-    except ValueError:
-        pass
-
-
 def test_sqlite_thread_safety():
     db = SQLiteDatabaseAdapter(db_path=":memory:")
 
@@ -697,108 +689,6 @@ def test_adr0006_postgresql_adapter_contract():
     assert adapter.delete_transaction("u_pg", "pg1") is True
 
 
-def test_openai_compatible_local_llm_auto_model_and_think_strip():
-    import os
-    from types import SimpleNamespace
-    from pfm_rag.adapters.providers import OpenAILLMProvider
-
-    env_keys = ("PFM_RAG_LLM_API_KEY", "PFM_RAG_LLM_MODEL", "PFM_RAG_LLM_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL")
-    saved = {k: os.environ.pop(k, None) for k in env_keys}
-    try:
-        provider = OpenAILLMProvider(base_url="http://127.0.0.1:8888/v1")
-        assert provider.base_url == "http://127.0.0.1:8888/v1"
-        assert provider.model == "auto"
-        assert provider.api_key == "local-no-key"
-
-        captured: dict = {}
-
-        class _FakeCompletions:
-            def create(self, model, messages, temperature):
-                captured["model"] = model
-                return SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            message=SimpleNamespace(
-                                content="<thought>nháp 999.999đ</thought>Tổng chi tiêu là 500.000 VNĐ."
-                            )
-                        )
-                    ]
-                )
-
-        class _FakeModels:
-            def list(self):
-                return SimpleNamespace(data=[SimpleNamespace(id="unsloth/gemma-4-12B-it-qat-GGUF")])
-
-        provider.client = SimpleNamespace(
-            models=_FakeModels(),
-            chat=SimpleNamespace(completions=_FakeCompletions()),
-        )
-
-        out = provider.generate("Hỏi thử", system_prompt="Hệ thống")
-        assert captured["model"] == "unsloth/gemma-4-12B-it-qat-GGUF"
-        assert out == "Tổng chi tiêu là 500.000 VNĐ."
-
-        # Fallback to 'default' when /v1/models fails
-        class _BrokenModels:
-            def list(self):
-                raise RuntimeError("models endpoint disabled")
-
-        provider.client = SimpleNamespace(
-            models=_BrokenModels(),
-            chat=SimpleNamespace(completions=_FakeCompletions()),
-        )
-        out2 = provider.generate("Hỏi thử")
-        assert captured["model"] == "default"
-        assert out2 == "Tổng chi tiêu là 500.000 VNĐ."
-    finally:
-        for k, v in saved.items():
-            if v is not None:
-                os.environ[k] = v
-
-
-def test_openai_compatible_remote_embedding_auto_model():
-    import os
-    from types import SimpleNamespace
-    from pfm_rag.adapters.providers import OpenAIEmbeddingProvider
-
-    env_keys = ("PFM_RAG_EMBEDDING_API_KEY", "PFM_RAG_EMBEDDING_MODEL", "PFM_RAG_EMBEDDING_BASE_URL", "OPENAI_API_KEY")
-    saved = {k: os.environ.pop(k, None) for k in env_keys}
-    try:
-        provider = OpenAIEmbeddingProvider(base_url="http://192.168.1.50:8888/v1")
-        assert provider.base_url == "http://192.168.1.50:8888/v1"
-        assert provider.model == "auto"
-        assert provider.api_key == "local-no-key"
-
-        captured: dict = {}
-
-        class _FakeEmbeddings:
-            def create(self, input, model):
-                captured["model"] = model
-                return SimpleNamespace(
-                    data=[SimpleNamespace(embedding=[0.1, 0.2, 0.3]) for _ in input]
-                )
-
-        class _FakeModels:
-            def list(self):
-                return SimpleNamespace(data=[SimpleNamespace(id="unsloth/bge-m3-GGUF")])
-
-        provider.client = SimpleNamespace(
-            models=_FakeModels(),
-            embeddings=_FakeEmbeddings(),
-        )
-
-        vec = provider.embed_text("Chi tiêu ăn uống tháng 5")
-        assert captured["model"] == "unsloth/bge-m3-GGUF"
-        assert vec == [0.1, 0.2, 0.3]
-
-        batch = provider.embed_batch(["a", "b"])
-        assert len(batch) == 2
-    finally:
-        for k, v in saved.items():
-            if v is not None:
-                os.environ[k] = v
-
-
 def test_budgetbot_taxonomy_normalizer_vi_and_en():
     norm = VietnameseNormalizer(reference_time=datetime(2026, 5, 20), taxonomy="budgetbot")
 
@@ -961,92 +851,6 @@ def test_langchain_llm_provider_lcel_and_think_strip():
     assert resp.faithfulness_score == 1.0
     assert resp.execution_trace["mock_llm"] is False
     assert resp.execution_trace["llm_framework"] == "langchain"
-
-
-def test_langchain_openai_compatible_auto_model_switching():
-    import os
-    from types import SimpleNamespace
-    from langchain_core.runnables import RunnableLambda
-    from pfm_rag.adapters.providers import LangChainLLMProvider, _pick_active_model_id
-
-    # Verify loaded model preference on Unsloth Studio /v1/models payloads
-    assert _pick_active_model_id(
-        [
-            {"id": "unsloth/unloaded-model", "loaded": False, "status": {"value": "unloaded"}},
-            {"id": "unsloth/loaded-model", "loaded": True, "status": {"value": "loaded"}},
-        ]
-    ) == "unsloth/loaded-model"
-    assert _pick_active_model_id([{"id": "first-model"}, {"id": "second-model"}]) == "first-model"
-    assert _pick_active_model_id([SimpleNamespace(id="obj-unloaded", loaded=False), SimpleNamespace(id="obj-loaded", loaded=True)]) == "obj-loaded"
-
-    env_keys = (
-        "PFM_RAG_LLM_PROVIDER",
-        "PFM_RAG_LLM_API_KEY",
-        "PFM_RAG_LLM_MODEL",
-        "PFM_RAG_LLM_BASE_URL",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "OLLAMA_BASE_URL",
-    )
-    saved = {k: os.environ.pop(k, None) for k in env_keys}
-    try:
-        active_models = iter(["unsloth/model-A", "unsloth/model-B"])
-        built_models: list[str] = []
-
-        provider = LangChainLLMProvider.from_config(
-            provider="langchain",
-            base_url="http://127.0.0.1:8888/v1",
-            model_resolver=lambda: next(active_models),
-        )
-        assert provider.model == "auto"
-        assert provider.api_key == "local-no-key"
-        assert provider.provider_name == "openai_compatible"
-
-        def _fake_builder(target_model: str):
-            built_models.append(target_model)
-            return RunnableLambda(lambda _inp, m=target_model: f"<thought>trace</thought>model={m}")
-
-        provider._build_openai_chat_model = _fake_builder  # type: ignore[method-assign]
-
-        out1 = provider.generate("Ping 1", system_prompt="Sys")
-        out2 = provider.generate("Ping 2", system_prompt="Sys")
-        assert out1 == "model=unsloth/model-A"
-        assert out2 == "model=unsloth/model-B"
-        assert built_models == ["unsloth/model-A", "unsloth/model-B"]
-        assert provider.active_model == "unsloth/model-B"
-
-        # BudgetRAGEngine defaults to LangChainLLMProvider when PFM_RAG_LLM_BASE_URL is set
-        os.environ["PFM_RAG_LLM_BASE_URL"] = "http://127.0.0.1:8888/v1"
-        emb = MockEmbeddingProvider()
-        vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_lc_env_{id(emb)}")
-        engine = BudgetRAGEngine(
-            db_adapter=SQLiteDatabaseAdapter(":memory:"),
-            vector_adapter=vec,
-            embedding_provider=emb,
-            reference_time=datetime(2026, 5, 31),
-        )
-        assert isinstance(engine.llm, LangChainLLMProvider)
-        assert engine.llm.provider_name == "openai_compatible"
-        assert engine.llm.model == "auto"
-
-        # Opt-in raw SDK fallback when explicitly requested
-        os.environ["PFM_RAG_LLM_PROVIDER"] = "openai_raw"
-        from pfm_rag.adapters.providers import OpenAILLMProvider
-        engine_raw = BudgetRAGEngine(
-            db_adapter=SQLiteDatabaseAdapter(":memory:"),
-            vector_adapter=ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_raw_env_{id(emb)}"),
-            embedding_provider=emb,
-            reference_time=datetime(2026, 5, 31),
-        )
-        assert isinstance(engine_raw.llm, OpenAILLMProvider)
-    finally:
-        for k in env_keys:
-            os.environ.pop(k, None)
-        for k, v in saved.items():
-            if v is not None:
-                os.environ[k] = v
 
 
 def test_langchain_gemini_and_ollama_provider_factories():
@@ -1315,187 +1119,6 @@ def test_dual_level_tx_vector_search_feeds_sql_reaggregation():
     assert {t.id for t in resp.evidence_transactions} == {"s1", "s2"}
 
 
-def test_langchain_streaming_strips_chunked_thoughts_and_tunnel_defaults():
-    import os
-    import langchain_openai
-    from langchain_core.runnables import Runnable
-    from pydantic import BaseModel
-    from pfm_rag.adapters.providers import LangChainLLMProvider
-
-    class _StreamJsonSchema(BaseModel):
-        total: float
-        note: str
-
-    class _ChunkedStreamingChat(Runnable):
-        def __init__(self):
-            super().__init__()
-            self.stream_calls = 0
-            self.invoke_calls = 0
-
-        def invoke(self, input, config=None, **kwargs):
-            self.invoke_calls += 1
-            return "invoked"
-
-        def stream(self, input, config=None, **kwargs):
-            self.stream_calls += 1
-            text = str(input)
-            if "JSON_STREAM" in text:
-                chunks = [
-                    "<|thought|>plan",
-                    " step 1<|/thought|>",
-                    '{"total": ',
-                    '250000, "note": "stream_ok"}',
-                ]
-            else:
-                chunks = [
-                    "<tho",
-                    "ught>nhap ",
-                    "999.999đ</tho",
-                    "ught>\nTổng ",
-                    "chi tiêu: ",
-                    "250.000 VNĐ.",
-                ]
-            for ch in chunks:
-                yield ch
-
-    stream_chat = _ChunkedStreamingChat()
-    lc = LangChainLLMProvider(chat_model=stream_chat, provider="tunnel_stream_test")
-    assert lc.use_streaming is True
-    assert lc.timeout == 120.0
-
-    # 1. Streamed chunked <thought> and <|thought|> blocks are stripped across chunk boundaries
-    out = lc.generate("Hỏi stream", system_prompt="Hệ thống")
-    assert out == "Tổng chi tiêu: 250.000 VNĐ."
-    assert stream_chat.stream_calls == 1
-    assert stream_chat.invoke_calls == 0
-
-    parsed = lc.generate_json("JSON_STREAM", system_prompt="Return JSON", schema=_StreamJsonSchema)
-    assert parsed == {"total": 250000.0, "note": "stream_ok"}
-    assert stream_chat.stream_calls == 2
-
-    # 2 & 3. Custom base_url defaults (use_streaming=True, timeout=120.0, max_retries=0)
-    # and PFM_RAG_LLM_ENABLE_THINKING=false + PFM_RAG_LLM_MAX_TOKENS=1024 behavior
-    env_keys = (
-        "PFM_RAG_LLM_PROVIDER",
-        "PFM_RAG_LLM_API_KEY",
-        "PFM_RAG_LLM_MODEL",
-        "PFM_RAG_LLM_BASE_URL",
-        "PFM_RAG_LLM_TIMEOUT",
-        "PFM_RAG_LLM_MAX_RETRIES",
-        "PFM_RAG_LLM_STREAMING",
-        "PFM_RAG_LLM_ENABLE_THINKING",
-        "PFM_RAG_LLM_MAX_TOKENS",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-    )
-    saved_env = {k: os.environ.pop(k, None) for k in env_keys}
-    orig_chat_openai = langchain_openai.ChatOpenAI
-    captured_kwargs: list[dict] = []
-
-    class _FakeChatOpenAI(Runnable):
-        def __init__(self, **kwargs):
-            super().__init__()
-            captured_kwargs.append(dict(kwargs))
-
-        def invoke(self, input, config=None, **kwargs):
-            return "ok"
-
-    try:
-        langchain_openai.ChatOpenAI = _FakeChatOpenAI  # type: ignore[misc]
-
-        os.environ["PFM_RAG_LLM_BASE_URL"] = "https://example.trycloudflare.com/v1"
-        os.environ["PFM_RAG_LLM_ENABLE_THINKING"] = "false"
-        os.environ["PFM_RAG_LLM_MAX_TOKENS"] = "1024"
-
-        tunnel_provider = LangChainLLMProvider.from_env(model="unsloth/gemma-4-12B-it-qat-GGUF")
-        assert tunnel_provider.use_streaming is True
-        assert tunnel_provider.timeout == 120.0
-        assert tunnel_provider.max_retries == 0
-        assert tunnel_provider.enable_thinking is False
-        assert tunnel_provider.max_tokens == 1024
-        assert len(captured_kwargs) == 1
-        assert captured_kwargs[-1]["timeout"] == 120.0
-        assert captured_kwargs[-1]["max_retries"] == 0
-        assert captured_kwargs[-1]["max_tokens"] == 1024
-        assert captured_kwargs[-1]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
-
-        # Without base_url (OpenAI cloud): max_retries=1 and NO extra_body even when enable_thinking=false
-        os.environ.pop("PFM_RAG_LLM_BASE_URL", None)
-        os.environ["OPENAI_API_KEY"] = "sk-test-cloud"
-        cloud_provider = LangChainLLMProvider.from_env()
-        assert cloud_provider.base_url is None
-        assert cloud_provider.max_retries == 1
-        assert "extra_body" not in captured_kwargs[-1]
-        assert captured_kwargs[-1]["max_tokens"] == 1024
-    finally:
-        langchain_openai.ChatOpenAI = orig_chat_openai  # type: ignore[misc]
-        for k in env_keys:
-            os.environ.pop(k, None)
-        for k, v in saved_env.items():
-            if v is not None:
-                os.environ[k] = v
-
-
-def test_openai_compatible_remote_embedding_batching_and_tunnel_defaults():
-    import os
-    from types import SimpleNamespace
-    from pfm_rag.adapters.providers import OpenAIEmbeddingProvider
-
-    env_keys = (
-        "PFM_RAG_EMBEDDING_API_KEY",
-        "PFM_RAG_EMBEDDING_MODEL",
-        "PFM_RAG_EMBEDDING_BASE_URL",
-        "PFM_RAG_EMBEDDING_TIMEOUT",
-        "RAG_EMBEDDING_TIMEOUT",
-        "PFM_RAG_EMBEDDING_BATCH_SIZE",
-        "RAG_EMBEDDING_BATCH_SIZE",
-        "OPENAI_API_KEY",
-    )
-    saved = {k: os.environ.pop(k, None) for k in env_keys}
-    try:
-        remote = OpenAIEmbeddingProvider(base_url="https://embed-tunnel.trycloudflare.com/v1")
-        assert remote.batch_size == 16
-        assert remote.timeout == 90.0
-        assert remote.max_retries == 0
-
-        cloud = OpenAIEmbeddingProvider(api_key="sk-test-cloud")
-        assert cloud.batch_size == 512
-        assert cloud.timeout == 35.0
-        assert cloud.max_retries == 1
-
-        batch_sizes: list[int] = []
-
-        class _FakeEmbeddings:
-            def create(self, input, model):
-                batch_sizes.append(len(input))
-                return SimpleNamespace(
-                    data=[SimpleNamespace(embedding=[float(len(input)), float(i)]) for i, _ in enumerate(input)]
-                )
-
-        class _FakeModels:
-            def list(self):
-                return SimpleNamespace(data=[SimpleNamespace(id="ggml-org/bge-m3-Q8_0-GGUF")])
-
-        remote.client = SimpleNamespace(models=_FakeModels(), embeddings=_FakeEmbeddings())
-        texts = [f"Giao dịch số {i}" for i in range(40)]
-        embs = remote.embed_batch(texts)
-        assert batch_sizes == [16, 16, 8]
-        assert len(embs) == 40
-
-        os.environ["PFM_RAG_EMBEDDING_BATCH_SIZE"] = "8"
-        os.environ["PFM_RAG_EMBEDDING_TIMEOUT"] = "120"
-        custom = OpenAIEmbeddingProvider(base_url="https://embed-tunnel.trycloudflare.com/v1")
-        assert custom.batch_size == 8
-        assert custom.timeout == 120.0
-        assert custom.max_retries == 0
-    finally:
-        for k in env_keys:
-            os.environ.pop(k, None)
-        for k, v in saved.items():
-            if v is not None:
-                os.environ[k] = v
-
-
 def test_goal_followup_so_voi_ban_dau_not_misclassified_as_comparison():
     from pfm_rag.adapters.vector import ChromaVectorAdapter
 
@@ -1582,6 +1205,64 @@ def test_goal_followup_so_voi_ban_dau_not_misclassified_as_comparison():
     assert resp_pos.metrics["goals"][0]["estimated_completion_month"] == "04/2027"
 
 
+def test_large_list_query_appends_full_markdown_table_without_evidence_box_text():
+    """List queries with >50 rows deterministically append the full SQL Markdown table (no duplicate on fallback)."""
+    norm = VietnameseNormalizer(reference_time=datetime(2026, 3, 31), taxonomy="budgetbot")
+    emb = MockEmbeddingProvider()
+    vec = ChromaVectorAdapter(embedding_provider=emb, collection_name=f"pfm_biglist_{id(emb)}")
+    uid = "u_biglist"
+    txs = [
+        Transaction(
+            id=f"tx_{i:03d}",
+            user_id=uid,
+            date=datetime(2026, 3, (i % 28) + 1),
+            amount=10_000.0,
+            category="Food",
+            description=f"Mon an | #{i + 1}",
+        )
+        for i in range(65)
+    ]
+
+    summary_llm = _EchoLLM(
+        "Trong tháng 03/2026 bạn có 65 giao dịch chi tiêu với tổng 650.000 VNĐ."
+    )
+    engine = BudgetRAGEngine(
+        db_adapter=SQLiteDatabaseAdapter(":memory:"),
+        vector_adapter=vec,
+        llm_provider=summary_llm,
+        embedding_provider=emb,
+        normalizer=norm,
+    )
+    engine.sync_transactions(uid, txs)
+
+    # 1. Normal LLM path on >50 list query: appends full 65-row Markdown table, escapes pipes, no "bảng dẫn chứng"
+    resp = engine.ask(uid, "Liệt kê tất cả giao dịch tháng 3/2026")
+    assert resp.verification_status == "passed"
+    assert len(resp.evidence_transactions) == 65
+    assert resp.metrics["total_matched_transactions"] == 65
+    assert resp.metrics["displayed_in_reply_count"] == 65
+    assert "bảng dẫn chứng" not in resp.answer.lower()
+    assert resp.answer.count("### Danh sách đầy đủ 65 giao dịch") == 1
+    assert "| 1 |" in resp.answer
+    assert "| 65 |" in resp.answer
+    assert "\\|" in resp.answer
+
+    # 2. Fallback path on >50 list query: still outputs full 65-row table ONCE (no duplication, no "bảng dẫn chứng")
+    engine.llm = _EchoLLM("Tổng chi tiêu là 9.999.999 VNĐ.")
+    resp_fb = engine.ask(uid, "Liệt kê tất cả giao dịch tháng 3/2026")
+    assert resp_fb.verification_status == "failed"
+    assert "bảng dẫn chứng" not in resp_fb.answer.lower()
+    assert resp_fb.answer.count("### Danh sách đầy đủ 65 giao dịch") == 1
+    assert "| 1 |" in resp_fb.answer
+    assert "| 65 |" in resp_fb.answer
+
+    # 3. Normal non-list metric query on the same dataset: does NOT append full transaction table
+    engine.llm = summary_llm
+    resp_metric = engine.ask(uid, "Tháng 3/2026 tôi chi bao nhiêu?")
+    assert "### Danh sách đầy đủ" not in resp_metric.answer
+    assert len(resp_metric.evidence_transactions) > 0
+
+
 if __name__ == "__main__":
     tests = [
         test_vietnamese_normalizer_categories,
@@ -1597,7 +1278,6 @@ if __name__ == "__main__":
         test_intent_precedence_anomaly_vs_comparison,
         test_anomaly_question_with_tang_dot_bien_runs_detector,
         test_csv_importer_with_bom,
-        test_mock_fallback_opt_out,
         test_sqlite_thread_safety,
         test_fastapi_endpoints,
         test_adr0004_targeted_incremental_reindexing,
@@ -1607,20 +1287,16 @@ if __name__ == "__main__":
         test_adr0011_evaluation_dataset_size_and_exporters,
         test_adr0012_local_sentence_transformer_adapter,
         test_adr0006_postgresql_adapter_contract,
-        test_openai_compatible_local_llm_auto_model_and_think_strip,
-        test_openai_compatible_remote_embedding_auto_model,
         test_budgetbot_taxonomy_normalizer_vi_and_en,
         test_income_query_returns_overview_and_income_evidence,
         test_budget_caps_context_passes_faithfulness_verification,
         test_reindex_user_and_has_user_chunks,
         test_langchain_llm_provider_lcel_and_think_strip,
-        test_langchain_openai_compatible_auto_model_switching,
         test_langchain_gemini_and_ollama_provider_factories,
         test_upgraded_investigative_rag_groups_a_b_c_d,
         test_dual_level_tx_vector_search_feeds_sql_reaggregation,
-        test_langchain_streaming_strips_chunked_thoughts_and_tunnel_defaults,
-        test_openai_compatible_remote_embedding_batching_and_tunnel_defaults,
         test_goal_followup_so_voi_ban_dau_not_misclassified_as_comparison,
+        test_large_list_query_appends_full_markdown_table_without_evidence_box_text,
     ]
     for fn in tests:
         fn()

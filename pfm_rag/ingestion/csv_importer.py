@@ -47,10 +47,14 @@ class BankCSVImporter:
         return datetime.now()
 
     @staticmethod
-    def _clean_amount(val_str: str) -> float:
+    def _clean_signed_amount(val_str: str) -> float:
         if not val_str:
             return 0.0
-        cleaned = re.sub(r"[^\d,\.\-]", "", val_str)
+        s = val_str.strip()
+        is_neg = (s.startswith("(") and s.endswith(")")) or bool(re.match(r"^(?:[^\d+-]*?)-\s*\d", s)) or s.endswith("-")
+        cleaned = re.sub(r"[^\d,\.]", "", s)
+        if not cleaned:
+            return 0.0
         if "." in cleaned and "," in cleaned:
             if cleaned.rfind(",") > cleaned.rfind("."):
                 # 1.000,50
@@ -70,9 +74,14 @@ class BankCSVImporter:
                 cleaned = cleaned.replace(",", ".")
 
         try:
-            return abs(float(cleaned))
+            val = float(cleaned)
+            return -abs(val) if is_neg else val
         except ValueError:
             return 0.0
+
+    @classmethod
+    def _clean_amount(cls, val_str: str) -> float:
+        return abs(cls._clean_signed_amount(val_str))
 
     @classmethod
     def parse_csv(
@@ -110,16 +119,24 @@ class BankCSVImporter:
             desc = (row.get(field_map.get("desc", "")) or "").strip()
             cat = (row.get(field_map.get("cat", "")) or "Khác").strip() or "Khác"
 
-            exp_amt = cls._clean_amount(row.get(field_map.get("amount", "")) or "")
-            inc_amt = cls._clean_amount(row.get(field_map.get("income", "")) or "")
+            has_separate_income_col = "income" in field_map
+            if has_separate_income_col:
+                exp_amt = cls._clean_amount(row.get(field_map.get("amount", "")) or "")
+                inc_amt = cls._clean_amount(row.get(field_map.get("income", "")) or "")
 
-            is_income = False
-            amount = exp_amt
-            if inc_amt > 0 and exp_amt == 0:
-                is_income = True
-                amount = inc_amt
-            elif exp_amt == 0 and inc_amt == 0:
-                continue
+                is_income = False
+                amount = exp_amt
+                if inc_amt > 0 and exp_amt == 0:
+                    is_income = True
+                    amount = inc_amt
+                elif exp_amt == 0 and inc_amt == 0:
+                    continue
+            else:
+                signed_amt = cls._clean_signed_amount(row.get(field_map.get("amount", "")) or "")
+                if signed_amt == 0:
+                    continue
+                is_income = signed_amt > 0
+                amount = abs(signed_amt)
 
             tx = Transaction(
                 id=f"tx_{uuid.uuid4().hex[:12]}",

@@ -18,7 +18,8 @@ import json
 import logging
 from pathlib import Path
 import re
-from typing import Any, Optional
+import threading
+from typing import Any, Callable, Optional
 
 from pydantic import BaseModel, Field
 
@@ -47,6 +48,22 @@ STANDARD_CATEGORIES = (
 _CATEGORY_MAP = {c.lower(): c for c in STANDARD_CATEGORIES}
 _THINK_BLOCK_RE = re.compile(r"<(?:think|thought)>.*?</(?:think|thought)>", re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<(?:think|thought)>.*$", re.DOTALL | re.IGNORECASE)
+_OCR_ENGINE_LOCK = threading.Lock()
+_OCR_ENGINE: Optional[Any] = None
+_OCR_FALLBACK_STATUS_CODES = {400, 404, 410, 415, 422, 429, 500, 502, 503, 504}
+_OCR_FALLBACK_KEYWORDS = (
+    "content safety",
+    "temporarily unavailable",
+    "image_url",
+    "multimodal",
+    "vision",
+    "timed out",
+    "timeout",
+    "503",
+    "502",
+    "504",
+    "429",
+)
 
 RECEIPT_SYSTEM_PROMPT = """You are a precise Vietnamese personal finance document parser for BudgetBot.
 Extract transaction(s) from the provided receipt image, bank transfer screenshot, or bank statement text/page.
@@ -149,12 +166,17 @@ def _pick_active_model_id(models_data: Any) -> Optional[str]:
     return fallback_id
 
 
-def preprocess_image_to_data_uri(
+def _encode_jpeg_bytes_to_data_uri(jpeg_bytes: bytes) -> str:
+    b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"
+
+
+def _preprocess_image_to_jpeg_bytes(
     data: bytes,
     max_dim: Optional[int] = None,
     jpeg_quality: int = 85,
-) -> str:
-    """Validate, auto-rotate (EXIF), resize, and JPEG-encode raw image bytes to a data URI."""
+) -> bytes:
+    """Validate, auto-rotate (EXIF), resize, and JPEG-encode raw image bytes."""
     try:
         from PIL import Image, ImageOps
     except ImportError as exc:
@@ -179,12 +201,193 @@ def preprocess_image_to_data_uri(
 
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
-            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-            return f"data:image/jpeg;base64,{b64}"
+            return buf.getvalue()
     except ReceiptExtractionError:
         raise
     except Exception as exc:
         raise ReceiptExtractionError(f"Không thể đọc tệp ảnh (ảnh bị lỗi hoặc không đúng định dạng): {exc}") from exc
+
+
+def preprocess_image_to_data_uri(
+    data: bytes,
+    max_dim: Optional[int] = None,
+    jpeg_quality: int = 85,
+) -> str:
+    """Validate, auto-rotate (EXIF), resize, and JPEG-encode raw image bytes to a data URI."""
+    jpeg_bytes = _preprocess_image_to_jpeg_bytes(data, max_dim=max_dim, jpeg_quality=jpeg_quality)
+    return _encode_jpeg_bytes_to_data_uri(jpeg_bytes)
+
+
+def _get_ocr_engine() -> Any:
+    """Lazily initialize and cache a local RapidOCR ONNX engine (Latin/Vietnamese)."""
+    global _OCR_ENGINE
+    if _OCR_ENGINE is not None:
+        return _OCR_ENGINE
+    with _OCR_ENGINE_LOCK:
+        if _OCR_ENGINE is not None:
+            return _OCR_ENGINE
+        try:
+            from rapidocr import EngineType, LangRec, ModelType, OCRVersion, RapidOCR
+
+            try:
+                _OCR_ENGINE = RapidOCR(
+                    params={
+                        "Rec.engine_type": EngineType.ONNXRUNTIME,
+                        "Rec.lang_type": LangRec.LATIN,
+                        "Rec.model_type": ModelType.MOBILE,
+                        "Rec.ocr_version": OCRVersion.PPOCRV5,
+                    }
+                )
+            except Exception as exc:
+                logger.warning("RapidOCR Latin PP-OCRv5 init failed (%s); falling back to default RapidOCR().", exc)
+                _OCR_ENGINE = RapidOCR()
+            return _OCR_ENGINE
+        except ImportError:
+            pass
+
+        try:
+            from rapidocr_onnxruntime import RapidOCR as LegacyRapidOCR
+
+            _OCR_ENGINE = LegacyRapidOCR()
+            return _OCR_ENGINE
+        except ImportError as exc:
+            raise ReceiptExtractionError(
+                "Thiếu thư viện RapidOCR để chạy OCR dự phòng. Vui lòng cài đặt: pip install rapidocr"
+            ) from exc
+
+
+def _format_ocr_lines(boxes: Any, txts: Any) -> str:
+    """Group OCR detections into horizontal reading-order lines for receipt layouts."""
+    if not txts:
+        return ""
+    txt_list = [str(t or "").strip() for t in txts]
+    if boxes is None or len(boxes) != len(txt_list):
+        return "\n".join(t for t in txt_list if t)
+
+    items: list[tuple[float, float, float, str]] = []
+    for box, text in zip(boxes, txt_list):
+        if not text:
+            continue
+        try:
+            ys = [float(pt[1]) for pt in box]
+            xs = [float(pt[0]) for pt in box]
+            if not ys or not xs:
+                continue
+            y_center = (min(ys) + max(ys)) / 2.0
+            height = max(1.0, max(ys) - min(ys))
+            x_left = min(xs)
+            items.append((y_center, height, x_left, text))
+        except Exception:
+            continue
+
+    if not items:
+        return "\n".join(t for t in txt_list if t)
+
+    items.sort(key=lambda item: (item[0], item[2]))
+    rows: list[list[tuple[float, float, float, str]]] = []
+    row_ys: list[float] = []
+    row_hs: list[float] = []
+
+    for item in items:
+        y_center, height, _, _ = item
+        placed = False
+        for idx in range(len(rows) - 1, -1, -1):
+            tol = max(10.0, 0.55 * max(height, row_hs[idx]))
+            if abs(y_center - row_ys[idx]) <= tol:
+                rows[idx].append(item)
+                n = len(rows[idx])
+                row_ys[idx] = ((row_ys[idx] * (n - 1)) + y_center) / n
+                row_hs[idx] = max(row_hs[idx], height)
+                placed = True
+                break
+        if not placed:
+            rows.append([item])
+            row_ys.append(y_center)
+            row_hs.append(height)
+
+    lines: list[str] = []
+    for row in rows:
+        row.sort(key=lambda item: item[2])
+        lines.append("   ".join(item[3] for item in row))
+    return "\n".join(lines).strip()
+
+
+def extract_image_text_ocr(
+    data: bytes,
+    max_dim: Optional[int] = None,
+    ocr_engine: Optional[Any] = None,
+) -> str:
+    """Extract reading-order text from an image using local RapidOCR."""
+    jpeg_bytes = _preprocess_image_to_jpeg_bytes(data, max_dim=max_dim, jpeg_quality=90)
+    engine = ocr_engine or _get_ocr_engine()
+    result = engine(jpeg_bytes)
+
+    if hasattr(result, "txts"):
+        boxes = getattr(result, "boxes", None)
+        txts = getattr(result, "txts", None)
+        return _format_ocr_lines(boxes, txts)
+
+    if isinstance(result, tuple) and result:
+        items = result[0] or []
+        boxes = [it[0] for it in items if isinstance(it, (list, tuple)) and len(it) >= 2]
+        txts = [it[1] for it in items if isinstance(it, (list, tuple)) and len(it) >= 2]
+        return _format_ocr_lines(boxes, txts)
+
+    return ""
+
+
+def _extract_http_status(exc: Exception) -> Optional[int]:
+    code = getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return code
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        r_code = getattr(resp, "status_code", None)
+        if isinstance(r_code, int):
+            return r_code
+    msg = str(exc).lower()
+    for candidate in (400, 401, 403, 404, 410, 415, 422, 429, 500, 502, 503, 504):
+        if f"error code: {candidate}" in msg or f"status {candidate}" in msg or f"http {candidate}" in msg:
+            return candidate
+    return None
+
+
+def _is_ocr_fallback_eligible(exc: Exception) -> bool:
+    """Return True when a Vision LLM failure should fall back to local OCR + Text LLM."""
+    candidates: list[Exception] = [exc]
+    cause = exc.__cause__
+    if isinstance(cause, Exception):
+        candidates.append(cause)
+
+    combined_msg = " ".join(str(c) for c in candidates).lower()
+    if "vision_llm_base_url" in combined_msg or "chưa cấu hình" in combined_msg:
+        return False
+
+    for c in candidates:
+        status = _extract_http_status(c)
+        if status in (401, 403):
+            return False
+
+    for c in candidates:
+        status = _extract_http_status(c)
+        if status in _OCR_FALLBACK_STATUS_CODES:
+            return True
+        cls_name = type(c).__name__.lower()
+        if any(
+            tok in cls_name
+            for tok in (
+                "timeout",
+                "connectionerror",
+                "connecterror",
+                "ratelimit",
+                "internalserver",
+                "serviceunavailable",
+                "apiconnection",
+            )
+        ):
+            return True
+
+    return any(kw in combined_msg for kw in _OCR_FALLBACK_KEYWORDS)
 
 
 def extract_pdf_text(data: bytes) -> str:
@@ -207,13 +410,14 @@ def extract_pdf_text(data: bytes) -> str:
     return "\n".join(text_parts).strip()
 
 
-def render_pdf_pages_to_data_uris(
+def render_pdf_pages_to_jpeg_bytes(
     data: bytes,
     max_pages: Optional[int] = None,
     max_dim: Optional[int] = None,
     dpi: int = 170,
-) -> list[str]:
-    """Render PDF pages to JPEG data URIs via PyMuPDF (fitz) for scanned/image PDFs."""
+    return_total: bool = False,
+):
+    """Render PDF pages to normalized JPEG bytes via PyMuPDF (fitz)."""
     try:
         import pymupdf
     except ImportError as exc:
@@ -222,24 +426,40 @@ def render_pdf_pages_to_data_uris(
         ) from exc
 
     resolved_max_pages = max_pages if max_pages is not None else config.vision_max_pdf_pages
-    data_uris: list[str] = []
+    page_jpegs: list[bytes] = []
     try:
         doc = pymupdf.open(stream=data, filetype="pdf")
     except Exception as exc:
         raise ReceiptExtractionError(f"Không thể mở tệp PDF: {exc}") from exc
 
     try:
-        page_count = min(len(doc), max(1, resolved_max_pages))
+        total_pages = len(doc)
+        page_count = min(total_pages, max(1, resolved_max_pages))
         zoom = dpi / 72.0
         matrix = pymupdf.Matrix(zoom, zoom)
         for idx in range(page_count):
             pix = doc[idx].get_pixmap(matrix=matrix, alpha=False)
             png_bytes = pix.tobytes("png")
-            data_uris.append(preprocess_image_to_data_uri(png_bytes, max_dim=max_dim))
+            page_jpegs.append(_preprocess_image_to_jpeg_bytes(png_bytes, max_dim=max_dim))
     finally:
         doc.close()
 
-    return data_uris
+    if return_total:
+        return page_jpegs, total_pages
+    return page_jpegs
+
+
+def render_pdf_pages_to_data_uris(
+    data: bytes,
+    max_pages: Optional[int] = None,
+    max_dim: Optional[int] = None,
+    dpi: int = 170,
+) -> list[str]:
+    """Render PDF pages to JPEG data URIs via PyMuPDF (fitz) for scanned/image PDFs."""
+    return [
+        _encode_jpeg_bytes_to_data_uri(jpeg_bytes)
+        for jpeg_bytes in render_pdf_pages_to_jpeg_bytes(data, max_pages=max_pages, max_dim=max_dim, dpi=dpi)
+    ]
 
 
 def _clean_json_text(raw_text: str) -> str:
@@ -315,7 +535,14 @@ def normalize_extracted_payload(
             norm_date = today_str
 
         suggested_cat = _canonicalize_category(item.suggested_category)
-        is_income = item.is_income is True or suggested_cat == "Income" or (doc_type == "bank_statement" and amount > 0)
+        if item.is_income is True:
+            is_income = True
+        elif item.is_income is False:
+            is_income = False
+        else:
+            is_income = suggested_cat == "Income" or (
+                doc_type in ("bank_statement", "bank_transfer") and amount > 0
+            )
         if is_income:
             amount = abs(amount)
         else:
@@ -369,6 +596,9 @@ class VisionReceiptExtractor:
         timeout: Optional[float] = None,
         max_retries: int = 1,
         client: Optional[Any] = None,
+        enable_ocr_fallback: Optional[bool] = None,
+        ocr_fn: Optional[Callable[[bytes], str]] = None,
+        text_fallback_model: Optional[str] = None,
     ):
         self.base_url: Optional[str] = (
             (base_url if base_url is not None else config.vision_llm_base_url) or ""
@@ -388,6 +618,17 @@ class VisionReceiptExtractor:
 
         self.timeout = timeout if timeout is not None else config.vision_timeout_seconds
         self.max_retries = max_retries
+        self.enable_ocr_fallback: bool = (
+            config.vision_ocr_fallback if enable_ocr_fallback is None else bool(enable_ocr_fallback)
+        )
+        self._ocr_fn = ocr_fn
+        if text_fallback_model is not None:
+            self.text_fallback_model: Optional[str] = text_fallback_model.strip() or None
+        else:
+            rag_base = (getattr(config, "rag_llm_base_url", "") or "").strip() or None
+            rag_model = (getattr(config, "rag_llm_model", "") or "").strip() or None
+            self.text_fallback_model = rag_model if (rag_model and self.base_url == rag_base) else None
+
         self._cached_model: Optional[str] = None
         self._client = client
 
@@ -473,77 +714,201 @@ class VisionReceiptExtractor:
             logger.exception("Vision LLM call failed (model=%s, base_url=%s)", target_model, self.base_url)
             raise ReceiptExtractionError(f"Lỗi khi gọi Vision LLM ({target_model}): {exc}") from exc
 
-    def _call_text_llm(self, text: str, filename: str) -> str:
+    def _run_ocr(self, image_bytes: bytes) -> str:
+        if self._ocr_fn is not None:
+            return self._ocr_fn(image_bytes)
+        return extract_image_text_ocr(image_bytes)
+
+    def _call_text_llm(self, text: str, filename: str, *, is_ocr: bool = False) -> str:
         target_model = self._resolve_model()
-        prompt = (
-            f"Filename: {filename}\n"
-            "Extract all transactions from the following Vietnamese receipt or bank statement text "
-            "and return ONLY valid JSON matching the schema.\n\n"
-            f"--- DOCUMENT TEXT ---\n{text[:24000]}"
-        )
-        try:
-            res = self._create_completion(
-                model=target_model,
-                temperature=0.1,
-                messages=[
-                    {"role": "system", "content": RECEIPT_SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
+        if is_ocr:
+            prompt = (
+                f"Filename: {filename}\n"
+                "The text below was extracted via OCR from a Vietnamese receipt, bank transfer screenshot, "
+                "or scanned bank statement image. Minor OCR typos or diacritic/spacing glitches may appear "
+                "(e.g. 'Tδng cng' -> 'Tổng cộng', 'd' -> 'đ', 'Sūa' -> 'Sữa').\n"
+                "Infer the accurate merchant, item summary, date, and final grand total paid, "
+                "and return ONLY valid JSON matching the schema.\n\n"
+                f"--- OCR TEXT ---\n{text[:24000]}"
             )
-            return (res.choices[0].message.content or "").strip()
-        except ReceiptExtractionError:
-            raise
-        except Exception as exc:
-            logger.exception("Text LLM call failed (model=%s, base_url=%s)", target_model, self.base_url)
-            raise ReceiptExtractionError(f"Lỗi khi gọi LLM trích xuất PDF ({target_model}): {exc}") from exc
+        else:
+            prompt = (
+                f"Filename: {filename}\n"
+                "Extract all transactions from the following Vietnamese receipt or bank statement text "
+                "and return ONLY valid JSON matching the schema.\n\n"
+                f"--- DOCUMENT TEXT ---\n{text[:24000]}"
+            )
+
+        candidate_models = [target_model]
+        if self.text_fallback_model and self.text_fallback_model != target_model:
+            candidate_models.append(self.text_fallback_model)
+
+        last_exc: Optional[Exception] = None
+        for idx, model_name in enumerate(candidate_models):
+            try:
+                res = self._create_completion(
+                    model=model_name,
+                    temperature=0.1,
+                    messages=[
+                        {"role": "system", "content": RECEIPT_SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt},
+                    ],
+                )
+                return (res.choices[0].message.content or "").strip()
+            except ReceiptExtractionError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if idx + 1 < len(candidate_models):
+                    logger.warning(
+                        "Text LLM call failed (model=%s, base_url=%s): %s; retrying with fallback model '%s'.",
+                        model_name,
+                        self.base_url,
+                        exc,
+                        candidate_models[idx + 1],
+                    )
+                    continue
+                logger.exception("Text LLM call failed (model=%s, base_url=%s)", model_name, self.base_url)
+                raise ReceiptExtractionError(f"Lỗi khi gọi LLM trích xuất văn bản ({model_name}): {exc}") from exc
+
+        raise ReceiptExtractionError(f"Lỗi khi gọi LLM trích xuất văn bản ({target_model}): {last_exc}") from last_exc
 
     def extract_from_image(self, data: bytes, filename: str = "receipt.jpg") -> dict[str, Any]:
-        data_uri = preprocess_image_to_data_uri(data)
+        jpeg_bytes = _preprocess_image_to_jpeg_bytes(data)
+        data_uri = _encode_jpeg_bytes_to_data_uri(jpeg_bytes)
         user_prompt = (
             f"Filename: {filename}. Read this Vietnamese receipt, bill, or transfer screenshot. "
             "For a receipt/bill, return 1 consolidated transaction using the final grand total (including VAT/fees, minus discounts). "
             "Return ONLY valid JSON."
         )
-        raw_reply = self._call_vision_llm(data_uri, user_prompt)
-        payload = _parse_extraction_json(raw_reply)
-        txns = normalize_extracted_payload(payload, fallback_filename=filename)
-        return {
-            "doc_type": payload.doc_type,
-            "source_mode": "vision_image",
-            "transactions": txns,
-        }
-
-    def extract_from_pdf(self, data: bytes, filename: str = "statement.pdf") -> dict[str, Any]:
-        extracted_text = extract_pdf_text(data)
-        if len(extracted_text) >= 80:
-            raw_reply = self._call_text_llm(extracted_text, filename=filename)
+        try:
+            raw_reply = self._call_vision_llm(data_uri, user_prompt)
             payload = _parse_extraction_json(raw_reply)
             txns = normalize_extracted_payload(payload, fallback_filename=filename)
             return {
                 "doc_type": payload.doc_type,
-                "source_mode": "pdf_text",
+                "source_mode": "vision_image",
+                "transactions": txns,
+            }
+        except ReceiptExtractionError as vision_exc:
+            if not (self.is_configured and self.enable_ocr_fallback and _is_ocr_fallback_eligible(vision_exc)):
+                raise
+            logger.warning(
+                "Vision LLM failed (%s); falling back to local OCR + Text LLM for %s",
+                vision_exc,
+                filename,
+            )
+            ocr_text = self._run_ocr(jpeg_bytes)
+            if len((ocr_text or "").strip()) < 6:
+                raise ReceiptExtractionError(
+                    f"{vision_exc} | OCR cục bộ không đọc được chữ từ ảnh này."
+                ) from vision_exc
+            raw_reply = self._call_text_llm(ocr_text, filename=filename, is_ocr=True)
+            payload = _parse_extraction_json(raw_reply)
+            txns = normalize_extracted_payload(payload, fallback_filename=filename)
+            return {
+                "doc_type": payload.doc_type,
+                "source_mode": "vision_ocr_fallback",
                 "transactions": txns,
             }
 
-        page_uris = render_pdf_pages_to_data_uris(data)
+    def extract_from_pdf(self, data: bytes, filename: str = "statement.pdf") -> dict[str, Any]:
+        extracted_text = extract_pdf_text(data)
+        if len(extracted_text) >= 80:
+            max_chars_total = 100_000
+            chunk_size = 20_000
+            truncated = len(extracted_text) > max_chars_total
+            usable_text = extracted_text[:max_chars_total]
+
+            if len(usable_text) <= 24_000:
+                chunks = [usable_text]
+            else:
+                chunks = [
+                    usable_text[start : start + chunk_size]
+                    for start in range(0, len(usable_text), chunk_size)
+                ]
+
+            all_txns: list[dict[str, Any]] = []
+            detected_doc_type = "bank_statement"
+            for idx, chunk in enumerate(chunks, start=1):
+                chunk_name = filename if len(chunks) == 1 else f"{filename} (part {idx}/{len(chunks)})"
+                raw_reply = self._call_text_llm(chunk, filename=chunk_name)
+                payload = _parse_extraction_json(raw_reply)
+                if idx == 1 and payload.doc_type:
+                    detected_doc_type = payload.doc_type
+                all_txns.extend(normalize_extracted_payload(payload, fallback_filename=filename))
+
+            result: dict[str, Any] = {
+                "doc_type": detected_doc_type,
+                "source_mode": "pdf_text",
+                "transactions": all_txns,
+            }
+            if truncated:
+                result["truncated"] = True
+                result["warning"] = (
+                    f"Tệp PDF văn bản rất dài ({len(extracted_text):,} ký tự); "
+                    f"hệ thống đã xử lý {max_chars_total:,} ký tự đầu tiên."
+                )
+            return result
+
+        page_jpegs, total_pages = render_pdf_pages_to_jpeg_bytes(data, return_total=True)
         all_txns: list[dict[str, Any]] = []
         detected_doc_type = "bank_statement"
-        for idx, page_uri in enumerate(page_uris, start=1):
-            user_prompt = (
-                f"Filename: {filename} (page {idx}/{len(page_uris)}). "
-                "Extract the transaction(s) on this PDF page and return ONLY valid JSON."
-            )
-            raw_reply = self._call_vision_llm(page_uri, user_prompt)
-            payload = _parse_extraction_json(raw_reply)
+        use_ocr_mode = False
+        for idx, page_jpeg in enumerate(page_jpegs, start=1):
+            raw_reply: Optional[str] = None
+            if not use_ocr_mode:
+                page_uri = _encode_jpeg_bytes_to_data_uri(page_jpeg)
+                user_prompt = (
+                    f"Filename: {filename} (page {idx}/{len(page_jpegs)}). "
+                    "Extract the transaction(s) on this PDF page and return ONLY valid JSON."
+                )
+                try:
+                    raw_reply = self._call_vision_llm(page_uri, user_prompt)
+                except ReceiptExtractionError as vision_exc:
+                    if not (self.is_configured and self.enable_ocr_fallback and _is_ocr_fallback_eligible(vision_exc)):
+                        raise
+                    logger.warning(
+                        "Vision LLM failed on PDF page %d/%d (%s); switching to local OCR + Text LLM for %s",
+                        idx,
+                        len(page_jpegs),
+                        vision_exc,
+                        filename,
+                    )
+                    use_ocr_mode = True
+
+            if use_ocr_mode:
+                ocr_text = self._run_ocr(page_jpeg)
+                if len((ocr_text or "").strip()) < 6:
+                    if len(page_jpegs) == 1:
+                        raise ReceiptExtractionError(
+                            "Vision LLM tạm thời lỗi và OCR cục bộ không đọc được chữ từ PDF scan này."
+                        )
+                    continue
+                raw_reply = self._call_text_llm(
+                    ocr_text,
+                    filename=f"{filename} (page {idx}/{len(page_jpegs)})",
+                    is_ocr=True,
+                )
+
+            payload = _parse_extraction_json(raw_reply or "")
             if idx == 1 and payload.doc_type:
                 detected_doc_type = payload.doc_type
             all_txns.extend(normalize_extracted_payload(payload, fallback_filename=filename))
 
-        return {
+        result = {
             "doc_type": detected_doc_type,
-            "source_mode": "pdf_scan_vision",
+            "source_mode": "pdf_scan_ocr_fallback" if use_ocr_mode else "pdf_scan_vision",
             "transactions": all_txns,
         }
+        if total_pages > len(page_jpegs):
+            result["truncated"] = True
+            result["pages_processed"] = len(page_jpegs)
+            result["pages_total"] = total_pages
+            result["warning"] = (
+                f"Tệp PDF có {total_pages} trang; hệ thống đã xử lý {len(page_jpegs)} trang đầu tiên."
+            )
+        return result
 
     def extract_from_file(self, filename: str, data: bytes) -> dict[str, Any]:
         if is_image_file(filename):

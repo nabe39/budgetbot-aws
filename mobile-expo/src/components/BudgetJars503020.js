@@ -11,6 +11,7 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { formatShortVND } from '../utils/format';
 import GlassCard from './GlassCard';
@@ -105,16 +106,23 @@ function GlassJarSVG({ idSuffix, fillPercent, centerText, isCenterLabel, fillCol
 }
 
 export default function BudgetJars503020({ summaryData, currentMonthLabel, onNavigateTransactions }) {
+  const { user } = useAuth();
   const { language } = useLanguage();
+  const storageKey = user?.user_id ? `${STORAGE_KEY}_${user.user_id}` : STORAGE_KEY;
   const [ratios, setRatios] = useState(DEFAULT_RATIOS);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ needs: '50', wants: '30', savings: '20' });
 
   useEffect(() => {
     let mounted = true;
-    AsyncStorage.getItem(STORAGE_KEY)
+    AsyncStorage.getItem(storageKey)
       .then((raw) => {
-        if (!mounted || !raw) return;
+        if (!mounted) return;
+        if (!raw) {
+          setRatios(DEFAULT_RATIOS);
+          setDraft({ needs: '50', wants: '30', savings: '20' });
+          return;
+        }
         const parsed = JSON.parse(raw);
         const n = Number(parsed?.needs);
         const w = Number(parsed?.wants);
@@ -125,13 +133,18 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
           Math.round(n + w + s) === 100
         ) {
           setRatios({ needs: n, wants: w, savings: s });
+          setDraft({ needs: String(n), wants: String(w), savings: String(s) });
+        } else {
+          setRatios(DEFAULT_RATIOS);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (mounted) setRatios(DEFAULT_RATIOS);
+      });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [storageKey]);
 
   const metrics = useMemo(() => {
     const byCat = summaryData?.by_category || {};
@@ -147,12 +160,20 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
         .filter((v) => (v?.total ?? 0) < 0)
         .reduce((s, v) => s + Math.abs(v.total), 0);
 
-    const sumCats = (list) =>
-      list.reduce((acc, cat) => {
-        const entry = byCat[cat];
-        if (entry && entry.total < 0) return acc + Math.abs(entry.total);
-        return acc;
-      }, 0);
+    const expenseMap = {};
+    if (Array.isArray(summaryData?.spending_allocation)) {
+      summaryData.spending_allocation.forEach((item) => {
+        if (item.category !== 'Income' && Number(item.amount) > 0) {
+          expenseMap[item.category] = Number(item.amount);
+        }
+      });
+    } else {
+      Object.entries(byCat).forEach(([cat, entry]) => {
+        if (entry && entry.total < 0) expenseMap[cat] = Math.abs(entry.total);
+      });
+    }
+
+    const sumCats = (list) => list.reduce((acc, cat) => acc + (expenseMap[cat] || 0), 0);
 
     return {
       totalIncome,
@@ -179,7 +200,7 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
     setRatios(draftNums);
     setEditing(false);
     try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(draftNums));
+      await AsyncStorage.setItem(storageKey, JSON.stringify(draftNums));
     } catch {
       // Ignore storage error
     }

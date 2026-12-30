@@ -178,6 +178,7 @@ function Chat() {
             text: res.data.reply,
             metrics: res.data.metrics || null,
             summaryCards: res.data.summary_cards || [],
+            suggestedActions: res.data.suggested_actions || [],
           }
         ]);
       } catch (err) {
@@ -275,11 +276,12 @@ function Chat() {
             ? { sender: 'bot', status: 'deleted', transaction: candidate, text: '' }
             : m
         ));
-      } else if (action === 'edit' && updates) {
-        const res = await apiClient.put(`/transactions/${encodeURIComponent(candidate.id)}`, updates);
+      } else if (action === 'edit' && (candidate?.resolved_updates || updates)) {
+        const resolvedPayload = candidate?.resolved_updates || updates;
+        const res = await apiClient.put(`/transactions/${encodeURIComponent(candidate.id)}`, resolvedPayload);
         setTxnHistory(prev => prev.map((m, idx) =>
           idx === msgIndex
-            ? { sender: 'bot', status: 'updated', transaction: res.data.transaction || { ...candidate, ...updates }, previous: candidate, text: '' }
+            ? { sender: 'bot', status: 'updated', transaction: res.data.transaction || { ...candidate, ...resolvedPayload }, previous: candidate, text: '' }
             : m
         ));
       }
@@ -608,11 +610,21 @@ function Chat() {
                         strong: ({ children }) => <strong style={{ fontWeight: 700 }}>{children}</strong>,
                         code: ({ children }) => <code style={{ background: 'rgba(37,99,235,0.08)', color: 'var(--primary-dark)', padding: '0.1rem 0.4rem', borderRadius: '6px', fontWeight: 600, fontSize: '0.88em' }}>{children}</code>,
                         table: ({ children }) => (
-                          <div style={{ overflowX: 'auto', margin: '0.5rem 0 0.25rem 0', borderRadius: '10px', border: '1px solid rgba(15, 23, 42, 0.08)', background: 'rgba(255,255,255,0.9)' }}>
+                          <div style={{
+                            maxHeight: '340px',
+                            overflowY: 'auto',
+                            overflowX: 'auto',
+                            margin: '0.5rem 0 0.25rem 0',
+                            borderRadius: '10px',
+                            border: '1px solid rgba(15, 23, 42, 0.08)',
+                            background: 'rgba(255,255,255,0.95)',
+                          }}>
                             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>{children}</table>
                           </div>
                         ),
-                        thead: ({ children }) => <thead style={{ background: 'rgba(37, 99, 235, 0.07)' }}>{children}</thead>,
+                        thead: ({ children }) => (
+                          <thead style={{ position: 'sticky', top: 0, zIndex: 1, background: '#f1f5f9' }}>{children}</thead>
+                        ),
                         th: ({ children, style }) => <th style={{ ...style, padding: '0.55rem 0.75rem', fontWeight: 700, color: 'var(--text-muted)', fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.3px', borderBottom: '1px solid rgba(15, 23, 42, 0.08)' }}>{children}</th>,
                         td: ({ children, style }) => <td style={{ ...style, padding: '0.5rem 0.75rem', borderBottom: '1px solid rgba(15, 23, 42, 0.05)' }}>{children}</td>,
                       }}
@@ -665,6 +677,44 @@ function Chat() {
                         })}
                       </div>
                     )}
+
+                    {/* Quick navigation button to Transactions page when reply includes a transaction list/table */}
+                    {(Boolean(msg.text && msg.text.includes('\n|---')) || Number(msg.metrics?.displayed_in_reply_count || 0) > 0) && (() => {
+                      const filterAction = Array.isArray(msg.suggestedActions)
+                        ? msg.suggestedActions.find((a) => a && a.type === 'filter_transactions')
+                        : null;
+                      const btnLabel =
+                        language === 'en' ? 'Open in Transactions' : 'Mở tại trang Giao dịch';
+                      return (
+                        <div style={{ marginTop: '0.45rem', display: 'flex', justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate('/transactions', {
+                                state: { prefilter: filterAction?.payload || {} },
+                              })
+                            }
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '0.4rem',
+                              padding: '0.38rem 0.78rem',
+                              borderRadius: '999px',
+                              border: '1px solid rgba(15, 23, 42, 0.14)',
+                              background: '#ffffff',
+                              color: 'var(--text-main)',
+                              fontSize: '0.78rem',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <i className="fa-solid fa-table-list" style={{ fontSize: '0.75rem', opacity: 0.75 }} />
+                            <span>{btnLabel}</span>
+                            <i className="fa-solid fa-arrow-right" style={{ fontSize: '0.7rem', opacity: 0.75 }} />
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
 

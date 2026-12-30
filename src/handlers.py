@@ -1,6 +1,4 @@
 """Endpoint business logic for BudgetBot."""
-import csv
-import io
 import logging
 from typing import Optional
 from src.config import config
@@ -16,11 +14,6 @@ def _store_local_job(job_id: str, payload: dict) -> None:
     while len(_local_jobs) > _MAX_LOCAL_JOBS:
         oldest_key = next(iter(_local_jobs))
         _local_jobs.pop(oldest_key, None)
-
-
-def _parse_csv(data: bytes) -> list:
-    """Parse CSV or tabular statement data with full Vietnamese bank support."""
-    return parse_statement(data, "statement.csv")
 
 
 def categorize_for_user(
@@ -81,8 +74,10 @@ def handle_upload(
     rag_service=None,
     receipt_extractor=None,
 ) -> dict:
+    import re
     import uuid
     from datetime import datetime, timezone
+    from pathlib import Path
     from src.adapters.receipt_extractor import (
         ReceiptExtractionError,
         get_default_receipt_extractor,
@@ -98,11 +93,15 @@ def handle_upload(
             "error_message": f"Tệp vượt quá dung lượng tối đa {config.upload_max_file_mb}MB.",
         }
 
-    key = f"{user_id}/{filename}"
-    
     # Create a unique job ID
     job_id = f"JOB#{uuid.uuid4().hex[:12]}"
     now = datetime.now(timezone.utc).isoformat()
+
+    safe_user_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(user_id or "anonymous")).strip("._") or "anonymous"
+    raw_base_name = Path(str(filename or "upload.bin").replace("\\", "/")).name
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", raw_base_name).lstrip(".") or "upload.bin"
+    safe_job = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id)
+    key = f"{safe_user_id}/{safe_job}_{safe_name}"
 
     location = storage.put(key, data)
 
@@ -115,6 +114,10 @@ def handle_upload(
     parsed_count = 0
     doc_type = None
     source_mode = None
+    upload_warning = None
+    upload_truncated = False
+    pages_processed = None
+    pages_total = None
 
     if is_media_file(filename):
         extractor = receipt_extractor or get_default_receipt_extractor()
@@ -143,6 +146,10 @@ def handle_upload(
 
         doc_type = extracted.get("doc_type")
         source_mode = extracted.get("source_mode")
+        upload_warning = extracted.get("warning")
+        upload_truncated = bool(extracted.get("truncated", False))
+        pages_processed = extracted.get("pages_processed")
+        pages_total = extracted.get("pages_total")
         rows = extracted.get("transactions") or []
         if not rows:
             err_msg = "Không tìm thấy giao dịch nào trong tệp ảnh/PDF này. Vui lòng thử ảnh rõ nét hơn."
@@ -205,7 +212,11 @@ def handle_upload(
             if cat_lower == "income":
                 txn["amount"] = abs(txn["amount"])
             elif cat_lower in {"food", "transport", "shopping", "utilities", "entertainment", "health", "subscriptions"}:
-                txn["amount"] = -abs(txn["amount"])
+                if row["amount"] > 0:
+                    txn["amount"] = abs(txn["amount"])
+                    txn["confidence"] = "low"
+                else:
+                    txn["amount"] = -abs(txn["amount"])
             else:
                 txn["amount"] = -abs(txn["amount"]) if row["amount"] < 0 else abs(txn["amount"])
 
@@ -226,7 +237,28 @@ def handle_upload(
                 if len(samples) < 5:
                     samples.append(txn)
     else:
-        rows = parse_statement(data, filename)
+        try:
+            rows = parse_statement(data, filename)
+        except Exception as exc:
+            err_msg = str(exc) or "Không thể đọc tệp sao kê. Vui lòng kiểm tra định dạng tệp."
+            _store_local_job(job_id, {
+                "job_id": job_id,
+                "user_id": user_id,
+                "status": "FAILED",
+                "filename": filename,
+                "created_at": now,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "error": err_msg,
+                "error_message": err_msg,
+            })
+            return {
+                "job_id": job_id,
+                "filename": filename,
+                "stored_at": location,
+                "status": "FAILED",
+                "error": err_msg,
+                "error_message": err_msg,
+            }
         parsed_count = len(rows)
         for row in rows:
             cat_result = categorize_for_user(
@@ -252,7 +284,11 @@ def handle_upload(
             if cat_lower == "income":
                 txn["amount"] = abs(txn["amount"])
             elif cat_lower in {"food", "transport", "shopping", "utilities", "entertainment", "health", "subscriptions"}:
-                txn["amount"] = -abs(txn["amount"])
+                if row["amount"] > 0:
+                    txn["amount"] = abs(txn["amount"])
+                    txn["confidence"] = "low"
+                else:
+                    txn["amount"] = -abs(txn["amount"])
             else:
                 if row["amount"] < 0:
                     txn["amount"] = -abs(txn["amount"])
@@ -280,7 +316,7 @@ def handle_upload(
         rag_service.sync_after_batch(user_id, inserted_txns)
 
     # Store completed job status locally (bounded + scoped to user_id)
-    _store_local_job(job_id, {
+    job_payload = {
         "job_id": job_id,
         "user_id": user_id,
         "status": "COMPLETED",
@@ -292,9 +328,8 @@ def handle_upload(
         "needs_review": needs_review,
         "all_transactions": all_transactions,
         "sample_categorized": samples,
-    })
-
-    return {
+    }
+    response_payload = {
         "job_id": job_id,
         "filename": filename,
         "stored_at": location,
@@ -308,6 +343,21 @@ def handle_upload(
         "all_transactions": all_transactions,
         "sample_categorized": samples,
     }
+    if upload_warning:
+        job_payload["warning"] = upload_warning
+        response_payload["warning"] = upload_warning
+    if upload_truncated:
+        job_payload["truncated"] = True
+        response_payload["truncated"] = True
+    if pages_processed is not None:
+        job_payload["pages_processed"] = pages_processed
+        response_payload["pages_processed"] = pages_processed
+    if pages_total is not None:
+        job_payload["pages_total"] = pages_total
+        response_payload["pages_total"] = pages_total
+
+    _store_local_job(job_id, job_payload)
+    return response_payload
 
 
 def handle_upload_status(user_id: str, job_id: str, userstore) -> dict:
@@ -445,7 +495,14 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
             else:
                 monthly_map[m]["expense"] += abs(amt)
 
-        for m in sorted(monthly_map.keys())[-12:]:
+        available_months = sorted(monthly_map.keys())
+        if month and len(str(month)) >= 4 and str(month)[:4].isdigit():
+            target_year_prefix = f"{str(month)[:4]}-"
+            selected_months = [m for m in available_months if m.startswith(target_year_prefix)]
+        else:
+            selected_months = available_months[-12:]
+
+        for m in selected_months:
             inc = round(monthly_map[m]["income"], 2)
             exp = round(monthly_map[m]["expense"], 2)
             monthly_trends.append({
@@ -456,6 +513,7 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
             })
     except Exception as exc:
         logger.warning("handle_summary could not compute monthly trends for user '%s': %s", user_id, exc)
+        available_months = []
         monthly_trends = []
 
     return {
@@ -470,6 +528,7 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
         "top_3_drivers": top_3_drivers,
         "total_spend": -total_expense,
         "monthly_trends": monthly_trends,
+        "available_months": available_months,
     }
 
 
@@ -660,54 +719,138 @@ def _extract_txn_parts(
     # 2. Amount extraction with Vietnamese slang & currency multipliers
     unit_multipliers = {
         "k": 1000, "nghìn": 1000, "nghin": 1000, "ngàn": 1000, "ngan": 1000,
+        "trăm": 100000, "tram": 100000,
         "lit": 100000, "lít": 100000, "loet": 100000, "loét": 100000,
         "củ": 1000000, "cu": 1000000, "triệu": 1000000, "trieu": 1000000,
         "tr": 1000000, "chai": 1000000, "m": 1000000,
     }
+    _large_space_units = {"triệu", "trieu", "trăm", "tram", "củ", "cu", "lít", "lit", "tr"}
+    _unit_alt = r"triệu|trieu|trăm|tram|nghìn|nghin|ngàn|ngan|loét|loet|chai|lít|lit|củ|cu|tr|k|m"
+    _trailing_guard = (
+        r"ngày|ngay|tháng|thang|năm|nam|hôm|hom|ly|cốc|coc|phần|phan|suất|suat|"
+        r"cái|cai|chiếc|chiec|bộ|bo|người|nguoi|k|tr|triệu|trieu|trăm|tram|củ|cu|lít|lit|chai|m"
+    )
 
     amount = None
     amount_span = None
     explicit_sign: Optional[str] = None
 
-    pattern_unit = re.search(
-        r"(?i)(?<![\w/.-])([+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(\d+(?:[.,]\d+)?)\s*(k|nghìn|nghin|ngàn|ngan|lít|lit|loét|loet|củ|cu|triệu|trieu|tr|chai)\b",
+    # 2a. Attached shorthand ("1tr5", "1tr25", "1trăm5", "1lít5", "1củ5", "1m5", "50k5"),
+    #     half-unit ("1 triệu rưỡi", "2 trăm rưỡi"), or space-separated shorthand for large units ("1 triệu 5", "2 trăm 5").
+    pattern_shorthand = re.search(
+        rf"(?i)(?<![\w/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(?P<int>\d+)\s*(?P<unit>{_unit_alt})"
+        rf"(?:(?P<frac_attached>\d{{1,3}})(?=\s*(?:đ|vnd|đồng|dong)(?![\w])|(?![\w]))"
+        rf"|\s+(?P<half>rưỡi|ruoi)\b"
+        rf"|\s+(?P<frac_space>\d{{1,3}})\b(?!\s*(?:{_trailing_guard})\b))"
+        rf"(?:\s*(?:đ|vnd|đồng|dong))?(?![\w])",
         msg,
     )
-    if pattern_unit:
-        explicit_sign = pattern_unit.group(1)
-        raw_num = pattern_unit.group(2).replace(",", ".")
-        unit_str = pattern_unit.group(3).lower()
+    if pattern_shorthand:
+        unit_str = pattern_shorthand.group("unit").lower()
+        frac_space = pattern_shorthand.group("frac_space")
+        if frac_space is not None and unit_str not in _large_space_units:
+            pattern_shorthand = None
+
+    if pattern_shorthand:
+        explicit_sign = pattern_shorthand.group("sign")
+        int_str = pattern_shorthand.group("int")
+        unit_str = pattern_shorthand.group("unit").lower()
+        mult = unit_multipliers.get(unit_str, 1)
+        frac_attached = pattern_shorthand.group("frac_attached")
+        frac_space = pattern_shorthand.group("frac_space")
+        half = pattern_shorthand.group("half")
         try:
-            val = float(raw_num)
-            mult = unit_multipliers.get(unit_str, 1)
+            if frac_attached is not None:
+                val = float(f"{int_str}.{frac_attached}")
+            elif half is not None:
+                val = float(int_str) + 0.5
+            else:
+                val = float(f"{int_str}.{frac_space}")
             amount = val * mult
-            amount_span = pattern_unit.span()
+            amount_span = pattern_shorthand.span()
         except ValueError:
             pass
     else:
-        pattern_plain = re.search(
-            r"(?i)(?<![\w/.-])([+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:đ|vnd|đồng)?\b",
+        # 2b. Standard integer/decimal + unit ("1.5tr", "50k", "2 trăm", "2 trăm nghìn", "1 triệu đồng")
+        pattern_unit = re.search(
+            rf"(?i)(?<![\w/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>{_unit_alt})"
+            rf"(?P<tram_k>\s*(?:nghìn|nghin|ngàn|ngan))?(?:\s*(?:đ|vnd|đồng|dong))?\b",
             msg,
         )
-        if pattern_plain:
-            explicit_sign = pattern_plain.group(1)
-            raw_s = pattern_plain.group(2).replace(".", "").replace(",", "")
+        if pattern_unit:
+            unit_str = pattern_unit.group("unit").lower()
+            if pattern_unit.group("tram_k") and unit_str not in ("trăm", "tram"):
+                span_end = pattern_unit.end("unit")
+                raw_span = (pattern_unit.start(), span_end)
+            else:
+                raw_span = pattern_unit.span()
+            explicit_sign = pattern_unit.group("sign")
+            raw_num = pattern_unit.group("num").replace(",", ".")
             try:
-                amount = float(raw_s)
-                amount_span = pattern_plain.span()
+                val = float(raw_num)
+                mult = unit_multipliers.get(unit_str, 1)
+                amount = val * mult
+                amount_span = raw_span
             except ValueError:
                 pass
+        else:
+            plain_matches = list(
+                re.finditer(
+                    r"(?i)(?<![\w/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?P<curr_pre>\$|usd)?\s*(?P<num>\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?P<curr_post>đ|vnd|đồng|dong)?\b",
+                    msg,
+                )
+            )
+            if plain_matches:
+                _qty_unit_re = re.compile(
+                    r"(?i)^\s*(?:cái|cai|chiếc|chiec|ly|cốc|coc|phần|phan|suất|suat|bộ|bo|"
+                    r"người|nguoi|chai|lon|hộp|hop|gói|goi|tờ|to|cuốn|cuon|quyển|quyen|"
+                    r"kg|g|ml|lít|lit|tháng|thang|ngày|ngay|năm|nam|tuần|tuan|giờ|gio|phút|phut|"
+                    r"items?|pcs?)\b"
+                )
+                candidates = [
+                    m for m in plain_matches
+                    if not (
+                        not m.group("curr_pre")
+                        and not m.group("curr_post")
+                        and _qty_unit_re.match(msg[m.end():])
+                    )
+                ]
+                pool = candidates if candidates else plain_matches
+
+                def _score_plain(m):
+                    has_curr = bool(m.group("curr_pre") or m.group("curr_post"))
+                    has_sep = bool(re.search(r"[.,]\d{3}", m.group("num")))
+                    raw_val = m.group("num").replace(".", "").replace(",", "")
+                    try:
+                        val = float(raw_val)
+                    except ValueError:
+                        val = 0.0
+                    return (1 if has_curr else 0, 1 if has_sep else 0, val, m.start())
+
+                best_match = max(pool, key=_score_plain)
+                explicit_sign = best_match.group("sign")
+                raw_s = best_match.group("num").replace(".", "").replace(",", "")
+                try:
+                    amount = float(raw_s)
+                    amount_span = best_match.span()
+                except ValueError:
+                    pass
 
     if amount is not None and amount_span is not None:
         msg = msg[:amount_span[0]] + " " + msg[amount_span[1]:]
 
-    # 3. Clean filler words from description
+    # 3. Clean filler words and leading entry command verbs from description
     cleaned_desc = re.sub(
         r"(?i)\b(on|ngày|ngay|hôm nay|hom nay|hôm qua|hom qua|yesterday|today|tầm|khoảng|khoang|giao dịch|giao dich|khoản|khoan)\b",
         " ",
         msg,
     )
     cleaned_desc = re.sub(r"\s+", " ", cleaned_desc).strip(" .,-:\"'")
+    cleaned_desc = re.sub(
+        r"(?i)^(?:hãy\s+|hay\s+|giúp tôi\s+|giup toi\s+)?(?:add|log|record|thêm|them|ghi\s+nhận|ghi\s+nhan|ghi|nhập|nhap)\s+(?=\S)",
+        "",
+        cleaned_desc,
+    ).strip(" .,-:\"'")
 
     return {
         "date": date_iso,
@@ -987,6 +1130,7 @@ def handle_chat_transaction(
         # Build update payload from new_raw
         explicit_cat = _detect_explicit_category(new_raw)
         updates: dict = {}
+        new_explicit_sign: Optional[str] = None
 
         if explicit_cat and (is_cat_command or _detect_explicit_category(new_raw) is not None):
             updates["category"] = explicit_cat
@@ -994,6 +1138,7 @@ def handle_chat_transaction(
             updates["engine"] = "user_confirmed"
         else:
             new_parts = _extract_txn_parts(new_raw, default_today=False)
+            new_explicit_sign = new_parts.get("explicit_sign")
             if new_parts["date"]:
                 updates["date"] = new_parts["date"]
             if not is_date_command:
@@ -1009,7 +1154,7 @@ def handle_chat_transaction(
                 }
 
         # Preview/apply against target (or return ambiguous list)
-        def _finalize_updates(base_txn: dict, raw_updates: dict) -> dict:
+        def _finalize_updates(base_txn: dict, raw_updates: dict, explicit_sign: Optional[str] = None) -> dict:
             final_u = dict(raw_updates)
             eff_desc = final_u.get("description", base_txn.get("description", ""))
             eff_date = final_u.get("date", base_txn.get("date", ""))
@@ -1029,22 +1174,40 @@ def handle_chat_transaction(
                 final_u["engine"] = cat_res.get("engine", "nlp_ml")
 
             eff_cat = final_u.get("category", base_txn.get("category", "Other"))
+            eff_cat_lower = str(eff_cat).lower()
             if "amount" in final_u or "category" in final_u:
-                final_u["amount"] = eff_abs_amt if str(eff_cat).lower() == "income" else -eff_abs_amt
+                if eff_cat_lower == "income":
+                    final_u["amount"] = eff_abs_amt
+                elif eff_cat_lower in ("transfer", "other"):
+                    if explicit_sign == "+":
+                        final_u["amount"] = eff_abs_amt
+                    elif explicit_sign == "-":
+                        final_u["amount"] = -eff_abs_amt
+                    else:
+                        base_amt = float(base_txn.get("amount", 0.0))
+                        final_u["amount"] = eff_abs_amt if base_amt >= 0 else -eff_abs_amt
+                else:
+                    final_u["amount"] = -eff_abs_amt
             return final_u
 
         if _are_distinct_txns(matches):
-            sample_updates = _finalize_updates(matches[0], updates)
+            resolved_candidates = []
+            for cand in matches[:5]:
+                cand_copy = dict(cand)
+                cand_copy["resolved_updates"] = _finalize_updates(
+                    cand, updates, explicit_sign=new_explicit_sign
+                )
+                resolved_candidates.append(cand_copy)
             return {
                 "status": "ambiguous",
                 "action": "edit",
-                "candidates": matches[:5],
-                "updates": sample_updates,
+                "candidates": resolved_candidates,
+                "updates": dict(updates),
                 "detail": f"Tìm thấy {len(matches)} giao dịch phù hợp. Hãy chọn đúng giao dịch muốn cập nhật:"
             }
 
         target = matches[0]
-        final_updates = _finalize_updates(target, updates)
+        final_updates = _finalize_updates(target, updates, explicit_sign=new_explicit_sign)
         updated_txn = userstore.update_transaction(user_id, target["id"], final_updates)
         if explicit_cat and final_updates.get("category") and final_updates["category"] != target.get("category"):
             record_category_feedback(
@@ -1170,7 +1333,7 @@ def handle_coach_simulate_purchase(
     )
 
 
-def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
+def handle_coach(user_id: str, ai_client, userstore, rag_service=None, lang: str = "vi") -> dict:
     """Generate budget insights based on the user's spending data, income, caps, forecast, and goals."""
     from datetime import datetime, timezone
     import json
@@ -1209,6 +1372,10 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
     chartData = [{"name": k, "value": v} for k, v in curr_totals.items()]
     chartData = sorted(chartData, key=lambda x: x["value"], reverse=True)
 
+    caps = caps_store.get_caps(user_id)
+    goals = goals_store.list_goals(user_id)
+    forecast = advisor.build_forecast(user_id=user_id, userstore=userstore, caps=caps, month=current_month_str)
+
     if rag_service is not None:
         coach_payload = rag_service.generate_coach_insights(
             user_id=user_id,
@@ -1216,6 +1383,10 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
             prev_totals=prev_totals,
             current_month_str=current_month_str,
             prev_month_str=prev_month_str,
+            lang=lang,
+            curr_income=curr_income,
+            forecast=forecast,
+            goals=goals,
         )
         return {
             "insights": coach_payload["insights"],
@@ -1224,10 +1395,6 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
             "anomalies": coach_payload.get("anomalies", []),
             "generated_at": now.isoformat(),
         }
-
-    caps = caps_store.get_caps(user_id)
-    goals = goals_store.list_goals(user_id)
-    forecast = advisor.build_forecast(user_id=user_id, userstore=userstore, caps=caps, month=current_month_str)
 
     summary_text = (
         f"Previous Month ({prev_month_str}) Spending: {prev_totals}. "
@@ -1244,7 +1411,7 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None) -> dict:
 Data Summary: {summary_text}
 
 Guidelines:
-- Respond in Vietnamese if most transaction descriptions or context are Vietnamese, otherwise English.
+- {"Respond in English for all user-facing strings (keep category keys in PascalCase)." if str(lang or "vi").strip().lower().startswith("en") else "Respond in Vietnamese for all user-facing strings (keep category keys in PascalCase)."}
 - Reference the user's actual income, spending categories, projected end-of-month balance, recurring leaks, or savings goals when relevant.
 - Do NOT suggest a budget cap for a category that already has one in Active Budget Caps unless raising/lowering it is clearly justified.
 
