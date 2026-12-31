@@ -381,7 +381,7 @@ def detect_cashflow_intent(
     # e.g. "cho", "cho tien", "ck", "chuyen khoan", "chuyen tien"
     bare_tokens = [tok for tok in core_unacc.split() if tok not in {"tien", "giao", "dich", "hom", "nay", "qua", "kia", "ngay", "moi", "vua"}]
     bare_phrase = " ".join(bare_tokens)
-    if bare_phrase in {"cho", "ck", "chuyen khoan", "chuyen tien", "tra no"}:
+    if bare_phrase in {"cho", "ck", "chuyen", "chuyen khoan", "chuyen tien", "tra no"}:
         if explicit_sign == "+":
             return {"intent": "income", "reason": "explicit_plus_generic"}
         if explicit_sign == "-" or (amount is not None and amount < 0):

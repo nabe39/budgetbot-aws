@@ -487,3 +487,40 @@ def test_llm_query_planner_negation_custom_range_groupby_weekdays_and_fallback()
     assert r_fb.execution_trace["excluded_categories"] == ["Food"]
 
 
+def test_verifier_extracts_vietnamese_shorthand_variants():
+    sample = "Bạn đã chi 20k, 20.000đ, 20,000 VND, 1.5tr, 1tr5, 20 ngàn, 1.2M và 2 triệu rưỡi."
+    extracted = FaithfulnessVerifier._extract_numbers(sample)
+    expected = [20000.0, 20000.0, 20000.0, 1500000.0, 1500000.0, 20000.0, 1200000.0, 2500000.0]
+    assert sorted(extracted) == sorted(expected)
+
+    # Hallucinated shorthand figures must be caught by Verification Gate
+    passed, score, discrepancies = FaithfulnessVerifier.verify(
+        "Tổng chi là 1tr5 và phí 20 ngàn, tương đương 1.2M",
+        {"total_expense": 500000.0},
+        [],
+    )
+    assert passed is False
+    assert score == 0.0
+    assert len(discrepancies) == 3
+
+    # Grounded shorthand figures must pass
+    passed_ok, score_ok, disc_ok = FaithfulnessVerifier.verify(
+        "Bạn đã chi 1tr5",
+        {"total_expense": 1500000.0},
+        [],
+    )
+    assert passed_ok is True
+    assert score_ok == 1.0
+    assert disc_ok == []
+
+    passed_m, score_m, disc_m = FaithfulnessVerifier.verify(
+        "Tổng chi là 1.5M",
+        {"total_expense": 1500000.0},
+        [],
+    )
+    assert passed_m is True
+    assert score_m == 1.0
+    assert disc_m == []
+
+
+

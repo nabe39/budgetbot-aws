@@ -28,7 +28,7 @@ export const translations = {
 
     'overview.title': 'Financial Overview',
     'overview.upload_title': 'Drag a statement here or click to browse',
-    'overview.upload_sub': 'Supported formats: .csv, .xlsx, .pdf, .png, .jpg',
+    'overview.upload_sub': 'Supported formats: .csv, .xlsx, .txt, .pdf, .png, .jpg, .webp',
     'overview.spending_summary': 'Spending Summary',
     'overview.all_time': 'Overview',
     'overview.current_month': 'This Month',
@@ -329,7 +329,7 @@ export const translations = {
 
     'overview.title': 'Tổng quan Tài chính',
     'overview.upload_title': 'Kéo thả tệp sao kê vào đây hoặc bấm để chọn',
-    'overview.upload_sub': 'Định dạng hỗ trợ: .csv, .xlsx, .pdf, .png, .jpg',
+    'overview.upload_sub': 'Định dạng hỗ trợ: .csv, .xlsx, .txt, .pdf, .png, .jpg, .webp',
     'overview.spending_summary': 'Tổng quan Chi tiêu',
     'overview.all_time': 'Tổng quan',
     'overview.current_month': 'Tháng này',

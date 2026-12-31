@@ -118,13 +118,13 @@ date,description,amount,true_category
 2026-10-05,NHAN TIEN CONG TAC PHI THANG 10,1500000,Income
 2026-11-05,Luong thang 11 Vingroup JSC,28000000,Income
 2026-01-25,Chuyen khoan den Nguyen Van A qua VietQR,-500000,Transfer
-2026-02-01,Chuyen tien tra tien phong tro thang 02,-4500000,Transfer
+2026-02-01,Chuyen tien tra tien phong tro thang 02,-4500000,Utilities
 2026-02-20,Nap tien nguon Viettel Money tu the ATM BIDV,-1000000,Transfer
 2026-03-10,MBBank chuyen tien mien phi Napas 247 cho Tran Thi B,-200000,Transfer
 2026-04-01,Gui tien tieu vat cho em gai hoc dai hoc xa nha,-5000000,Transfer
 2026-04-15,Rut tien tu vi ShopeePay ve tai khoan Techcombank,-500000,Transfer
-2026-05-01,CHUYEN KHOAN TIEN PHONG,-4800000,Transfer
-2026-05-20,Chuyen khoan gop tien sinh nhat Le Van Cuong,-200000,Transfer
+2026-05-01,CHUYEN KHOAN TIEN PHONG,-4800000,Utilities
+2026-05-20,Chuyen khoan gop tien sinh nhat Le Van Cuong,-200000,Shopping
 2026-06-10,Chia tien bua lau toi qua gui lai Truong,-300000,Food
 2026-07-01,Chuyen khoan tra no tien mua ho do hom truoc,-2000000,Transfer
 2026-08-15,Chuyen tien dat coc thue can ho studio,-1500000,Transfer

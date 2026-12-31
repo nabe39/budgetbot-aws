@@ -69,29 +69,6 @@ export default function Register() {
             </p>
           </div>
 
-          <div className="showcase-widget">
-            <div className="widget-row">
-              <div>
-                <div className="widget-eyebrow">
-                  {language === 'vi' ? 'ĐỘ CHÍNH XÁC PHÂN LOẠI' : 'NLP ACCURACY'}
-                </div>
-                <div className="widget-metric">96.2%</div>
-                <span className="widget-delta">
-                  <i className="fa-solid fa-sparkles"></i>
-                  {language === 'vi' ? 'Tự học theo thói quen chi tiêu' : 'Adapts to your habits'}
-                </span>
-              </div>
-              <div className="widget-bars" aria-hidden="true">
-                <span className="widget-bar" style={{ height: '50%' }} />
-                <span className="widget-bar" style={{ height: '65%' }} />
-                <span className="widget-bar" style={{ height: '74%' }} />
-                <span className="widget-bar" style={{ height: '82%' }} />
-                <span className="widget-bar" style={{ height: '88%' }} />
-                <span className="widget-bar highlight" style={{ height: '98%' }} />
-              </div>
-            </div>
-          </div>
-
           <div className="showcase-pillars">
             <div className="pillar-item">
               <span className="pillar-num">[01]</span>

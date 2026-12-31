@@ -133,6 +133,7 @@ export default function OverviewScreen({ navigation }) {
         multiple: true,
         type: [
           'text/csv',
+          'text/plain',
           'application/pdf',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'image/*',
@@ -196,7 +197,7 @@ export default function OverviewScreen({ navigation }) {
     const title = language === 'vi' ? 'Chọn nguồn tải lên' : 'Choose Upload Source';
     const optPhotos = language === 'vi' ? 'Chọn ảnh từ thư viện' : 'Choose from Photo Library';
     const optCamera = language === 'vi' ? 'Chụp ảnh hóa đơn' : 'Take Receipt Photo';
-    const optFiles = language === 'vi' ? 'Chọn tệp (.csv, .xlsx, .pdf)' : 'Choose Files (.csv, .xlsx, .pdf)';
+    const optFiles = language === 'vi' ? 'Chọn tệp (.csv, .xlsx, .txt, .pdf)' : 'Choose Files (.csv, .xlsx, .txt, .pdf)';
     const optCancel = language === 'vi' ? 'Hủy' : 'Cancel';
 
     if (Platform.OS === 'ios') {
@@ -374,7 +375,7 @@ export default function OverviewScreen({ navigation }) {
                     : t('overview.upload_title')}
                 </Text>
                 <Text style={styles.uploadSub} numberOfLines={1}>
-                  .csv, .xlsx, .pdf, .png, .jpg, .webp
+                  .csv, .xlsx, .txt, .pdf, .png, .jpg, .webp
                 </Text>
               </View>
               <View style={styles.uploadBtnPill}>

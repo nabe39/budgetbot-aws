@@ -95,7 +95,7 @@ export const translations = {
 
     // Overview
     'overview.upload_title': 'Drag a statement here or click to browse',
-    'overview.upload_sub': 'Supports multi-file upload: .csv, .xlsx, .pdf, .png, .jpg, .webp',
+    'overview.upload_sub': 'Supports multi-file upload: .csv, .xlsx, .txt, .pdf, .png, .jpg, .webp',
     'overview.spending_summary': 'Spending Summary',
     'overview.filter': 'Filter',
     'overview.no_data': 'No data available. Please upload a bank statement.',
@@ -501,7 +501,7 @@ export const translations = {
 
     // Overview
     'overview.upload_title': 'Kéo thả tệp sao kê vào đây hoặc bấm để chọn',
-    'overview.upload_sub': 'Hỗ trợ chọn nhiều file cùng lúc: .csv, .xlsx, .pdf, .png, .jpg, .webp',
+    'overview.upload_sub': 'Hỗ trợ chọn nhiều file cùng lúc: .csv, .xlsx, .txt, .pdf, .png, .jpg, .webp',
     'overview.spending_summary': 'Tổng quan Chi tiêu',
     'overview.filter': 'Lọc',
     'overview.no_data': 'Chưa có dữ liệu. Vui lòng tải lên sao kê ngân hàng.',

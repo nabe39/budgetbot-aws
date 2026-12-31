@@ -753,6 +753,47 @@ def test_aud_10_coach_sync_anomaly_transfer_and_local_ai_word_boundary():
     assert "Tổng Thu Nhập" not in reply_nhap
 
 
+def test_c03_chat_transaction_transfer_direction_and_description():
+    import uuid
+    from src.app import app
+
+    assert handlers._extract_txn_parts("chuyển khoản 500k")["description"] == "chuyển khoản"
+    assert handlers._extract_txn_parts("chuyển  khoản 500k")["description"] == "chuyển khoản"
+    assert handlers._extract_txn_parts("thêm khoản ăn trưa 50k")["description"] == "ăn trưa"
+
+    client = TestClient(app)
+    uid = f"c03-{uuid.uuid4().hex[:8]}"
+    headers = {"Authorization": f"Bearer {create_access_token({'sub': uid})}"}
+
+    r_ck = client.post("/chat/transaction", json={"message": "chuyển khoản 500k"}, headers=headers)
+    assert r_ck.status_code == 200
+    d_ck = r_ck.json()
+    assert d_ck["status"] == "clarify_direction", d_ck
+    assert d_ck["draft"]["description"] == "chuyển khoản"
+    assert d_ck["draft"]["inflow_category"] == "Income"
+    assert d_ck["draft"]["outflow_category"] == "Transfer"
+
+    r_ct = client.post("/chat/transaction", json={"message": "chuyển tiền 500k"}, headers=headers)
+    assert r_ct.status_code == 200
+    d_ct = r_ct.json()
+    assert d_ct["status"] == "clarify_direction", d_ct
+    assert d_ct["draft"]["description"] == "chuyển tiền"
+
+    r_pos = client.post("/chat/transaction", json={"message": "+500k chuyển tiền"}, headers=headers)
+    assert r_pos.status_code == 200
+    d_pos = r_pos.json()
+    assert d_pos["status"] == "saved", d_pos
+    assert d_pos["transaction"]["category"] == "Income"
+    assert d_pos["transaction"]["amount"] == 500000.0
+
+    r_neg = client.post("/chat/transaction", json={"message": "-500k chuyển khoản"}, headers=headers)
+    assert r_neg.status_code == 200
+    d_neg = r_neg.json()
+    assert d_neg["status"] == "saved", d_neg
+    assert d_neg["transaction"]["category"] == "Transfer"
+    assert d_neg["transaction"]["amount"] == -500000.0
+
+
 
 
 

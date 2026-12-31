@@ -840,10 +840,11 @@ def _extract_txn_parts(
         msg = msg[:amount_span[0]] + " " + msg[amount_span[1]:]
 
     # 3. Clean filler words and leading entry command verbs from description
+    msg_norm = re.sub(r"\s+", " ", msg)
     cleaned_desc = re.sub(
-        r"(?i)\b(on|ngày|ngay|hôm nay|hom nay|hôm qua|hom qua|yesterday|today|tầm|khoảng|khoang|giao dịch|giao dich|khoản|khoan)\b",
+        r"(?i)(?:\b(?:on|ngày|ngay|hôm nay|hom nay|hôm qua|hom qua|yesterday|today|tầm|khoảng|khoang|giao dịch|giao dich)\b|(?<!chuyển\s)(?<!chuyen\s)\b(?:khoản|khoan)\b)",
         " ",
-        msg,
+        msg_norm,
     )
     cleaned_desc = re.sub(r"\s+", " ", cleaned_desc).strip(" .,-:\"'")
     cleaned_desc = re.sub(
@@ -922,7 +923,7 @@ def _classify_chat_draft(
     cat_result = categorize_for_user(
         user_id=user_id,
         description=parts["description"],
-        amount=signed_hint if signed_hint is not None else abs_amt,
+        amount=signed_hint,
         date=parts["date"],
         ai_client=ai_engine,
         userstore=userstore,

@@ -61,14 +61,37 @@ class FaithfulnessVerifier:
                 pass
         sanitized = re.sub(comma_pattern, " ", sanitized)
 
-        # 3. Shorthand like '35k', '850k', '15tr', '4.5tr', '4,5 triệu'
-        shorthand_pattern = r"(?<!\d)(\d+(?:[\.,]\d+)?)\s*(k|tr|triệu|nghìn)\b"
+        # 3. Shorthand monetary amounts:
+        # 3a. Attached shorthand (e.g., '1tr5', '1tr25', '2triệu5', '50k5', '1m5')
+        attached_shorthand_pattern = r"(?<!\d)(\d+)(tr|triệu|trieu|k|m)(\d{1,3})\b"
+        for int_part, unit, frac_part in re.findall(attached_shorthand_pattern, sanitized, re.IGNORECASE):
+            num = float(f"{int_part}.{frac_part}")
+            u = unit.lower()
+            if u == "k":
+                found.append(num * 1000)
+            else:
+                found.append(num * 1000000)
+        sanitized = re.sub(attached_shorthand_pattern, " ", sanitized, flags=re.IGNORECASE)
+
+        # 3b. Half-unit Vietnamese shorthand (e.g., '1 triệu rưỡi', '2tr rưỡi', '50k rưỡi')
+        half_shorthand_pattern = r"(?<!\d)(\d+)\s*(tr|triệu|trieu|k|nghìn|nghin|ngàn|ngan)\s+(?:rưỡi|ruoi)\b"
+        for int_part, unit in re.findall(half_shorthand_pattern, sanitized, re.IGNORECASE):
+            num = float(int_part) + 0.5
+            u = unit.lower()
+            if u in ("k", "nghìn", "nghin", "ngàn", "ngan"):
+                found.append(num * 1000)
+            else:
+                found.append(num * 1000000)
+        sanitized = re.sub(half_shorthand_pattern, " ", sanitized, flags=re.IGNORECASE)
+
+        # 3c. Standard number + unit shorthand (e.g., '35k', '850k', '15tr', '4.5tr', '4,5 triệu', '20 ngàn', '1.2M')
+        shorthand_pattern = r"(?<!\d)(\d+(?:[\.,]\d+)?)\s*(k|nghìn|nghin|ngàn|ngan|tr|triệu|trieu|m)\b"
         for val, unit in re.findall(shorthand_pattern, sanitized, re.IGNORECASE):
             num = float(val.replace(",", "."))
             u = unit.lower()
-            if u in ("k", "nghìn"):
+            if u in ("k", "nghìn", "nghin", "ngàn", "ngan"):
                 found.append(num * 1000)
-            elif u in ("tr", "triệu"):
+            elif u in ("tr", "triệu", "trieu", "m"):
                 found.append(num * 1000000)
         sanitized = re.sub(shorthand_pattern, " ", sanitized, flags=re.IGNORECASE)
 
