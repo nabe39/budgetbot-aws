@@ -88,14 +88,21 @@ def filter_transactions(
             continue
         filtered.append(tx)
 
+    def _sort_dt(dt: datetime) -> datetime:
+        if dt.tzinfo is not None:
+            from pfm_rag.time_utils import get_app_timezone
+
+            return dt.astimezone(get_app_timezone()).replace(tzinfo=None)
+        return dt
+
     if order_by == "amount_desc":
-        filtered.sort(key=lambda t: (t.amount, t.date), reverse=True)
+        filtered.sort(key=lambda t: (t.amount, _sort_dt(t.date)), reverse=True)
     elif order_by == "amount_asc":
-        filtered.sort(key=lambda t: (t.amount, t.date))
+        filtered.sort(key=lambda t: (t.amount, _sort_dt(t.date)))
     elif order_by == "date_asc":
-        filtered.sort(key=lambda t: t.date)
+        filtered.sort(key=lambda t: _sort_dt(t.date))
     elif order_by == "date_desc":
-        filtered.sort(key=lambda t: t.date, reverse=True)
+        filtered.sort(key=lambda t: _sort_dt(t.date), reverse=True)
 
     if limit is not None and limit > 0:
         filtered = filtered[: int(limit)]
@@ -136,9 +143,12 @@ def aggregate_transactions_metrics(
         cat_expenses = list(all_expenses)
         cat_incomes = list(all_incomes)
 
-    has_extra_filters = any(
-        x is not None and x != []
-        for x in (keywords, excluded_keywords, transaction_ids, min_amount, max_amount, day_type, weekdays)
+    has_extra_filters = (
+        transaction_ids is not None
+        or any(
+            x is not None and x != []
+            for x in (keywords, excluded_keywords, min_amount, max_amount, day_type, weekdays)
+        )
     )
     if has_extra_filters:
         filtered_expenses = filter_transactions(
@@ -171,36 +181,60 @@ def aggregate_transactions_metrics(
             else all_expenses
         )
 
+    _income_cat_names = {"income", "thu nhập", "thu nhap", "lương", "luong"}
+    is_income_targeted = bool(target_cats and any(c.strip().lower() in _income_cat_names for c in target_cats))
+    income_scoped = bool(excl_cat_set or has_extra_filters or is_income_targeted)
     total_inc = round(
-        sum(t.amount for t in (filtered_incomes if (excl_cat_set or has_extra_filters) else all_incomes)),
+        sum(t.amount for t in (filtered_incomes if income_scoped else all_incomes)),
         2,
     )
 
+    def _effective_expense_total(tx_list: Sequence[Transaction]) -> float:
+        by_c: Dict[str, float] = {}
+        for t in tx_list:
+            delta = -t.amount if bool((t.metadata or {}).get("is_refund")) else t.amount
+            by_c[t.category] = by_c.get(t.category, 0.0) + delta
+        return round(sum(max(0.0, v) for v in by_c.values()), 2)
+
+    period_total_exp = _effective_expense_total(all_expenses)
+    is_scoped_query = bool(target_cats or excl_cat_set or has_extra_filters)
+
+    non_refund_expenses = [t for t in filtered_expenses if not bool((t.metadata or {}).get("is_refund"))]
     if filtered_expenses:
-        amounts = [t.amount for t in filtered_expenses]
-        total_exp = round(sum(amounts), 2)
-        count = len(amounts)
-        avg_exp = round(total_exp / count, 2)
-        max_exp = max(amounts)
-        min_exp = min(amounts)
+        total_exp = _effective_expense_total(filtered_expenses)
+        count = len(filtered_expenses)
+        avg_exp = round(total_exp / count, 2) if count > 0 else 0.0
+        if non_refund_expenses:
+            max_tx = max(non_refund_expenses, key=lambda t: (t.amount, t.date))
+            max_exp = max_tx.amount
+            max_exp_desc = max_tx.description or max_tx.category
+            min_exp = min(t.amount for t in non_refund_expenses)
+        else:
+            max_exp = 0.0
+            max_exp_desc = ""
+            min_exp = 0.0
     else:
         total_exp = 0.0
         count = 0
         avg_exp = 0.0
         max_exp = 0.0
+        max_exp_desc = ""
         min_exp = 0.0
 
-    income_count = len(filtered_incomes)
+    income_count = len(filtered_incomes) if income_scoped else len(all_incomes)
     total_tx_count = count + income_count
 
     cat_sums: Dict[str, float] = {}
     cat_counts: Dict[str, int] = {}
     for t in breakdown_source:
-        cat_sums[t.category] = round(cat_sums.get(t.category, 0.0) + t.amount, 2)
+        delta = -t.amount if bool((t.metadata or {}).get("is_refund")) else t.amount
+        cat_sums[t.category] = round(cat_sums.get(t.category, 0.0) + delta, 2)
         cat_counts[t.category] = cat_counts.get(t.category, 0) + 1
+    cat_sums = {k: max(0.0, v) for k, v in cat_sums.items() if v > 0}
     sorted_breakdown = dict(sorted(cat_sums.items(), key=lambda item: item[1], reverse=True))
 
-    net_savings = round(total_inc - total_exp, 2)
+    savings_expense_base = period_total_exp if (target_cats and not has_extra_filters and not is_income_targeted) else total_exp
+    net_savings = round(total_inc - savings_expense_base, 2)
     savings_rate = (net_savings / total_inc * 100.0) if total_inc > 0 else 0.0
 
     return {
@@ -209,8 +243,11 @@ def aggregate_transactions_metrics(
         "income_transaction_count": income_count,
         "total_transaction_count": total_tx_count,
         "total_expense": total_exp,
+        "period_total_expense": period_total_exp,
+        "is_scoped_query": is_scoped_query,
         "average_expense": avg_exp,
         "max_expense": max_exp,
+        "max_expense_description": max_exp_desc,
         "min_expense": min_exp,
         "total_income": total_inc,
         "net_savings": net_savings,
@@ -290,6 +327,7 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
                 ":memory:", check_same_thread=False
             )
             self._persistent_conn.row_factory = sqlite3.Row
+            self._persistent_conn.create_function("LOWER", 1, lambda s: s.lower() if isinstance(s, str) else s)
         else:
             parent = Path(db_path).expanduser().resolve().parent
             parent.mkdir(parents=True, exist_ok=True)
@@ -309,6 +347,7 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
             else:
                 conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
                 conn.row_factory = sqlite3.Row
+                conn.create_function("LOWER", 1, lambda s: s.lower() if isinstance(s, str) else s)
                 try:
                     yield conn
                     conn.commit()
@@ -478,20 +517,20 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
         params: List[Any] = [user_id]
 
         if start_date:
-            query += " AND date >= ?"
+            query += " AND replace(date, ' ', 'T') >= ?"
             params.append(start_date.isoformat())
         if end_date:
-            query += " AND date <= ?"
+            query += " AND replace(date, ' ', 'T') <= ?"
             params.append(end_date.isoformat())
 
         target_cats = self._resolve_categories(category, categories)
         if len(target_cats) == 1:
-            query += " AND category = ?"
+            query += " AND LOWER(category) = LOWER(?)"
             params.append(target_cats[0])
         elif len(target_cats) > 1:
             placeholders = ", ".join("?" for _ in target_cats)
-            query += f" AND category IN ({placeholders})"
-            params.extend(target_cats)
+            query += f" AND LOWER(category) IN ({placeholders})"
+            params.extend(c.lower() for c in target_cats)
 
         if expenses_only:
             query += " AND is_income = 0"
@@ -542,9 +581,9 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
         """
         Executes verified deterministic SQL aggregations for totals, averages, and breakdowns.
         """
-        if any(
+        if transaction_ids is not None or any(
             x is not None and x != []
-            for x in (keywords, excluded_categories, excluded_keywords, transaction_ids, min_amount, max_amount, day_type, weekdays)
+            for x in (keywords, excluded_categories, excluded_keywords, min_amount, max_amount, day_type, weekdays)
         ):
             period_txs = self.get_transactions(user_id, start_date=start_date, end_date=end_date)
             target_cats = self._resolve_categories(category, categories)
@@ -566,12 +605,15 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
 
         cat_filter = ""
         if len(target_cats) == 1:
-            cat_filter = " AND category = ?"
+            cat_filter = " AND LOWER(category) = LOWER(?)"
             params.append(target_cats[0])
         elif len(target_cats) > 1:
             placeholders = ", ".join("?" for _ in target_cats)
-            cat_filter = f" AND category IN ({placeholders})"
-            params.extend(target_cats)
+            cat_filter = f" AND LOWER(category) IN ({placeholders})"
+            params.extend(c.lower() for c in target_cats)
+
+        _income_cat_names = {"income", "thu nhập", "thu nhap", "lương", "luong"}
+        is_income_targeted = bool(target_cats and any(c.strip().lower() in _income_cat_names for c in target_cats))
 
         with self._connection() as conn:
             exp_row = conn.execute(
@@ -583,17 +625,22 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
                     COALESCE(MAX(amount), 0.0) as max_amount,
                     COALESCE(MIN(amount), 0.0) as min_amount
                 FROM transactions
-                WHERE user_id = ? AND date >= ? AND date <= ? AND is_income = 0 {cat_filter}
+                WHERE user_id = ? AND replace(date, ' ', 'T') >= ? AND replace(date, ' ', 'T') <= ? AND is_income = 0 {cat_filter}
                 """,
                 params,
             ).fetchone()
 
-            inc_params = [user_id, start_date.isoformat(), end_date.isoformat()]
+            inc_params: List[Any] = [user_id, start_date.isoformat(), end_date.isoformat()]
+            inc_cat_filter = ""
+            if is_income_targeted:
+                inc_placeholders = ", ".join("?" for _ in target_cats)
+                inc_cat_filter = f" AND LOWER(category) IN ({inc_placeholders})"
+                inc_params.extend(c.lower() for c in target_cats)
             inc_row = conn.execute(
-                """
+                f"""
                 SELECT COUNT(*) as inc_count, COALESCE(SUM(amount), 0.0) as total_income
                 FROM transactions
-                WHERE user_id = ? AND date >= ? AND date <= ? AND is_income = 1
+                WHERE user_id = ? AND replace(date, ' ', 'T') >= ? AND replace(date, ' ', 'T') <= ? AND is_income = 1 {inc_cat_filter}
                 """,
                 inc_params,
             ).fetchone()
@@ -602,26 +649,52 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
             breakdown_filter = ""
             if len(target_cats) > 1:
                 placeholders = ", ".join("?" for _ in target_cats)
-                breakdown_filter = f" AND category IN ({placeholders})"
-                breakdown_params.extend(target_cats)
+                breakdown_filter = f" AND LOWER(category) IN ({placeholders})"
+                breakdown_params.extend(c.lower() for c in target_cats)
 
             cat_rows = conn.execute(
                 f"""
                 SELECT category, SUM(amount) as cat_total, COUNT(*) as cat_count
                 FROM transactions
-                WHERE user_id = ? AND date >= ? AND date <= ? AND is_income = 0 {breakdown_filter}
+                WHERE user_id = ? AND replace(date, ' ', 'T') >= ? AND replace(date, ' ', 'T') <= ? AND is_income = 0 {breakdown_filter}
                 GROUP BY category
                 ORDER BY cat_total DESC
                 """,
                 breakdown_params,
             ).fetchall()
 
+            max_row = conn.execute(
+                f"""
+                SELECT description, category
+                FROM transactions
+                WHERE user_id = ? AND replace(date, ' ', 'T') >= ? AND replace(date, ' ', 'T') <= ? AND is_income = 0 {cat_filter}
+                ORDER BY amount DESC, date DESC
+                LIMIT 1
+                """,
+                params,
+            ).fetchone()
+
             exp_count = int(exp_row["count"])
-            inc_count = int(inc_row["inc_count"]) if not target_cats or any(c.lower() == "income" for c in target_cats) else 0
+            inc_count = int(inc_row["inc_count"])
             total_exp = float(exp_row["total"])
+            if target_cats:
+                period_exp_row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(amount), 0.0) as period_total
+                    FROM transactions
+                    WHERE user_id = ? AND replace(date, ' ', 'T') >= ? AND replace(date, ' ', 'T') <= ? AND is_income = 0
+                    """,
+                    (user_id, start_date.isoformat(), end_date.isoformat()),
+                ).fetchone()
+                raw_period_total = period_exp_row["period_total"] if period_exp_row else total_exp
+                period_total_exp = float(raw_period_total)
+            else:
+                period_total_exp = total_exp
             total_inc = float(inc_row["total_income"])
-            net_savings = total_inc - total_exp
+            savings_base = period_total_exp if (target_cats and not is_income_targeted) else total_exp
+            net_savings = total_inc - savings_base
             savings_rate = (net_savings / total_inc * 100) if total_inc > 0 else 0.0
+            max_exp_desc = (max_row["description"] or max_row["category"]) if max_row else ""
 
             return {
                 "transaction_count": exp_count,
@@ -629,8 +702,11 @@ class SQLiteDatabaseAdapter(DatabaseAdapter):
                 "income_transaction_count": inc_count,
                 "total_transaction_count": exp_count + inc_count,
                 "total_expense": total_exp,
+                "period_total_expense": period_total_exp,
+                "is_scoped_query": bool(target_cats),
                 "average_expense": float(exp_row["avg_amount"]),
                 "max_expense": float(exp_row["max_amount"]),
+                "max_expense_description": max_exp_desc,
                 "min_expense": float(exp_row["min_amount"]),
                 "total_income": total_inc,
                 "net_savings": net_savings,
@@ -660,10 +736,15 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
     Supports psycopg (v3) or psycopg2 via lazy driver import.
     """
 
-    def __init__(self, dsn: str, auto_init: bool = True):
+    table_name: str = "pfm_rag_transactions"
+
+    def __init__(self, dsn: str, auto_init: bool = True, table_name: str = "pfm_rag_transactions"):
         if not dsn:
             raise ValueError("A PostgreSQL DSN connection string is required.")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(table_name or "")):
+            raise ValueError(f"Invalid PostgreSQL table name: {table_name!r}")
         self.dsn = dsn
+        self.table_name = table_name
         self._driver_name, self._driver = self._load_driver()
         if auto_init:
             self._init_db()
@@ -712,11 +793,12 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
         return conn.cursor()
 
     def _init_db(self) -> None:
+        tbl = self.table_name
         with self._connection() as conn:
             with self._cursor(conn) as cur:
                 cur.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS transactions (
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {tbl} (
                         id TEXT NOT NULL,
                         user_id TEXT NOT NULL,
                         date TIMESTAMP NOT NULL,
@@ -725,16 +807,16 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
                         description TEXT DEFAULT '',
                         wallet_type TEXT DEFAULT 'Tiền mặt',
                         is_income BOOLEAN NOT NULL DEFAULT FALSE,
-                        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
                         PRIMARY KEY (user_id, id)
                     )
                     """
                 )
                 cur.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_pg_tx_user_date ON transactions(user_id, date)"
+                    f"CREATE INDEX IF NOT EXISTS idx_pg_{tbl}_user_date ON {tbl}(user_id, date)"
                 )
                 cur.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_pg_tx_user_cat ON transactions(user_id, category)"
+                    f"CREATE INDEX IF NOT EXISTS idx_pg_{tbl}_user_cat ON {tbl}(user_id, category)"
                 )
 
     @staticmethod
@@ -769,11 +851,12 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
     def save_transactions(self, transactions: List[Transaction]) -> None:
         if not transactions:
             return
+        tbl = self.table_name
         with self._connection() as conn:
             with self._cursor(conn) as cur:
                 cur.executemany(
-                    """
-                    INSERT INTO transactions (
+                    f"""
+                    INSERT INTO {tbl} (
                         id, user_id, date, amount, category, description, wallet_type, is_income, metadata
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
                     ON CONFLICT (user_id, id) DO UPDATE SET
@@ -802,10 +885,11 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
                 )
 
     def get_transaction(self, user_id: str, transaction_id: str) -> Optional[Transaction]:
+        tbl = self.table_name
         with self._connection() as conn:
             with self._cursor(conn) as cur:
                 cur.execute(
-                    "SELECT * FROM transactions WHERE user_id = %s AND id = %s",
+                    f"SELECT * FROM {tbl} WHERE user_id = %s AND id = %s",
                     (user_id, transaction_id),
                 )
                 row = cur.fetchone()
@@ -830,7 +914,7 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
         limit: Optional[int] = None,
         expenses_only: bool = False,
     ) -> List[Transaction]:
-        query = "SELECT * FROM transactions WHERE user_id = %s"
+        query = f"SELECT * FROM {self.table_name} WHERE user_id = %s"
         params: List[Any] = [user_id]
 
         if start_date:
@@ -897,9 +981,9 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
         day_type: Optional[str] = None,
         weekdays: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
-        if any(
+        if transaction_ids is not None or any(
             x is not None and x != []
-            for x in (keywords, excluded_categories, excluded_keywords, transaction_ids, min_amount, max_amount, day_type, weekdays)
+            for x in (keywords, excluded_categories, excluded_keywords, min_amount, max_amount, day_type, weekdays)
         ):
             period_txs = self.get_transactions(user_id, start_date=start_date, end_date=end_date)
             target_cats = SQLiteDatabaseAdapter._resolve_categories(category, categories)
@@ -921,12 +1005,12 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
 
         cat_filter = ""
         if len(target_cats) == 1:
-            cat_filter = " AND category = %s"
+            cat_filter = " AND LOWER(category) = LOWER(%s)"
             params.append(target_cats[0])
         elif len(target_cats) > 1:
             placeholders = ", ".join("%s" for _ in target_cats)
-            cat_filter = f" AND category IN ({placeholders})"
-            params.extend(target_cats)
+            cat_filter = f" AND LOWER(category) IN ({placeholders})"
+            params.extend(c.lower() for c in target_cats)
 
         with self._connection() as conn:
             with self._cursor(conn) as cur:
@@ -938,20 +1022,28 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
                         COALESCE(AVG(amount), 0.0) AS avg_amount,
                         COALESCE(MAX(amount), 0.0) AS max_amount,
                         COALESCE(MIN(amount), 0.0) AS min_amount
-                    FROM transactions
+                    FROM {self.table_name}
                     WHERE user_id = %s AND date >= %s AND date <= %s AND is_income = FALSE {cat_filter}
                     """,
                     params,
                 )
                 exp_row = cur.fetchone()
 
+                _income_cat_names = {"income", "thu nhập", "thu nhap", "lương", "luong"}
+                is_income_targeted = bool(target_cats and any(c.strip().lower() in _income_cat_names for c in target_cats))
+                inc_params: List[Any] = [user_id, start_date, end_date]
+                inc_cat_filter = ""
+                if is_income_targeted:
+                    inc_placeholders = ", ".join("%s" for _ in target_cats)
+                    inc_cat_filter = f" AND LOWER(category) IN ({inc_placeholders})"
+                    inc_params.extend(c.lower() for c in target_cats)
                 cur.execute(
-                    """
+                    f"""
                     SELECT COUNT(*) AS inc_count, COALESCE(SUM(amount), 0.0) AS total_income
-                    FROM transactions
-                    WHERE user_id = %s AND date >= %s AND date <= %s AND is_income = TRUE
+                    FROM {self.table_name}
+                    WHERE user_id = %s AND date >= %s AND date <= %s AND is_income = TRUE {inc_cat_filter}
                     """,
-                    (user_id, start_date, end_date),
+                    inc_params,
                 )
                 inc_row = cur.fetchone()
 
@@ -959,13 +1051,13 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
                 breakdown_filter = ""
                 if len(target_cats) > 1:
                     placeholders = ", ".join("%s" for _ in target_cats)
-                    breakdown_filter = f" AND category IN ({placeholders})"
-                    breakdown_params.extend(target_cats)
+                    breakdown_filter = f" AND LOWER(category) IN ({placeholders})"
+                    breakdown_params.extend(c.lower() for c in target_cats)
 
                 cur.execute(
                     f"""
                     SELECT category, SUM(amount) AS cat_total, COUNT(*) AS cat_count
-                    FROM transactions
+                    FROM {self.table_name}
                     WHERE user_id = %s AND date >= %s AND date <= %s AND is_income = FALSE {breakdown_filter}
                     GROUP BY category
                     ORDER BY cat_total DESC
@@ -974,13 +1066,44 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
                 )
                 cat_rows = cur.fetchall()
 
+                cur.execute(
+                    f"""
+                    SELECT description, category
+                    FROM {self.table_name}
+                    WHERE user_id = %s AND date >= %s AND date <= %s AND is_income = FALSE {cat_filter}
+                    ORDER BY amount DESC, date DESC
+                    LIMIT 1
+                    """,
+                    params,
+                )
+                max_row = cur.fetchone()
+
+                period_exp_row = None
+                if target_cats:
+                    cur.execute(
+                        f"""
+                        SELECT COALESCE(SUM(amount), 0.0) AS period_total
+                        FROM {self.table_name}
+                        WHERE user_id = %s AND date >= %s AND date <= %s AND is_income = FALSE
+                        """,
+                        (user_id, start_date, end_date),
+                    )
+                    period_exp_row = cur.fetchone()
+
         exp_count = int(exp_row["count"])
         raw_inc_cnt = inc_row.get("inc_count", 0) if hasattr(inc_row, "get") else inc_row["inc_count"]
-        inc_count = int(raw_inc_cnt or 0) if not target_cats or any(c.lower() == "income" for c in target_cats) else 0
+        inc_count = int(raw_inc_cnt or 0)
         total_exp = float(exp_row["total"])
+        if period_exp_row:
+            raw_pt = period_exp_row.get("period_total") if hasattr(period_exp_row, "get") else period_exp_row["period_total"]
+            period_total_exp = float(raw_pt if raw_pt is not None else total_exp)
+        else:
+            period_total_exp = total_exp
         total_inc = float(inc_row["total_income"])
-        net_savings = total_inc - total_exp
+        savings_base = period_total_exp if (target_cats and not is_income_targeted) else total_exp
+        net_savings = total_inc - savings_base
         savings_rate = (net_savings / total_inc * 100) if total_inc > 0 else 0.0
+        max_exp_desc = (max_row["description"] or max_row["category"]) if max_row else ""
 
         return {
             "transaction_count": exp_count,
@@ -988,8 +1111,11 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
             "income_transaction_count": inc_count,
             "total_transaction_count": exp_count + inc_count,
             "total_expense": total_exp,
+            "period_total_expense": period_total_exp,
+            "is_scoped_query": bool(target_cats),
             "average_expense": float(exp_row["avg_amount"]),
             "max_expense": float(exp_row["max_amount"]),
+            "max_expense_description": max_exp_desc,
             "min_expense": float(exp_row["min_amount"]),
             "total_income": total_inc,
             "net_savings": net_savings,
@@ -999,10 +1125,11 @@ class PostgreSQLDatabaseAdapter(DatabaseAdapter):
         }
 
     def delete_transaction(self, user_id: str, transaction_id: str) -> bool:
+        tbl = self.table_name
         with self._connection() as conn:
             with self._cursor(conn) as cur:
                 cur.execute(
-                    "DELETE FROM transactions WHERE user_id = %s AND id = %s",
+                    f"DELETE FROM {tbl} WHERE user_id = %s AND id = %s",
                     (user_id, transaction_id),
                 )
                 return cur.rowcount > 0

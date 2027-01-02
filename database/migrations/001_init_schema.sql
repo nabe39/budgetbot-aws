@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS budget_caps (
     id BIGSERIAL PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL,
     category VARCHAR(50) NOT NULL,
-    amount NUMERIC(14, 2) NOT NULL CHECK (amount >= 0),
+    amount NUMERIC(14, 2) NOT NULL CHECK (amount > 0),
     month VARCHAR(7), -- Định dạng YYYY-MM (NULL = áp dụng mặc định cho tất cả các tháng)
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -104,7 +104,7 @@ FOR EACH ROW
 EXECUTE FUNCTION update_timestamp_column();
 
 COMMENT ON TABLE budget_caps IS 'Bảng lưu trữ hạn mức ngân sách chi tiêu theo từng danh mục';
-COMMENT ON COLUMN budget_caps.amount IS 'Số tiền chi tiêu tối đa cho phép trong danh mục (VND, luôn >= 0)';
+COMMENT ON COLUMN budget_caps.amount IS 'Số tiền chi tiêu tối đa cho phép trong danh mục (VND, luôn > 0)';
 COMMENT ON COLUMN budget_caps.month IS 'Tháng áp dụng hạn mức YYYY-MM (để trống nếu áp dụng cố định hàng tháng)';
 
 -- -----------------------------------------------------------------------------

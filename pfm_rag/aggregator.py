@@ -51,13 +51,19 @@ class AggregationEngine:
             )
 
         count = len(txs)
-        total = sum(t.amount for t in txs)
-        avg = total / count
-        max_tx = max(txs, key=lambda t: t.amount)
-        min_tx = min(txs, key=lambda t: t.amount)
+        net_raw = sum(
+            (-t.amount if bool((t.metadata or {}).get("is_refund")) else t.amount)
+            for t in txs
+        )
+        total = round(max(0.0, net_raw), 2)
+        non_refunds = [t for t in txs if not bool((t.metadata or {}).get("is_refund"))]
+        avg = round(total / count, 2) if count > 0 else 0.0
+        pool = non_refunds or txs
+        max_tx = max(pool, key=lambda t: t.amount)
+        min_tx = min(pool, key=lambda t: t.amount)
 
-        # Highlight top 3 highest transactions
-        top_txs = sorted(txs, key=lambda t: t.amount, reverse=True)[:3]
+        # Highlight top 3 highest expense transactions
+        top_txs = sorted(pool, key=lambda t: t.amount, reverse=True)[:3]
         highlights = ", ".join(
             f"'{t.description or category}' ({format_currency_vn(t.amount)} vào ngày {t.date.strftime('%d/%m')})"
             for t in top_txs
@@ -104,15 +110,19 @@ class AggregationEngine:
         incomes = [t for t in transactions if t.is_income]
         expenses = [t for t in transactions if not t.is_income]
 
-        total_income = sum(t.amount for t in incomes)
-        total_expense = sum(t.amount for t in expenses)
-        net_savings = total_income - total_expense
-        savings_rate = (net_savings / total_income * 100) if total_income > 0 else 0.0
+        total_income = round(sum(t.amount for t in incomes), 2)
 
-        # Category distribution
-        cat_sums: Dict[str, float] = defaultdict(float)
+        # Category distribution (refunds offset their category's spend, clamped at >= 0)
+        cat_raw: Dict[str, float] = defaultdict(float)
         for t in expenses:
-            cat_sums[t.category] += t.amount
+            delta = -t.amount if bool((t.metadata or {}).get("is_refund")) else t.amount
+            cat_raw[t.category] += delta
+        cat_sums: Dict[str, float] = {
+            cat: round(val, 2) for cat, val in cat_raw.items() if val > 0
+        }
+        total_expense = round(sum(cat_sums.values()), 2)
+        net_savings = round(total_income - total_expense, 2)
+        savings_rate = (net_savings / total_income * 100) if total_income > 0 else 0.0
 
         sorted_cats = sorted(cat_sums.items(), key=lambda item: item[1], reverse=True)
         cat_breakdown_texts = []

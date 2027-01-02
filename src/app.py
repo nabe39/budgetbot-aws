@@ -1,10 +1,11 @@
 """FastAPI app for BudgetBot. Runtime-agnostic."""
 from contextlib import asynccontextmanager
 from datetime import datetime
+import logging
 import math
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile, Depends
+from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Query, UploadFile, Depends
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -21,8 +22,11 @@ from src.auth import (
     get_user_profile,
 )
 from src.adapters import factory, caps as caps_store, goals as goals_store
+from src.adapters.userstore import MAX_CHAT_HISTORY_MESSAGES
 from src.nlp.predictor import predict_transaction
 from src import handlers
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -65,9 +69,9 @@ rag_service = factory.make_rag(userstore)
 # =====================================================================
 
 class RegisterRequest(BaseModel):
-    full_name: str
-    username: str
-    password: str
+    full_name: str = Field(..., max_length=255)
+    username: str = Field(..., max_length=100)
+    password: str = Field(..., max_length=128)
 
 class LoginRequest(BaseModel):
     username: str
@@ -76,6 +80,21 @@ class LoginRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str
     history: Optional[list[dict]] = None
+
+    @field_validator("message")
+    @classmethod
+    def _check_message(cls, v: str) -> str:
+        cleaned = str(v or "").strip()
+        if not cleaned:
+            raise ValueError("Message cannot be empty")
+        if len(cleaned) > 4000:
+            raise ValueError("Message cannot exceed 4000 characters")
+        return cleaned
+
+
+class ChatHistorySyncRequest(BaseModel):
+    tab: Literal["chat", "transaction"]
+    messages: list[dict] = Field(default_factory=list, max_length=100)
 
 _PURE_EXPENSE_CATEGORIES = {
     "food",
@@ -88,6 +107,9 @@ _PURE_EXPENSE_CATEGORIES = {
 }
 
 
+MAX_MONETARY_AMOUNT = 999_999_999_999.99
+
+
 def _validate_iso_date_str(v: str) -> str:
     cleaned = str(v or "").strip()
     try:
@@ -97,10 +119,58 @@ def _validate_iso_date_str(v: str) -> str:
     return parsed.strftime("%Y-%m-%d")
 
 
+def _validate_month_or_year_param(v: Optional[str], *, allow_year: bool = False) -> Optional[str]:
+    if v is None:
+        return None
+    cleaned = str(v).strip()
+    if not cleaned:
+        return None
+    if allow_year and len(cleaned) == 4 and cleaned.isdigit():
+        return cleaned
+    try:
+        parsed = datetime.strptime(cleaned, "%Y-%m")
+        if len(cleaned) != 7:
+            raise ValueError("Expected YYYY-MM")
+        return parsed.strftime("%Y-%m")
+    except ValueError as exc:
+        hint = "YYYY-MM or YYYY" if allow_year else "YYYY-MM"
+        raise HTTPException(status_code=400, detail=f"Invalid month format; expected {hint}") from exc
+
+
+def _validate_date_param(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    cleaned = str(v).strip()
+    if not cleaned:
+        return None
+    try:
+        return _validate_iso_date_str(cleaned)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validate_year_param(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    cleaned = str(v).strip()
+    if not cleaned:
+        return None
+    if len(cleaned) != 4 or not cleaned.isdigit() or not (1900 <= int(cleaned) <= 2100):
+        raise HTTPException(status_code=400, detail="Invalid year format; expected YYYY")
+    return cleaned
+
+
+def _validate_positive_finite_amount(v: float) -> float:
+    num = float(v)
+    if not math.isfinite(num) or num <= 0 or num > MAX_MONETARY_AMOUNT:
+        raise ValueError(f"amount must be a finite number between 0 and {MAX_MONETARY_AMOUNT:,.2f}")
+    return num
+
+
 def _validate_nonzero_finite_amount(v: float) -> float:
     num = float(v)
-    if not math.isfinite(num) or num == 0:
-        raise ValueError("amount must be a finite non-zero number")
+    if not math.isfinite(num) or num == 0 or abs(num) > MAX_MONETARY_AMOUNT:
+        raise ValueError(f"amount must be a finite non-zero number within ±{MAX_MONETARY_AMOUNT:,.2f}")
     return num
 
 
@@ -117,9 +187,11 @@ def _canonicalize_api_category(v: Optional[str], *, allow_uncategorized: bool) -
     return canon
 
 
-def _normalize_txn_sign(category: str, amount: float) -> float:
+def _normalize_txn_sign(category: str, amount: float, is_refund: bool = False) -> float:
     low = str(category or "").strip().lower()
     if low == "income":
+        return abs(amount)
+    if is_refund and amount > 0:
         return abs(amount)
     if low in _PURE_EXPENSE_CATEGORIES:
         return -abs(amount)
@@ -133,8 +205,19 @@ class TransactionRequest(BaseModel):
     category: Optional[str] = "uncategorized"
     confidence: Optional[str] = "high"
     engine: Optional[str] = None
+    is_refund: Optional[bool] = False
     original_category: Optional[str] = None
     original_confidence: Optional[str] = None
+
+    @field_validator("description")
+    @classmethod
+    def _check_description(cls, v: str) -> str:
+        cleaned = str(v or "").strip()
+        if not cleaned:
+            raise ValueError("Transaction description cannot be empty")
+        if len(cleaned) > 500:
+            raise ValueError("Transaction description cannot exceed 500 characters")
+        return cleaned
 
     @field_validator("date")
     @classmethod
@@ -159,6 +242,19 @@ class TransactionUpdateRequest(BaseModel):
     category: Optional[str] = None
     confidence: Optional[str] = None
     engine: Optional[str] = None
+    is_refund: Optional[bool] = None
+
+    @field_validator("description")
+    @classmethod
+    def _check_description(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = str(v).strip()
+        if not cleaned:
+            raise ValueError("Transaction description cannot be empty")
+        if len(cleaned) > 500:
+            raise ValueError("Transaction description cannot exceed 500 characters")
+        return cleaned
 
     @field_validator("date")
     @classmethod
@@ -176,34 +272,81 @@ class TransactionUpdateRequest(BaseModel):
         return _canonicalize_api_category(v, allow_uncategorized=False) if v is not None else None
 
 class TransactionBatchRequest(BaseModel):
-    transactions: list[TransactionRequest]
+    transactions: list[TransactionRequest] = Field(..., min_length=1, max_length=500)
 
 
 class CapRequest(BaseModel):
     category: str = Field(..., min_length=1)
     amount: float = Field(..., gt=0)
 
+    @field_validator("category")
+    @classmethod
+    def _check_category(cls, v: str) -> str:
+        canon = _canonicalize_api_category(v, allow_uncategorized=False)
+        if not canon or canon.lower() in ("income", "transfer"):
+            raise ValueError("Budget cap category must be a valid expense category (cannot be Income or Transfer)")
+        return canon
+
+    @field_validator("amount")
+    @classmethod
+    def _check_amount(cls, v: float) -> float:
+        return _validate_positive_finite_amount(v)
+
 
 class GoalRequest(BaseModel):
-    name: str
-    target_amount: float
-    target_months: int
+    name: str = Field(..., min_length=1, max_length=255)
+    target_amount: float = Field(..., gt=0)
+    target_months: int = Field(..., ge=1, le=600)
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, v: str) -> str:
+        cleaned = str(v or "").strip()
+        if not cleaned:
+            raise ValueError("Goal name cannot be empty")
+        return cleaned
+
+    @field_validator("target_amount")
+    @classmethod
+    def _check_target_amount(cls, v: float) -> float:
+        return _validate_positive_finite_amount(v)
 
 
 class SimulatePurchaseRequest(BaseModel):
-    item_name: str
-    amount: float
+    item_name: str = Field(..., min_length=1, max_length=255)
+    amount: float = Field(..., gt=0)
     category: str = "Shopping"
-    installments: int = 1
+    installments: int = Field(default=1, ge=1, le=60)
+
+    @field_validator("item_name")
+    @classmethod
+    def _check_item_name(cls, v: str) -> str:
+        cleaned = str(v or "").strip()
+        if not cleaned:
+            raise ValueError("Item name cannot be empty")
+        return cleaned
+
+    @field_validator("amount")
+    @classmethod
+    def _check_amount(cls, v: float) -> float:
+        return _validate_positive_finite_amount(v)
+
+    @field_validator("category")
+    @classmethod
+    def _check_category(cls, v: str) -> str:
+        canon = _canonicalize_api_category(v, allow_uncategorized=False)
+        if not canon or canon.lower() == "income":
+            raise ValueError("Simulated purchase category must be a valid expense category")
+        return canon
 
 
 class PredictRequest(BaseModel):
-    description: str
+    description: str = Field(..., max_length=500)
     amount: Optional[float] = None
 
 
 class PredictBatchRequest(BaseModel):
-    items: list[PredictRequest]
+    items: list[PredictRequest] = Field(..., min_length=1, max_length=500)
 
 
 # =====================================================================
@@ -437,8 +580,9 @@ def summary(
     month: Optional[str] = None,
     user_id: str = Depends(get_current_user),
 ) -> dict:
-    """`month` format: YYYY-MM. Omit for all-time summary."""
-    return handlers.handle_summary(user_id, month, userstore)
+    """`month` format: YYYY-MM or YYYY. Omit for all-time summary."""
+    valid_month = _validate_month_or_year_param(month, allow_year=True)
+    return handlers.handle_summary(user_id, valid_month, userstore)
 
 
 @app.get("/transactions")
@@ -448,14 +592,17 @@ def list_transactions(
     year: Optional[str] = None,
     category: Optional[str] = None,
     search: Optional[str] = None,
-    page: Optional[int] = None,
-    page_size: Optional[int] = None,
-    limit: Optional[int] = None,
-    offset: Optional[int] = None,
+    page: Optional[int] = Query(default=None, ge=1),
+    page_size: Optional[int] = Query(default=None, ge=1, le=500),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: Optional[int] = Query(default=None, ge=0),
     user_id: str = Depends(get_current_user),
 ) -> dict:
     """Retrieve transactions with optional filtering (date, month, year, category, search) and pagination."""
-    filter_date = date or month or year
+    valid_date = _validate_date_param(date)
+    valid_month = _validate_month_or_year_param(month, allow_year=True)
+    valid_year = _validate_year_param(year)
+    filter_date = valid_date or valid_month or valid_year
     return handlers.handle_list_transactions(
         user_id=user_id,
         month=filter_date,
@@ -489,6 +636,7 @@ def get_transaction(
 @app.post("/transactions", status_code=201)
 def create_transaction(
     req: TransactionRequest,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user),
 ) -> dict:
     """Manually add a single transaction, auto-categorized by AI if category is omitted."""
@@ -512,7 +660,7 @@ def create_transaction(
     txn = {
         "date": req.date,
         "description": req.description,
-        "amount": _normalize_txn_sign(category, req.amount),
+        "amount": _normalize_txn_sign(category, req.amount, is_refund=bool(req.is_refund)),
         "category": category,
         "confidence": confidence,
         "engine": engine,
@@ -520,13 +668,14 @@ def create_transaction(
     created = userstore.add_transaction(user_id, txn)
     saved_txn = created or txn
     if rag_service is not None:
-        rag_service.sync_after_create(user_id, saved_txn)
+        background_tasks.add_task(rag_service.sync_after_create, user_id, saved_txn)
     return {"status": "created", "transaction": saved_txn}
 
 
 @app.post("/transactions/batch")
 def create_transaction_batch(
     req: TransactionBatchRequest,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user),
 ) -> dict:
     """Manually add multiple transactions atomically (e.g. from manual review)."""
@@ -537,7 +686,7 @@ def create_transaction_batch(
         txn = {
             "date": t_req.date,
             "description": t_req.description,
-            "amount": _normalize_txn_sign(cat, t_req.amount),
+            "amount": _normalize_txn_sign(cat, t_req.amount, is_refund=bool(t_req.is_refund)),
             "category": cat,
             "confidence": t_req.confidence or "high",
             "engine": t_req.engine or "user_confirmed",
@@ -568,7 +717,7 @@ def create_transaction_batch(
         )
 
     if rag_service is not None and created_txns:
-        rag_service.sync_after_batch(user_id, created_txns)
+        background_tasks.add_task(rag_service.sync_after_batch, user_id, created_txns)
     return {"status": "created", "count": len(created_txns), "transactions": created_txns}
 
 
@@ -576,6 +725,7 @@ def create_transaction_batch(
 def update_transaction(
     transaction_id: str,
     req: TransactionUpdateRequest,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user),
 ) -> dict:
     """Update an existing transaction and record category corrections into user memory."""
@@ -584,12 +734,35 @@ def update_transaction(
         raise HTTPException(status_code=400, detail="No fields to update")
 
     existing = userstore.get_transaction(user_id, transaction_id) if hasattr(userstore, "get_transaction") else None
+    raw_is_refund = updates.pop("is_refund", None)
     if existing is not None and ("amount" in updates or "category" in updates):
+        prev_cat_low = str(existing.get("category", "")).strip().lower()
+        prev_amt = float(existing.get("amount", 0.0) or 0.0)
         eff_cat = updates.get("category", existing.get("category", "Other"))
-        eff_amt = float(updates.get("amount", existing.get("amount", 0.0)))
-        updates["amount"] = _normalize_txn_sign(eff_cat, eff_amt)
+        eff_cat_low = str(eff_cat).strip().lower()
+        eff_amt = float(updates.get("amount", prev_amt))
+        if raw_is_refund is not None:
+            is_refund_flag = bool(raw_is_refund)
+        else:
+            is_refund_flag = (
+                prev_cat_low in _PURE_EXPENSE_CATEGORIES
+                and eff_cat_low == prev_cat_low
+                and prev_amt > 0
+                and eff_amt > 0
+            )
+        if (
+            "amount" not in updates
+            and prev_cat_low == "income"
+            and eff_cat_low == "other"
+            and eff_amt > 0
+            and not is_refund_flag
+        ):
+            eff_amt = -abs(eff_amt)
+        updates["amount"] = _normalize_txn_sign(eff_cat, eff_amt, is_refund=is_refund_flag)
     elif "amount" in updates and "category" in updates:
-        updates["amount"] = _normalize_txn_sign(updates["category"], float(updates["amount"]))
+        updates["amount"] = _normalize_txn_sign(
+            updates["category"], float(updates["amount"]), is_refund=bool(raw_is_refund)
+        )
     category_changed = (
         existing is not None
         and "category" in updates
@@ -620,7 +793,7 @@ def update_transaction(
                 original_category=existing.get("category"),
             )
     if rag_service is not None:
-        rag_service.sync_after_update(user_id, existing, result)
+        background_tasks.add_task(rag_service.sync_after_update, user_id, existing, result)
     return {"status": "updated", "transaction": result}
 
 
@@ -649,6 +822,7 @@ def delete_nlp_override(
 @app.delete("/transactions/{transaction_id}")
 def delete_transaction(
     transaction_id: str,
+    background_tasks: BackgroundTasks,
     user_id: str = Depends(get_current_user),
 ) -> dict:
     """Delete a transaction."""
@@ -657,8 +831,103 @@ def delete_transaction(
     if deleted is False:
         raise HTTPException(status_code=404, detail="Transaction not found")
     if rag_service is not None:
-        rag_service.sync_after_delete(user_id, before)
+        background_tasks.add_task(rag_service.sync_after_delete, user_id, before)
     return {"status": "deleted", "transaction_id": transaction_id}
+
+
+def _build_txn_bot_bubble(res: dict) -> dict:
+    st = str(res.get("status") or "").strip().lower()
+    if st in ("saved", "updated", "deleted"):
+        return {
+            "sender": "bot",
+            "text": res.get("message") or "",
+            "status": st,
+            "transaction": res.get("transaction"),
+            "previous": res.get("previous"),
+        }
+    if st == "clarify_direction":
+        return {
+            "sender": "bot",
+            "text": res.get("detail") or "",
+            "status": "clarify_direction",
+            "draft": res.get("draft"),
+        }
+    if st == "batch_preview":
+        return {
+            "sender": "bot",
+            "text": res.get("message") or "",
+            "status": "batch_preview",
+            "items": res.get("items") or [],
+            "saving": False,
+        }
+    if st == "ambiguous":
+        return {
+            "sender": "bot",
+            "text": res.get("detail") or "",
+            "status": "ambiguous",
+            "action": res.get("action"),
+            "candidates": res.get("candidates") or [],
+            "updates": res.get("updates"),
+        }
+    return {
+        "sender": "bot",
+        "text": res.get("detail") or res.get("message") or "",
+        "status": "error",
+    }
+
+
+@app.get("/chat/history")
+def get_chat_history(
+    tab: Optional[Literal["chat", "transaction"]] = None,
+    limit: int = Query(default=MAX_CHAT_HISTORY_MESSAGES, ge=1, le=MAX_CHAT_HISTORY_MESSAGES),
+    user_id: str = Depends(get_current_user),
+) -> dict:
+    """Return persisted chat messages (up to 30 most recent per tab) for the authenticated user."""
+    if not hasattr(userstore, "list_chat_history"):
+        if tab is not None:
+            return {"tab": tab, "messages": [], "max_messages": MAX_CHAT_HISTORY_MESSAGES}
+        return {"chat": [], "transaction": [], "max_messages": MAX_CHAT_HISTORY_MESSAGES}
+
+    if tab is not None:
+        return {
+            "tab": tab,
+            "messages": userstore.list_chat_history(user_id, tab, limit=limit),
+            "max_messages": MAX_CHAT_HISTORY_MESSAGES,
+        }
+    return {
+        "chat": userstore.list_chat_history(user_id, "chat", limit=limit),
+        "transaction": userstore.list_chat_history(user_id, "transaction", limit=limit),
+        "max_messages": MAX_CHAT_HISTORY_MESSAGES,
+    }
+
+
+@app.put("/chat/history")
+def sync_chat_history(
+    req: ChatHistorySyncRequest,
+    user_id: str = Depends(get_current_user),
+) -> dict:
+    """Sync in-place chat state changes (e.g. batch_preview -> batch_saved) capped at 30 messages."""
+    if not hasattr(userstore, "replace_chat_history"):
+        return {"tab": req.tab, "messages": [], "max_messages": MAX_CHAT_HISTORY_MESSAGES}
+    saved = userstore.replace_chat_history(
+        user_id,
+        req.tab,
+        req.messages,
+        max_messages=MAX_CHAT_HISTORY_MESSAGES,
+    )
+    return {"tab": req.tab, "messages": saved, "max_messages": MAX_CHAT_HISTORY_MESSAGES}
+
+
+@app.delete("/chat/history")
+def delete_chat_history(
+    tab: Optional[Literal["chat", "transaction"]] = None,
+    user_id: str = Depends(get_current_user),
+) -> dict:
+    """Clear persisted chat messages for one tab or both tabs."""
+    deleted = 0
+    if hasattr(userstore, "clear_chat_history"):
+        deleted = userstore.clear_chat_history(user_id, tab=tab)
+    return {"status": "cleared", "tab": tab or "all", "deleted": deleted}
 
 
 @app.post("/chat")
@@ -666,17 +935,55 @@ def chat(
     request: ChatRequest,
     user_id: str = Depends(get_current_user),
 ) -> dict:
+    eff_history = request.history
+    if eff_history:
+        eff_history = eff_history[-20:]
+    elif hasattr(userstore, "list_chat_history"):
+        try:
+            stored = userstore.list_chat_history(user_id, "chat", limit=20)
+            eff_history = [
+                {
+                    "role": "user" if m.get("sender") == "user" else "assistant",
+                    "content": m.get("text") or "",
+                }
+                for m in stored
+                if m.get("status") != "error" and (m.get("text") or "").strip()
+            ]
+        except Exception as exc:
+            logger.warning("Failed to load fallback chat history for user '%s': %s", user_id, exc)
+            eff_history = None
     try:
-        return handlers.handle_chat(
+        res = handlers.handle_chat(
             user_id,
             request.message,
             ai_client,
             userstore,
-            history=request.history,
+            history=eff_history,
             rag_service=rag_service,
         )
     except ProviderError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if hasattr(userstore, "append_chat_messages"):
+        try:
+            userstore.append_chat_messages(
+                user_id,
+                "chat",
+                [
+                    {"sender": "user", "text": request.message},
+                    {
+                        "sender": "bot",
+                        "text": res.get("reply") or "",
+                        "metrics": res.get("metrics"),
+                        "summaryCards": res.get("summary_cards") or [],
+                        "suggestedActions": res.get("suggested_actions") or [],
+                    },
+                ],
+                max_messages=MAX_CHAT_HISTORY_MESSAGES,
+            )
+        except Exception as exc:
+            logger.warning("Failed to persist chat messages for user '%s': %s", user_id, exc)
+    return res
 
 
 @app.get("/chat/suggestions")
@@ -712,13 +1019,27 @@ def chat_transaction(
     user_id: str = Depends(get_current_user),
 ) -> dict:
     """Accept a free-form transaction description and store it."""
-    return handlers.handle_chat_transaction(
+    res = handlers.handle_chat_transaction(
         user_id,
         request.message,
         ai_client,
         userstore,
         rag_service=rag_service,
     )
+    if hasattr(userstore, "append_chat_messages"):
+        try:
+            userstore.append_chat_messages(
+                user_id,
+                "transaction",
+                [
+                    {"sender": "user", "text": request.message},
+                    _build_txn_bot_bubble(res),
+                ],
+                max_messages=MAX_CHAT_HISTORY_MESSAGES,
+            )
+        except Exception as exc:
+            logger.warning("Failed to persist transaction chat for user '%s': %s", user_id, exc)
+    return res
 
 
 @app.get("/coach")
@@ -763,7 +1084,11 @@ def get_coach_forecast(
     user_id: str = Depends(get_current_user),
 ) -> dict:
     """Get deterministic run-rate spending forecast, cap risks, leaks, and anomalies."""
-    return handlers.handle_coach_forecast(user_id, month, userstore)
+    valid_month = _validate_month_or_year_param(month, allow_year=False)
+    try:
+        return handlers.handle_coach_forecast(user_id, valid_month, userstore)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/coach/goal-plan")
@@ -862,7 +1187,8 @@ def remove_user_cap(
     user_id: str = Depends(get_current_user)
 ) -> dict:
     """Delete a budget cap."""
-    caps = caps_store.delete_cap(user_id, category)
+    canon = handlers.CATEGORY_CANONICAL.get(category.strip().lower(), category.strip())
+    caps = caps_store.delete_cap(user_id, canon)
     return {"status": "deleted", "caps": caps}
 
 

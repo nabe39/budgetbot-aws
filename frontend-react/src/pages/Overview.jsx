@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import apiClient from '../api/client';
 import { formatCurrency, formatShortVND } from '../utils/format';
 import {
@@ -20,7 +20,6 @@ import CalendarPicker from '../components/CalendarPicker';
 import BudgetJars503020 from '../components/BudgetJars503020';
 
 function Overview() {
-  const [uploadMsg, setUploadMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [summaryData, setSummaryData] = useState(null);
   const { submitUploadBatch, refreshTrigger } = useUpload();
@@ -52,11 +51,21 @@ function Overview() {
     return new Set(summaryData.monthly_trends.map(item => item.month));
   }, [summaryData]);
 
-  // Build all 12 months (01..12) of the target calendar year (e.g. 01/26 .. 12/26)
+  // Build chart trends:
+  // - All-time mode with multi-year data: show chronological active months (up to last 12) so prior years aren't hidden.
+  // - Month/year mode (or single-year all-time): show all 12 months (01..12) of the target calendar year.
   const last12MonthsTrends = useMemo(() => {
     const trends = summaryData?.monthly_trends || [];
-    const trendMap = new Map(trends.map(item => [item.month, item]));
+    if (!month && trends.length > 0) {
+      const years = new Set(trends.map(item => String(item.month || '').slice(0, 4)).filter(Boolean));
+      if (years.size > 1) {
+        return [...trends]
+          .sort((a, b) => String(a.month).localeCompare(String(b.month)))
+          .slice(-12);
+      }
+    }
 
+    const trendMap = new Map(trends.map(item => [item.month, item]));
     let targetYear = parseInt(currentMonthStr.slice(0, 4), 10);
     if (month && month.length >= 4) {
       const selectedY = parseInt(month.slice(0, 4), 10);
@@ -77,17 +86,25 @@ function Overview() {
     return result;
   }, [summaryData, currentMonthStr, month]);
 
+  const requestSeqRef = useRef(0);
+
   // Fetch summary and transactions
   const fetchData = async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
       const urlSuffix = month ? `?month=${month}` : '';
       const sumRes = await apiClient.get(`/summary${urlSuffix}`);
+      if (seq !== requestSeqRef.current) return;
       setSummaryData(sumRes.data);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       console.error(err);
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-    setLoading(false);
   };
 
   useEffect(() => {
@@ -97,13 +114,7 @@ function Overview() {
   const handleUpload = async (fileList) => {
     const files = Array.from(fileList || []).filter(Boolean);
     if (files.length === 0) return;
-    setUploadMsg('');
-    const res = await submitUploadBatch(files);
-    if (!res || !res.success) {
-      if (files.length === 1 && res?.error) {
-        setUploadMsg('');
-      }
-    }
+    await submitUploadBatch(files);
   };
 
   const handleDragOver = (e) => { e.preventDefault(); e.currentTarget.classList.add('dragover'); };
@@ -230,11 +241,6 @@ function Overview() {
             }}
           />
         </label>
-        {uploadMsg && (
-          <div style={{ marginTop: '0.85rem', padding: '0.75rem 1rem', background: 'var(--accent-moss-soft)', border: '1px solid var(--accent-moss-border)', borderRadius: '10px', color: 'var(--success)', fontSize: '0.85rem' }}>
-            {uploadMsg}
-          </div>
-        )}
       </div>
 
       {/* SUMMARY SECTION */}
@@ -622,9 +628,15 @@ function Overview() {
                         {t('overview.monthly_comparison')}
                       </h4>
                       <span className="synex-eyebrow">
-                        {language === 'vi'
-                          ? `NĂM ${last12MonthsTrends[0]?.month.slice(0, 4)} · 12 THÁNG`
-                          : `YEAR ${last12MonthsTrends[0]?.month.slice(0, 4)} · 12 MONTHS`}
+                        {(() => {
+                          const firstY = last12MonthsTrends[0]?.month?.slice(0, 4) || '';
+                          const lastY = last12MonthsTrends[last12MonthsTrends.length - 1]?.month?.slice(0, 4) || firstY;
+                          const yearLabel = firstY && lastY && firstY !== lastY ? `${firstY}–${lastY}` : firstY;
+                          const countLabel = last12MonthsTrends.length;
+                          return language === 'vi'
+                            ? `NĂM ${yearLabel} · ${countLabel} THÁNG`
+                            : `YEAR ${yearLabel} · ${countLabel} MONTHS`;
+                        })()}
                       </span>
                     </div>
                     <div style={{ height: '300px', width: '100%' }}>

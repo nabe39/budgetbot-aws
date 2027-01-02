@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -19,7 +19,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import api from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
 import { useUpload } from '../context/UploadContext';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatApiError, parseVndInput } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import CalendarPickerModal from '../components/CalendarPickerModal';
 import { COLORS } from '../theme';
@@ -32,7 +32,6 @@ const CATEGORY_OPTIONS = [
   'Entertainment',
   'Health',
   'Subscriptions',
-  'Transfer',
   'Other',
 ];
 
@@ -86,20 +85,28 @@ export default function LimitsScreen() {
     api
       .get('/summary')
       .then((res) => {
-        const trends = res.data?.monthly_trends || [];
-        setAvailableMonths(new Set(trends.map((item) => item.month)));
+        const months =
+          Array.isArray(res.data?.available_months) && res.data.available_months.length > 0
+            ? res.data.available_months
+            : (res.data?.monthly_trends || []).map((item) => item.month);
+        setAvailableMonths(new Set(months));
       })
       .catch(() => {});
-  }, []);
+  }, [refreshTrigger]);
+
+  const requestSeqRef = useRef(0);
+  const hasMountedRef = useRef(false);
 
   const fetchData = useCallback(
     async (targetMonth = selectedMonth) => {
+      const seq = ++requestSeqRef.current;
       setLoading(true);
       try {
         const [capsRes, sumRes] = await Promise.all([
           api.get('/caps'),
           api.get('/summary', { params: { month: targetMonth } }),
         ]);
+        if (seq !== requestSeqRef.current) return;
         setCaps(capsRes.data.caps || {});
         const spends = {};
         if (Array.isArray(sumRes.data?.spending_allocation)) {
@@ -119,7 +126,9 @@ export default function LimitsScreen() {
       } catch {
         // Ignore network errors
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [selectedMonth]
@@ -131,6 +140,10 @@ export default function LimitsScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      if (!hasMountedRef.current) {
+        hasMountedRef.current = true;
+        return;
+      }
       fetchData(selectedMonth);
     }, [fetchData, selectedMonth])
   );
@@ -189,8 +202,8 @@ export default function LimitsScreen() {
   };
 
   const handleSaveModal = async () => {
-    const numericAmt = parseFloat(modalData.amount);
-    if (!modalData.category || Number.isNaN(numericAmt) || numericAmt <= 0) {
+    const numericAmt = parseVndInput(modalData.amount);
+    if (!modalData.category || !Number.isFinite(numericAmt) || numericAmt <= 0) {
       Alert.alert(
         t('common.missing_info'),
         language === 'vi'
@@ -205,7 +218,7 @@ export default function LimitsScreen() {
       setModalData((prev) => ({ ...prev, isOpen: false }));
       await fetchData(selectedMonth);
     } catch (err) {
-      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), formatApiError(err, err.message));
     } finally {
       setModalSaving(false);
     }
@@ -235,7 +248,15 @@ export default function LimitsScreen() {
 
   const periodMultiplier = periodMode === 'year' ? 12 : 1;
 
-  const { exceededAlerts, warningAlerts, totalBudget, totalSpent, overallPct } = useMemo(() => {
+  const {
+    exceededAlerts,
+    warningAlerts,
+    totalBudget,
+    totalSpent,
+    overallPct,
+    overallExceeded,
+    overallWarning,
+  } = useMemo(() => {
     const exceeded = [];
     const warning = [];
     let tBudget = 0;
@@ -246,34 +267,44 @@ export default function LimitsScreen() {
       const spent = currentSpends[cat] || 0;
       tBudget += limit;
       tSpent += spent;
-      const pct = limit > 0 ? Math.round((spent / limit) * 100) : 0;
+      const rawPct = limit > 0 ? (spent / limit) * 100 : 0;
+      const pct = Math.round(rawPct);
+      const isExceeded = limit > 0 && spent > limit;
+      const isWarning = !isExceeded && limit > 0 && rawPct >= 80;
 
-      if (pct > 100) {
+      if (isExceeded) {
         exceeded.push({ cat, limit, spent, pct, over: spent - limit });
-      } else if (pct >= 80) {
+      } else if (isWarning) {
         warning.push({ cat, limit, spent, pct });
       }
     });
 
-    const oPct = tBudget > 0 ? Math.round((tSpent / tBudget) * 100) : 0;
+    const oRawPct = tBudget > 0 ? (tSpent / tBudget) * 100 : 0;
+    const oPct = Math.round(oRawPct);
+    const oExceeded = tBudget > 0 && tSpent > tBudget;
+    const oWarning = !oExceeded && tBudget > 0 && oRawPct >= 80;
     return {
       exceededAlerts: exceeded,
       warningAlerts: warning,
       totalBudget: tBudget,
       totalSpent: tSpent,
       overallPct: oPct,
+      overallExceeded: oExceeded,
+      overallWarning: oWarning,
     };
   }, [caps, currentSpends, periodMultiplier]);
 
   const activeCapsEntries = Object.entries(caps);
-  const overallColor =
-    overallPct > 100 ? COLORS.error : overallPct >= 80 ? COLORS.warn : COLORS.success;
-  const overallBg =
-    overallPct > 100
-      ? 'rgba(220, 38, 38, 0.14)'
-      : overallPct >= 80
-      ? 'rgba(217, 119, 6, 0.14)'
-      : 'rgba(5, 150, 105, 0.14)';
+  const overallColor = overallExceeded
+    ? COLORS.error
+    : overallWarning
+    ? COLORS.warn
+    : COLORS.success;
+  const overallBg = overallExceeded
+    ? 'rgba(220, 38, 38, 0.14)'
+    : overallWarning
+    ? 'rgba(217, 119, 6, 0.14)'
+    : 'rgba(5, 150, 105, 0.14)';
 
   return (
     <LinearGradient colors={COLORS.bgGradient} style={styles.container}>
@@ -306,7 +337,7 @@ export default function LimitsScreen() {
               <Text
                 style={[
                   styles.kpiVal,
-                  { color: overallPct > 100 ? COLORS.error : COLORS.textMain },
+                  { color: overallExceeded ? COLORS.error : COLORS.textMain },
                 ]}
               >
                 {formatCurrency(totalSpent)}
@@ -318,10 +349,10 @@ export default function LimitsScreen() {
               <Text
                 style={[
                   styles.kpiVal,
-                  { color: totalBudget >= totalSpent ? COLORS.success : COLORS.error },
+                  { color: !overallExceeded ? COLORS.success : COLORS.error },
                 ]}
               >
-                {totalBudget >= totalSpent ? '' : '-'}
+                {!overallExceeded ? '' : '-'}
                 {formatCurrency(Math.abs(totalBudget - totalSpent))}
               </Text>
             </View>
@@ -330,13 +361,13 @@ export default function LimitsScreen() {
               <Text style={styles.kpiLabel}>{t('limits.utilization')}</Text>
               <View style={styles.rateRow}>
                 <Text style={[styles.kpiVal, { color: overallColor, marginTop: 0 }]}>
-                  {overallPct}%
+                  {overallExceeded && overallPct <= 100 ? '>100%' : `${overallPct}%`}
                 </Text>
                 <View style={[styles.statusBadge, { backgroundColor: overallBg }]}>
                   <Text style={[styles.statusBadgeText, { color: overallColor }]}>
-                    {overallPct > 100
+                    {overallExceeded
                       ? t('limits.status_exceeded')
-                      : overallPct >= 80
+                      : overallWarning
                       ? t('limits.status_warning')
                       : t('limits.status_on_track')}
                   </Text>
@@ -449,9 +480,11 @@ export default function LimitsScreen() {
                 {activeCapsEntries.map(([cat, monthlyLimit]) => {
                   const limit = monthlyLimit * periodMultiplier;
                   const spent = currentSpends[cat] || 0;
-                  const pct = limit > 0 ? Math.round((spent / limit) * 100) : 0;
-                  const isExceeded = pct > 100;
-                  const isWarn = !isExceeded && pct >= 80;
+                  const rawPct = limit > 0 ? (spent / limit) * 100 : 0;
+                  const pct = Math.round(rawPct);
+                  const isExceeded = limit > 0 && spent > limit;
+                  const isWarn = !isExceeded && limit > 0 && rawPct >= 80;
+                  const pctLabel = isExceeded && pct <= 100 ? '>100%' : `${pct}%`;
                   const barColor = isExceeded
                     ? COLORS.error
                     : isWarn
@@ -515,7 +548,7 @@ export default function LimitsScreen() {
                         </Text>
                         <View style={[styles.statusBadge, { backgroundColor: badgeBg }]}>
                           <Text style={[styles.statusBadgeText, { color: barColor }]}>
-                            {pct}% •{' '}
+                            {pctLabel} •{' '}
                             {isExceeded
                               ? t('limits.status_exceeded')
                               : isWarn
@@ -573,17 +606,20 @@ export default function LimitsScreen() {
                   {CATEGORY_OPTIONS.map((cat) => (
                     <TouchableOpacity
                       key={cat}
+                      disabled={modalData.isEdit}
                       style={[
                         styles.catChip,
                         modalData.category === cat && styles.catChipActive,
+                        modalData.isEdit && modalData.category !== cat && { opacity: 0.4 },
                       ]}
-                      onPress={() =>
+                      onPress={() => {
+                        if (modalData.isEdit) return;
                         setModalData((p) => ({
                           ...p,
                           category: cat,
                           amount: caps[cat] ? String(caps[cat]) : p.amount,
-                        }))
-                      }
+                        }));
+                      }}
                     >
                       <Text
                         style={[

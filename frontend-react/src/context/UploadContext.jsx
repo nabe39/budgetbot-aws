@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useRef, useCallback, useEffect } from 'react';
 import apiClient from '../api/client';
+import { formatApiError } from '../utils/format';
 import { useLanguage } from './LanguageContext';
+import { useAuth } from './AuthContext';
 
 const UploadContext = createContext(null);
 
@@ -20,6 +22,8 @@ export function useUpload() {
 
 export function UploadProvider({ children }) {
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const activeUserId = user?.user_id || null;
   // Active jobs: { [jobId]: { status, filename, ... } }
   const [jobs, setJobs] = useState({});
   // Batch upload live progress: { current, total, filename } | null
@@ -35,6 +39,20 @@ export function UploadProvider({ children }) {
   const pollRefs = useRef({});
   const objectUrlsRef = useRef(new Set());
   const toastSeqRef = useRef(0);
+  const activeUserIdRef = useRef(activeUserId);
+
+  const releaseAllResources = useCallback(() => {
+    Object.values(pollRefs.current).forEach((intervalId) => clearInterval(intervalId));
+    pollRefs.current = {};
+    for (const url of Array.from(objectUrlsRef.current)) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    objectUrlsRef.current.clear();
+  }, []);
 
   const revokeUnusedUrls = useCallback((nextList) => {
     const activeUrls = new Set();
@@ -66,19 +84,21 @@ export function UploadProvider({ children }) {
   }, [revokeUnusedUrls]);
 
   useEffect(() => {
+    if (activeUserIdRef.current !== activeUserId) {
+      activeUserIdRef.current = activeUserId;
+      releaseAllResources();
+      setJobs({});
+      setBatchProgress(null);
+      setToasts([]);
+      setReviewTransactionsState([]);
+    }
+  }, [activeUserId, releaseAllResources]);
+
+  useEffect(() => {
     return () => {
-      Object.values(pollRefs.current).forEach((intervalId) => clearInterval(intervalId));
-      pollRefs.current = {};
-      for (const url of Array.from(objectUrlsRef.current)) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
-      objectUrlsRef.current.clear();
+      releaseAllResources();
     };
-  }, []);
+  }, [releaseAllResources]);
 
   const addToast = useCallback((toast) => {
     const id = `${Date.now()}_${++toastSeqRef.current}`;
@@ -96,6 +116,7 @@ export function UploadProvider({ children }) {
 
   const startPolling = useCallback((jobId) => {
     if (pollRefs.current[jobId]) return; // Already polling
+    const startedUserId = activeUserIdRef.current;
     let consecutiveErrors = 0;
 
     const stopPolling = () => {
@@ -106,8 +127,16 @@ export function UploadProvider({ children }) {
     };
 
     const interval = setInterval(async () => {
+      if (activeUserIdRef.current !== startedUserId || !startedUserId) {
+        stopPolling();
+        return;
+      }
       try {
         const res = await apiClient.get(`/upload/status/${encodeURIComponent(jobId)}`);
+        if (activeUserIdRef.current !== startedUserId) {
+          stopPolling();
+          return;
+        }
         consecutiveErrors = 0;
         const data = res.data;
 
@@ -167,6 +196,7 @@ export function UploadProvider({ children }) {
   }, [addToast, setReviewTransactions, t]);
 
   const submitUpload = useCallback(async (file, { silent = false } = {}) => {
+    const startedUserId = activeUserIdRef.current;
     const fd = new FormData();
     fd.append('file', file);
 
@@ -200,6 +230,11 @@ export function UploadProvider({ children }) {
         headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 120000,
       });
+
+      if (activeUserIdRef.current !== startedUserId) {
+        releasePreview();
+        return { success: false, filename: file.name, error: 'Session changed' };
+      }
 
       const data = res.data || {};
       const { job_id = tempId, filename = file.name, status } = data;
@@ -255,9 +290,12 @@ export function UploadProvider({ children }) {
 
         if (!silent) {
           addToast({
-            type: 'success',
-            title,
-            message: msg,
+            type: reviewCount > 0 ? 'success' : 'warning',
+            title: reviewCount > 0 ? title : t('toast.upload_failed'),
+            message:
+              reviewCount > 0
+                ? msg
+                : (t('toast.no_txns_extracted', { filename }) || `${filename}: 0 transactions extracted.`),
             jobId: job_id,
             needsReview: txnsToReview,
           });
@@ -272,12 +310,15 @@ export function UploadProvider({ children }) {
       return { success: true, job_id, filename, ...data };
     } catch (err) {
       releasePreview();
+      if (activeUserIdRef.current !== startedUserId) {
+        return { success: false, filename: file.name, error: 'Session changed' };
+      }
       setJobs(prev => {
         const next = { ...prev };
         delete next[tempId];
         return next;
       });
-      const errMsg = err?.response?.data?.detail || err?.message || 'Upload failed';
+      const errMsg = formatApiError(err, 'Upload failed');
       if (!silent) {
         addToast({
           type: 'error',
@@ -297,12 +338,16 @@ export function UploadProvider({ children }) {
     }
 
     const batchId = `batch_${Date.now()}`;
+    const startedUserId = activeUserIdRef.current;
     const aggregatedTxns = [];
     const failedFiles = [];
     let succeededCount = 0;
 
     try {
       for (let i = 0; i < files.length; i += 1) {
+        if (activeUserIdRef.current !== startedUserId) {
+          return { success: false, error: 'Session changed' };
+        }
         const file = files[i];
         setBatchProgress({ current: i + 1, total: files.length, filename: file.name });
         const res = await submitUpload(file, { silent: true });
@@ -320,7 +365,13 @@ export function UploadProvider({ children }) {
         }
       }
     } finally {
-      setBatchProgress(null);
+      if (activeUserIdRef.current === startedUserId) {
+        setBatchProgress(null);
+      }
+    }
+
+    if (activeUserIdRef.current !== startedUserId) {
+      return { success: false, error: 'Session changed' };
     }
 
     if (aggregatedTxns.length > 0) {
@@ -361,6 +412,21 @@ export function UploadProvider({ children }) {
     j => j.status === 'PENDING' || j.status === 'PROCESSING'
   ).length;
 
+  const markJobsReviewed = useCallback((jobIds = []) => {
+    const idSet = new Set((jobIds || []).filter(Boolean));
+    if (idSet.size === 0) return;
+    setJobs(prev => {
+      const next = { ...prev };
+      for (const id of idSet) {
+        if (next[id]) {
+          next[id] = { ...next[id], status: 'SAVED', reviewed: true };
+        }
+      }
+      return next;
+    });
+    setToasts(prev => prev.filter(toast => !(toast.jobId && idSet.has(toast.jobId))));
+  }, []);
+
   const value = {
     jobs,
     toasts,
@@ -368,6 +434,7 @@ export function UploadProvider({ children }) {
     batchProgress,
     reviewTransactions,
     setReviewTransactions,
+    markJobsReviewed,
     submitUpload,
     submitUploadBatch,
     removeToast,

@@ -131,6 +131,7 @@ class EvaluationRunner:
         results = []
         ragas_records = []
         faithfulness_scores = []
+        post_gate_faithfulness_scores = []
         precision_scores = []
         recall_scores = []
 
@@ -145,9 +146,16 @@ class EvaluationRunner:
 
             resp = engine.ask(user_id, question, history=history)
 
-            # 1. Faithfulness score directly from verification gate
-            faithfulness = resp.faithfulness_score
-            faithfulness_scores.append(faithfulness)
+            # 1. Distinguish raw LLM draft faithfulness from post-gate fallback faithfulness
+            post_gate_faith = resp.faithfulness_score
+            draft_faith = resp.execution_trace.get("draft_faithfulness_score")
+            raw_faith = (
+                float(draft_faith)
+                if resp.verification_status == "failed" and draft_faith is not None
+                else post_gate_faith
+            )
+            faithfulness_scores.append(raw_faith)
+            post_gate_faithfulness_scores.append(post_gate_faith)
 
             # 2. Context Precision: strict match against expected period & category
             matched_context = 0
@@ -203,7 +211,8 @@ class EvaluationRunner:
                     "id": qid,
                     "question": question,
                     "answer": resp.answer,
-                    "faithfulness": faithfulness,
+                    "faithfulness": raw_faith,
+                    "post_gate_faithfulness": post_gate_faith,
                     "context_precision": round(ctx_precision, 2),
                     "context_recall": round(ctx_recall, 2),
                     "verification_status": resp.verification_status,
@@ -211,6 +220,11 @@ class EvaluationRunner:
             )
 
         avg_faithfulness = sum(faithfulness_scores) / len(faithfulness_scores) if faithfulness_scores else 0.0
+        avg_post_gate = (
+            sum(post_gate_faithfulness_scores) / len(post_gate_faithfulness_scores)
+            if post_gate_faithfulness_scores
+            else 0.0
+        )
         avg_precision = sum(precision_scores) / len(precision_scores) if precision_scores else 0.0
         avg_recall = sum(recall_scores) / len(recall_scores) if recall_scores else 0.0
 
@@ -219,6 +233,8 @@ class EvaluationRunner:
             "llm_mode": "mock" if engine.is_using_mock_llm else "live",
             "evaluation_backend": "ragas" if use_ragas else "deterministic",
             "mean_faithfulness": round(avg_faithfulness, 4),
+            "mean_raw_faithfulness": round(avg_faithfulness, 4),
+            "mean_post_gate_faithfulness": round(avg_post_gate, 4),
             "mean_context_precision": round(avg_precision, 4),
             "mean_context_recall": round(avg_recall, 4),
             "target_faithfulness_met": avg_faithfulness >= 0.80,
@@ -240,29 +256,39 @@ class EvaluationRunner:
         """
         Formats evaluation summary (and optionally per-question breakdown) as thesis-ready Markdown.
         """
+        post_gate_val = summary.get("mean_post_gate_faithfulness")
         lines = [
             "### Kết quả đánh giá định lượng BudgetBot PFM RAG",
             "",
             "| Chỉ số đánh giá (Metric) | Kết quả | Mục tiêu | Trạng thái |",
             "| :--- | :---: | :---: | :---: |",
             f"| **Faithfulness** | {summary['mean_faithfulness'] * 100:.2f}% | >= 80.00% | {'ĐẠT' if summary['target_faithfulness_met'] else 'CHƯA ĐẠT'} |",
-            f"| **Context Precision** | {summary['mean_context_precision'] * 100:.2f}% | >= 80.00% | {'ĐẠT' if summary['mean_context_precision'] >= 0.80 else 'CHƯA ĐẠT'} |",
-            f"| **Context Recall** | {summary['mean_context_recall'] * 100:.2f}% | >= 80.00% | {'ĐẠT' if summary['mean_context_recall'] >= 0.80 else 'CHƯA ĐẠT'} |",
-            "",
-            f"*Tổng số câu hỏi: {summary['total_questions']} | Chế độ LLM: `{summary['llm_mode']}` | Backend: `{summary['evaluation_backend']}`*",
         ]
+        if post_gate_val is not None:
+            lines.append(
+                f"| **Faithfulness (Post-Gate)** | {post_gate_val * 100:.2f}% | >= 80.00% | {'ĐẠT' if post_gate_val >= 0.80 else 'CHƯA ĐẠT'} |"
+            )
+        lines.extend(
+            [
+                f"| **Context Precision** | {summary['mean_context_precision'] * 100:.2f}% | >= 80.00% | {'ĐẠT' if summary['mean_context_precision'] >= 0.80 else 'CHƯA ĐẠT'} |",
+                f"| **Context Recall** | {summary['mean_context_recall'] * 100:.2f}% | >= 80.00% | {'ĐẠT' if summary['mean_context_recall'] >= 0.80 else 'CHƯA ĐẠT'} |",
+                "",
+                f"*Tổng số câu hỏi: {summary['total_questions']} | Chế độ LLM: `{summary['llm_mode']}` | Backend: `{summary['evaluation_backend']}`*",
+            ]
+        )
         if include_details and summary.get("detailed_results"):
             lines.extend(
                 [
                     "",
-                    "| ID | Câu hỏi | Faithfulness | Precision | Recall | Gate |",
-                    "| :--- | :--- | :---: | :---: | :---: | :---: |",
+                    "| ID | Câu hỏi | Raw Faithfulness | Post-Gate | Precision | Recall | Gate |",
+                    "| :--- | :--- | :---: | :---: | :---: | :---: | :---: |",
                 ]
             )
             for r in summary["detailed_results"]:
                 q_short = r["question"].replace("|", "\\|")
+                pg = r.get("post_gate_faithfulness", r["faithfulness"])
                 lines.append(
-                    f"| {r['id']} | {q_short} | {r['faithfulness']:.2f} | "
+                    f"| {r['id']} | {q_short} | {r['faithfulness']:.2f} | {pg:.2f} | "
                     f"{r['context_precision']:.2f} | {r['context_recall']:.2f} | {r['verification_status']} |"
                 )
         return "\n".join(lines)
@@ -273,10 +299,25 @@ class EvaluationRunner:
         Formats evaluation summary as a thesis-ready LaTeX table (booktabs style).
         """
         faith_pct = f"{summary['mean_faithfulness'] * 100:.2f}\\%"
+        post_gate_val = summary.get("mean_post_gate_faithfulness")
         prec_pct = f"{summary['mean_context_precision'] * 100:.2f}\\%"
         rec_pct = f"{summary['mean_context_recall'] * 100:.2f}\\%"
         backend = _escape_latex(str(summary["evaluation_backend"]))
         llm_mode = _escape_latex(str(summary["llm_mode"]))
+
+        rows = [
+            rf"Faithfulness & {faith_pct} & $\ge 80.00\%$ \\",
+        ]
+        if post_gate_val is not None:
+            rows.append(
+                rf"Faithfulness (Post-Gate) & {post_gate_val * 100:.2f}\% & $\ge 80.00\%$ \\"
+            )
+        rows.extend(
+            [
+                rf"Context Precision & {prec_pct} & $\ge 80.00\%$ \\",
+                rf"Context Recall & {rec_pct} & $\ge 80.00\%$ \\",
+            ]
+        )
 
         return "\n".join(
             [
@@ -288,9 +329,7 @@ class EvaluationRunner:
                 r"\toprule",
                 r"\textbf{Chỉ số (Metric)} & \textbf{Kết quả} & \textbf{Ngưỡng mục tiêu} \\",
                 r"\midrule",
-                rf"Faithfulness & {faith_pct} & $\ge 80.00\%$ \\",
-                rf"Context Precision & {prec_pct} & $\ge 80.00\%$ \\",
-                rf"Context Recall & {rec_pct} & $\ge 80.00\%$ \\",
+                *rows,
                 r"\bottomrule",
                 r"\end{tabular}",
                 r"\end{table}",

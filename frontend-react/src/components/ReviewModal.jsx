@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useUpload } from '../context/UploadContext';
 import apiClient from '../api/client';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatApiError } from '../utils/format';
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import GlassSelect from './GlassSelect';
@@ -37,7 +37,7 @@ function formatAmountDigits(value) {
 }
 
 function ReviewModal() {
-  const { reviewTransactions, setReviewTransactions, triggerRefresh } = useUpload();
+  const { reviewTransactions, setReviewTransactions, markJobsReviewed, triggerRefresh } = useUpload();
   const { t, getCategoryName, getConfidenceLabel } = useLanguage();
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'attention' | 'high'
   const [saving, setSaving] = useState(false);
@@ -105,7 +105,11 @@ function ReviewModal() {
     if (Array.isArray(reviewTransactions)) {
       for (const item of reviewTransactions) {
         const amt = Number(item.amount) || 0;
-        if (item.category === 'Income' || amt > 0) {
+        const isPos =
+          typeof item._isPositive === 'boolean'
+            ? item._isPositive
+            : item.category === 'Income' || amt > 0;
+        if (isPos) {
           inc += Math.abs(amt);
         } else {
           exp += Math.abs(amt);
@@ -143,15 +147,24 @@ function ReviewModal() {
 
   const handleReviewCategoryChange = (originalIndex, newCat) => {
     updateRow(originalIndex, (prevItem) => {
+      const prevPositive =
+        typeof prevItem._isPositive === 'boolean'
+          ? prevItem._isPositive
+          : prevItem.category === 'Income' || Number(prevItem.amount) > 0;
       const item = {
         ...prevItem,
         originalCategory: prevItem.originalCategory ?? prevItem.category,
         category: newCat,
+        is_refund: false,
       };
       if (newCat === 'Income') {
         item.amount = Math.abs(Number(item.amount) || 0);
+        item._isPositive = true;
       } else if (EXPENSE_CATEGORIES.has(newCat)) {
         item.amount = -Math.abs(Number(item.amount) || 0);
+        item._isPositive = false;
+      } else {
+        item._isPositive = prevPositive;
       }
       return item;
     });
@@ -160,10 +173,24 @@ function ReviewModal() {
   const handleToggleSign = (originalIndex) => {
     updateRow(originalIndex, (prevItem) => {
       const absAmt = Math.abs(Number(prevItem.amount) || 0);
-      const currentlyPositive = prevItem.category === 'Income' || Number(prevItem.amount) > 0;
+      const currentlyPositive =
+        typeof prevItem._isPositive === 'boolean'
+          ? prevItem._isPositive
+          : prevItem.category === 'Income' || Number(prevItem.amount) > 0;
+      const nextPositive = !currentlyPositive;
+      let nextCategory = prevItem.category;
+      if (nextPositive && EXPENSE_CATEGORIES.has(prevItem.category)) {
+        nextCategory = 'Income';
+      } else if (!nextPositive && prevItem.category === 'Income') {
+        nextCategory = 'Other';
+      }
       return {
         ...prevItem,
-        amount: currentlyPositive ? -absAmt : absAmt,
+        originalCategory: prevItem.originalCategory ?? prevItem.category,
+        category: nextCategory,
+        amount: nextPositive ? absAmt : -absAmt,
+        _isPositive: nextPositive,
+        is_refund: false,
       };
     });
   };
@@ -171,15 +198,19 @@ function ReviewModal() {
   const handleAmountChange = (originalIndex, rawValue) => {
     const digitsOnly = String(rawValue || '').replace(/\D/g, '');
     updateRow(originalIndex, (prevItem) => {
-      const currentlyPositive = prevItem.category === 'Income' || Number(prevItem.amount) > 0;
+      const currentlyPositive =
+        typeof prevItem._isPositive === 'boolean'
+          ? prevItem._isPositive
+          : prevItem.category === 'Income' || Number(prevItem.amount) > 0;
       if (!digitsOnly) {
-        return { ...prevItem, amount: 0, _amountEmpty: true };
+        return { ...prevItem, amount: 0, _amountEmpty: true, _isPositive: currentlyPositive };
       }
       const absAmt = Number(digitsOnly);
       return {
         ...prevItem,
         amount: currentlyPositive ? absAmt : -absAmt,
         _amountEmpty: false,
+        _isPositive: currentlyPositive,
       };
     });
   };
@@ -203,25 +234,46 @@ function ReviewModal() {
   };
 
   const handleReviewSave = async () => {
+    const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+    for (let i = 0; i < reviewTransactions.length; i += 1) {
+      const row = reviewTransactions[i];
+      const absAmt = Math.abs(Number(row.amount));
+      if (!Number.isFinite(absAmt) || absAmt <= 0) {
+        setErrorMsg(`${t('review.batch_failed')}#${i + 1}: Số tiền phải lớn hơn 0.`);
+        return;
+      }
+      if (!ISO_DATE_RE.test(String(row.date || '').trim())) {
+        setErrorMsg(`${t('review.batch_failed')}#${i + 1}: Ngày không hợp lệ (YYYY-MM-DD).`);
+        return;
+      }
+    }
     setSaving(true);
     setErrorMsg('');
     try {
+      const jobIdsToMark = Array.from(new Set(reviewTransactions.map((r) => r.jobId).filter(Boolean)));
       const cleanTxns = reviewTransactions.map((rest) => {
-        let amt = Number(rest.amount) || 0;
+        const rawAmt = Number(rest.amount) || 0;
         const cat = rest.category || 'Other';
+        const isPos =
+          typeof rest._isPositive === 'boolean'
+            ? rest._isPositive
+            : cat === 'Income' || rawAmt > 0;
+        const isRefund = Boolean(EXPENSE_CATEGORIES.has(cat) && isPos && (rest.is_refund || rawAmt > 0));
+        let amt = isPos ? Math.abs(rawAmt) : -Math.abs(rawAmt);
         if (cat === 'Income') {
-          amt = Math.abs(amt);
+          amt = Math.abs(rawAmt);
         } else if (EXPENSE_CATEGORIES.has(cat)) {
-          amt = -Math.abs(amt);
+          amt = isRefund ? Math.abs(rawAmt) : -Math.abs(rawAmt);
         }
 
         return {
-          date: rest.date,
+          date: String(rest.date).trim(),
           description: (rest.description || '').trim() || rest.sourceFile || t('review.default_desc'),
           amount: amt,
           category: cat,
           confidence: 'high',
           engine: 'user_confirmed',
+          ...(isRefund ? { is_refund: true } : {}),
           ...(rest.confidence ? { original_confidence: rest.confidence } : {}),
           ...(rest.originalCategory && rest.originalCategory !== cat
             ? { original_category: rest.originalCategory }
@@ -229,7 +281,26 @@ function ReviewModal() {
         };
       });
 
-      await apiClient.post('/transactions/batch', { transactions: cleanTxns });
+      const BATCH_CHUNK_SIZE = 250;
+      let savedCount = 0;
+      try {
+        for (let offset = 0; offset < cleanTxns.length; offset += BATCH_CHUNK_SIZE) {
+          const chunk = cleanTxns.slice(offset, offset + BATCH_CHUNK_SIZE);
+          await apiClient.post('/transactions/batch', { transactions: chunk });
+          savedCount += chunk.length;
+        }
+      } catch (chunkErr) {
+        if (savedCount > 0) {
+          setReviewTransactions((prev) => prev.slice(savedCount));
+          if (typeof triggerRefresh === 'function') {
+            triggerRefresh();
+          }
+        }
+        throw chunkErr;
+      }
+      if (typeof markJobsReviewed === 'function') {
+        markJobsReviewed(jobIdsToMark);
+      }
       setReviewTransactions([]);
       setZoomedImageUrl(null);
 
@@ -238,7 +309,7 @@ function ReviewModal() {
       }
       navigate('/transactions', { replace: true });
     } catch (err) {
-      setErrorMsg(t('review.batch_failed') + (err.response?.data?.detail || err.message));
+      setErrorMsg(t('review.batch_failed') + formatApiError(err, err.message));
     } finally {
       setSaving(false);
     }
@@ -431,7 +502,10 @@ function ReviewModal() {
                     </div>
                   ) : (
                     visibleTransactions.map((txn) => {
-                      const isPositive = txn.category === 'Income' || Number(txn.amount) > 0;
+                      const isPositive =
+                        typeof txn._isPositive === 'boolean'
+                          ? txn._isPositive
+                          : txn.category === 'Income' || Number(txn.amount) > 0;
                       const isSelectedCard = txn.previewUrl && activePreview?.url === txn.previewUrl;
                       return (
                         <div
@@ -548,7 +622,10 @@ function ReviewModal() {
                 ) : (
                   <div className="review-list">
                     {visibleTransactions.map((txn) => {
-                      const isPositive = txn.category === 'Income' || Number(txn.amount) > 0;
+                      const isPositive =
+                        typeof txn._isPositive === 'boolean'
+                          ? txn._isPositive
+                          : txn.category === 'Income' || Number(txn.amount) > 0;
                       return (
                         <div key={txn.originalIndex} className="review-item-row">
                           <div className="review-item-info">
@@ -570,7 +647,16 @@ function ReviewModal() {
                           </div>
 
                           <div className={`review-amount-input-wrap compact ${isPositive ? 'positive' : 'negative'}`}>
-                            <span className="review-amount-sign">{isPositive ? '+' : '-'}</span>
+                            <button
+                              type="button"
+                              className="review-amount-sign"
+                              onClick={() => handleToggleSign(txn.originalIndex)}
+                              disabled={saving}
+                              title={isPositive ? t('review.type_income') : t('review.type_expense')}
+                              style={{ background: 'transparent', border: 'none', cursor: saving ? 'default' : 'pointer', padding: '0 2px', color: 'inherit', fontWeight: 700 }}
+                            >
+                              {isPositive ? '+' : '-'}
+                            </button>
                             <input
                               type="text"
                               inputMode="numeric"

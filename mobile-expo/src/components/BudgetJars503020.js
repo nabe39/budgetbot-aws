@@ -21,7 +21,7 @@ const STORAGE_KEY = 'budgetbot_jar_ratios_v1';
 const DEFAULT_RATIOS = { needs: 50, wants: 30, savings: 20 };
 
 const NEEDS_CATEGORIES = ['Food', 'Utilities', 'Transport', 'Health'];
-const WANTS_CATEGORIES = ['Shopping', 'Entertainment', 'Subscriptions', 'Transfer', 'Other'];
+const WANTS_CATEGORIES = ['Shopping', 'Entertainment', 'Subscriptions', 'Other'];
 
 function GlassJarSVG({ idSuffix, fillPercent, centerText, isCenterLabel, fillColor, fillTopColor, isOver }) {
   const clamped = Math.max(0, Math.min(100, fillPercent));
@@ -175,25 +175,47 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
 
     const sumCats = (list) => list.reduce((acc, cat) => acc + (expenseMap[cat] || 0), 0);
 
+    const needsSpent = sumCats(NEEDS_CATEGORIES);
+    const wantsSpent = sumCats(WANTS_CATEGORIES);
+    const transferIn = Number(summaryData?.transfer_in ?? 0);
+    const transferOut = Number(summaryData?.transfer_out ?? expenseMap.Transfer ?? 0);
+    const operatingIncome = Number(
+      summaryData?.operating_income ?? Math.max(0, totalIncome - transferIn)
+    );
+    const operatingExpense = Number(
+      summaryData?.operating_expense ?? (needsSpent + wantsSpent)
+    );
+    const jarSavings = operatingIncome - operatingExpense;
+    const netCashFlow = summaryData?.net_savings ?? totalIncome - totalExpense;
+
     return {
-      totalIncome,
-      needsSpent: sumCats(NEEDS_CATEGORIES),
-      wantsSpent: sumCats(WANTS_CATEGORIES),
-      netSavings: summaryData?.net_savings ?? totalIncome - totalExpense,
+      totalIncome: operatingIncome,
+      needsSpent,
+      wantsSpent,
+      transferOut,
+      jarSavings,
+      netCashFlow,
     };
   }, [summaryData]);
 
+  const parseRatio = (v) => {
+    const cleaned = String(v ?? '').trim().replace(',', '.');
+    if (!cleaned) return 0;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : NaN;
+  };
   const draftNums = {
-    needs: Number(draft.needs) || 0,
-    wants: Number(draft.wants) || 0,
-    savings: Number(draft.savings) || 0,
+    needs: parseRatio(draft.needs),
+    wants: parseRatio(draft.wants),
+    savings: parseRatio(draft.savings),
   };
   const draftSum = draftNums.needs + draftNums.wants + draftNums.savings;
   const isDraftValid =
+    Number.isFinite(draftSum) &&
     draftNums.needs >= 0 &&
     draftNums.wants >= 0 &&
     draftNums.savings >= 0 &&
-    Math.round(draftSum) === 100;
+    Math.abs(draftSum - 100) < 0.01;
 
   const handleSave = async () => {
     if (!isDraftValid) return;
@@ -206,7 +228,7 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
     }
   };
 
-  const { totalIncome, needsSpent, wantsSpent, netSavings } = metrics;
+  const { totalIncome, needsSpent, wantsSpent, transferOut, jarSavings, netCashFlow } = metrics;
 
   const jars = useMemo(() => {
     if (totalIncome <= 0) return [];
@@ -217,12 +239,12 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
 
     const needsPct = needsTarget > 0 ? Math.round((needsSpent / needsTarget) * 100) : 0;
     const wantsPct = wantsTarget > 0 ? Math.round((wantsSpent / wantsTarget) * 100) : 0;
-    const savingsPct = savingsTarget > 0 ? Math.max(0, Math.round((netSavings / savingsTarget) * 100)) : 0;
+    const savingsPct = savingsTarget > 0 ? Math.max(0, Math.round((jarSavings / savingsTarget) * 100)) : 0;
 
     const needsOver = needsSpent > needsTarget;
     const wantsOver = wantsSpent > wantsTarget;
-    const savingsDeficit = netSavings < 0;
-    const savingsReached = netSavings >= savingsTarget && savingsTarget > 0;
+    const savingsDeficit = jarSavings < 0;
+    const savingsReached = jarSavings >= savingsTarget && savingsTarget > 0;
 
     return [
       {
@@ -267,7 +289,7 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
         key: 'savings',
         ratio: ratios.savings,
         name: language === 'vi' ? 'Tiết kiệm' : 'Savings',
-        actual: netSavings,
+        actual: jarSavings,
         target: savingsTarget,
         fillPercent: savingsPct,
         centerText: `${savingsPct}%`,
@@ -277,13 +299,13 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
         fillTopColor: savingsDeficit ? '#dc2626' : '#84cc16',
         statusColor: savingsDeficit ? COLORS.error : (savingsReached ? COLORS.success : COLORS.warn),
         statusText: savingsDeficit
-          ? (language === 'vi' ? `Âm ${formatShortVND(Math.abs(netSavings))}` : `-${formatShortVND(Math.abs(netSavings))}`)
+          ? (language === 'vi' ? `Âm ${formatShortVND(Math.abs(jarSavings))}` : `-${formatShortVND(Math.abs(jarSavings))}`)
           : (savingsReached
               ? (language === 'vi' ? 'Đạt mục tiêu' : 'Goal met')
-              : (language === 'vi' ? `Thiếu ${formatShortVND(savingsTarget - netSavings)}` : `Need ${formatShortVND(savingsTarget - netSavings)}`)),
+              : (language === 'vi' ? `Thiếu ${formatShortVND(savingsTarget - jarSavings)}` : `Need ${formatShortVND(savingsTarget - jarSavings)}`)),
       },
     ];
-  }, [totalIncome, needsSpent, wantsSpent, netSavings, ratios, language]);
+  }, [totalIncome, needsSpent, wantsSpent, jarSavings, ratios, language]);
 
   return (
     <GlassCard style={styles.card}>
@@ -434,12 +456,33 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel, onNav
           ))}
         </View>
       )}
+
+      {totalIncome > 0 && transferOut > 0 && (
+        <View style={styles.transferNote}>
+          <Text style={styles.transferNoteText}>
+            {language === 'vi'
+              ? `CK chi (${formatShortVND(transferOut)}) không tính vào chi tiêu · Dòng tiền ròng: ${netCashFlow < 0 ? '-' : ''}${formatShortVND(Math.abs(netCashFlow))}`
+              : `Transfers out (${formatShortVND(transferOut)}) excluded from spending · Net cash: ${netCashFlow < 0 ? '-' : ''}${formatShortVND(Math.abs(netCashFlow))}`}
+          </Text>
+        </View>
+      )}
     </GlassCard>
   );
 }
 
 const styles = StyleSheet.create({
   card: { padding: 16 },
+  transferNote: {
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(17, 18, 20, 0.08)',
+  },
+  transferNoteText: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+    textAlign: 'center',
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

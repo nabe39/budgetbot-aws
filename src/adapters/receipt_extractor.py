@@ -535,18 +535,29 @@ def normalize_extracted_payload(
             norm_date = today_str
 
         suggested_cat = _canonicalize_category(item.suggested_category)
+        has_clear_total = bool(item.has_clear_total)
+        desc_low = desc.lower()
+        looks_like_refund = any(
+            kw in desc_low
+            for kw in ("hoàn tiền", "hoan tien", "refund", "credit note", "trả hàng", "tra hang", "trả lại", "tra lai")
+        )
         if item.is_income is True:
             is_income = True
         elif item.is_income is False:
             is_income = False
         else:
-            is_income = suggested_cat == "Income" or (
-                doc_type in ("bank_statement", "bank_transfer") and amount > 0
+            is_income = (
+                suggested_cat == "Income"
+                or (doc_type in ("bank_statement", "bank_transfer") and amount > 0)
+                or (doc_type == "receipt" and amount > 0 and looks_like_refund)
             )
         if is_income:
             amount = abs(amount)
         else:
             amount = -abs(amount)
+
+        if amount == 0:
+            continue
 
         normalized.append(
             {
@@ -555,32 +566,35 @@ def normalize_extracted_payload(
                 "amount": amount,
                 "suggested_category": suggested_cat,
                 "has_explicit_date": has_explicit_date,
-                "has_clear_total": bool(item.has_clear_total),
+                "has_clear_total": has_clear_total,
                 "doc_type": doc_type,
             }
         )
 
-    # For receipt / bank_transfer, guarantee at most 1 consolidated transaction if model returned extras
+    # For receipt / bank_transfer, consolidate only when rows share the same sign and sum to a non-zero total
     if doc_type in ("receipt", "bank_transfer") and len(normalized) > 1:
         total_amount = sum(t["amount"] for t in normalized)
-        first = normalized[0]
-        names = [t["description"] for t in normalized[:3]]
-        summary_desc = ", ".join(names)
-        if len(normalized) > 3:
-            summary_desc += f" (+{len(normalized) - 3} mục)"
-        if merchant and merchant.lower() not in summary_desc.lower():
-            summary_desc = f"{merchant} - {summary_desc}"
-        normalized = [
-            {
-                "date": first["date"],
-                "description": summary_desc,
-                "amount": total_amount,
-                "suggested_category": first["suggested_category"],
-                "has_explicit_date": all(t["has_explicit_date"] for t in normalized),
-                "has_clear_total": all(t["has_clear_total"] for t in normalized),
-                "doc_type": doc_type,
-            }
-        ]
+        all_positive = all(t["amount"] > 0 for t in normalized)
+        all_negative = all(t["amount"] < 0 for t in normalized)
+        if (all_positive or all_negative) and total_amount != 0:
+            first = normalized[0]
+            names = [t["description"] for t in normalized[:3]]
+            summary_desc = ", ".join(names)
+            if len(normalized) > 3:
+                summary_desc += f" (+{len(normalized) - 3} mục)"
+            if merchant and merchant.lower() not in summary_desc.lower():
+                summary_desc = f"{merchant} - {summary_desc}"
+            normalized = [
+                {
+                    "date": first["date"],
+                    "description": summary_desc,
+                    "amount": total_amount,
+                    "suggested_category": first["suggested_category"],
+                    "has_explicit_date": all(t["has_explicit_date"] for t in normalized),
+                    "has_clear_total": all(t["has_clear_total"] for t in normalized),
+                    "doc_type": doc_type,
+                }
+            ]
 
     return normalized
 
@@ -823,10 +837,22 @@ class VisionReceiptExtractor:
             if len(usable_text) <= 24_000:
                 chunks = [usable_text]
             else:
-                chunks = [
-                    usable_text[start : start + chunk_size]
-                    for start in range(0, len(usable_text), chunk_size)
-                ]
+                # Split on newline boundaries with a 2-line overlap so transactions are never cut mid-row
+                lines = usable_text.splitlines()
+                chunks = []
+                cur_lines: list[str] = []
+                cur_len = 0
+                for line in lines:
+                    line_len = len(line) + 1
+                    if cur_lines and (cur_len + line_len) > chunk_size:
+                        chunks.append("\n".join(cur_lines))
+                        overlap = cur_lines[-2:] if len(cur_lines) >= 2 else list(cur_lines)
+                        cur_lines = list(overlap)
+                        cur_len = sum(len(l) + 1 for l in cur_lines)
+                    cur_lines.append(line)
+                    cur_len += line_len
+                if cur_lines:
+                    chunks.append("\n".join(cur_lines))
 
             all_txns: list[dict[str, Any]] = []
             detected_doc_type = "bank_statement"

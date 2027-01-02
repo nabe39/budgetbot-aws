@@ -33,7 +33,7 @@ _VALID_INTENTS = ("metric_lookup", "semantic_search", "comparison", "anomaly_che
 _VALID_TX_TYPES = ("all", "expense", "income")
 _VALID_DAY_TYPES = ("weekend", "weekday", "compare")
 _VALID_SORT_BY = ("date_desc", "date_asc", "amount_desc", "amount_asc")
-_VALID_GROUP_BY = ("category", "month", "day", "merchant")
+_VALID_GROUP_BY = ("category", "month", "day", "weekday", "merchant")
 _VALID_ADVISOR = ("goal", "forecast", "leak", "what_if")
 
 _WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -104,7 +104,7 @@ class LLMQueryPlan(BaseModel):
     sort_by: Optional[Literal["date_desc", "date_asc", "amount_desc", "amount_asc"]] = None
     top_n: Optional[int] = None
     is_list_query: bool = False
-    group_by: Optional[Literal["category", "month", "day", "merchant"]] = None
+    group_by: Optional[Literal["category", "month", "day", "weekday", "merchant"]] = None
     advisor_intent: Optional[Literal["goal", "forecast", "leak", "what_if"]] = None
     what_if_cut_pct: Optional[float] = None
     is_why_query: bool = False
@@ -383,13 +383,17 @@ class LLMQueryPlanner:
             "'not in', 'excluding', 'except', 'other than' MUST place those categories in `exclude_categories` "
             "(or keywords in `exclude_keywords`), NEVER in `include_categories`!\n"
             "3. `include_keywords` / `exclude_keywords`: Use ONLY for specific brands/items/people (e.g. 'grab', 'shopee', 'minh', 'cà phê'). "
-            "Do NOT put generic words like 'giao dịch', 'tháng', 'chi tiêu', 'ăn uống', 'transaction', 'food' in keywords.\n"
+            "Do NOT put generic words like 'giao dịch', 'tháng', 'chi tiêu', 'ăn uống', 'transaction', 'food' in keywords. "
+            "IMPORTANT: When the user asks for a union of a sub-item AND its broad category (e.g. 'đi cf và ăn uống'), put 'Food' in `include_categories` and leave `include_keywords` EMPTY so non-coffee meals are not dropped.\n"
             "4. `is_list_query`: Set true whenever the user asks to list, show, display, or count transactions.\n"
             "5. `transaction_type`: Set 'all' when asking for all transactions / total transaction count / excluding an expense category without saying 'expenses only'; "
             "'expense' when specifically asking about spending/expenses; 'income' when asking about income/salary.\n"
             "6. `group_by`: Use 'month' for 'tháng nào chi nhiều nhất?' / 'by month', 'category' for 'danh mục nào...', "
-            "'merchant' for 'quán/thương hiệu nào...', 'day' for 'ngày nào...'; otherwise null.\n"
-            "7. `weekdays`: Optional list of integers (0=Mon .. 6=Sun) only if a specific weekday is requested; use `day_type` ('weekend'|'weekday'|'compare') for weekend/weekday.\n"
+            "'merchant' for 'quán/thương hiệu nào...', 'weekday' for 'những thứ nào trong tuần / hay ăn vào thứ nào / by day of week' (keep `day_type` null so all 7 days Mon-Sun are included!), "
+            "'day' for specific calendar dates ('ngày bao nhiêu / ngày nào trong tháng'); otherwise null.\n"
+            "7. `weekdays`: Optional list of integers using Python `weekday()` mapping ONLY: "
+            "0=Thứ 2 (Monday), 1=Thứ 3 (Tuesday), 2=Thứ 4 (Wednesday), 3=Thứ 5 (Thursday), 4=Thứ 6 (Friday), 5=Thứ 7 (Saturday), 6=Chủ nhật (Sunday). "
+            "NEVER map Thứ 2 to 1! Use `day_type` ('weekend'|'weekday'|'compare') only for weekend vs weekday.\n"
             "8. `comparison`: When comparing two or more periods (e.g. tháng 12 vs tháng 11), put all periods in `periods` (newest first) and set `is_comparative=true`, `intent='comparison'`.\n"
             "9. `advisor_intent`: 'goal' for savings goals/timelines, 'what_if' for cutback simulations (with `what_if_cut_pct`), 'leak' for recurring small expenses, 'forecast' for burn-rate/end-of-month projection.\n"
             "10. `use_semantic_search`: Set true ONLY for fuzzy conceptual queries that don't map cleanly to a single category or keyword (e.g. 'cà phê / trà sữa', 'ăn nhậu', 'quà tặng').\n"
@@ -398,7 +402,7 @@ class LLMQueryPlanner:
 
         history_block = ""
         if history:
-            recent = history[-4:]
+            recent = history[-8:]
             lines = [
                 f"- {t.get('role', 'user')}: {t.get('content', '')}"
                 for t in recent
@@ -466,24 +470,49 @@ class LLMQueryPlanner:
         }
         incl_kws = [k.lower() for k in parsed.include_keywords if k.lower() not in generic_noise]
         excl_kws = [k.lower() for k in parsed.exclude_keywords if k.lower() not in generic_noise]
-        merged.search_keywords = incl_kws
-        merged.excluded_keywords = excl_kws
-        merged.use_keyword_filter = bool(incl_kws) or (
-            parsed.use_semantic_search and bool(merged.semantic_concepts)
+
+        # Guardrail: when rule-based normalizer detected a broad-category union (e.g. "đi cf và ăn uống"),
+        # do NOT allow LLM planner to narrow away non-coffee Food transactions via include_keywords.
+        suppressed_broad_union = (
+            not base_norm.use_keyword_filter
+            and bool(base_norm.search_keywords or base_norm.semantic_concepts)
+            and bool(merged.target_categories)
         )
-        if not parsed.use_semantic_search and not incl_kws:
-            # Keep semantic_concepts only when LLM requested semantic recall or base_norm didn't get superseded by explicit category exclusion/list
-            if excl_cats or (parsed.is_list_query and not base_norm.semantic_concepts):
+        if suppressed_broad_union:
+            merged.search_keywords = []
+            merged.semantic_concepts = []
+            merged.use_keyword_filter = False
+        else:
+            merged.search_keywords = incl_kws
+            if not parsed.use_semantic_search:
                 merged.semantic_concepts = []
+            merged.use_keyword_filter = bool(incl_kws) or (
+                parsed.use_semantic_search and bool(merged.semantic_concepts)
+            )
+        merged.excluded_keywords = excl_kws
 
         # Scalar & behavioral filters
         merged.min_amount = parsed.min_amount
         merged.max_amount = parsed.max_amount
         merged.day_type = parsed.day_type
-        merged.weekdays = parsed.weekdays
+        # Deterministic guardrail: if the user explicitly named Vietnamese/English weekday(s)
+        # (e.g. 'thứ 2'), ALWAYS trust Python's exact 0..6 mapping over LLM integer guesses.
+        if base_norm.weekdays:
+            merged.weekdays = list(base_norm.weekdays)
+            if merged.day_type != "compare":
+                merged.day_type = None
+        else:
+            merged.weekdays = parsed.weekdays
         merged.sort_by = parsed.sort_by
         merged.top_n = parsed.top_n
-        merged.group_by = parsed.group_by
+        if base_norm.group_by == "weekday":
+            merged.group_by = "weekday"
+            if merged.day_type != "compare":
+                merged.day_type = None
+        else:
+            merged.group_by = parsed.group_by
+            if merged.group_by == "weekday" and merged.day_type != "compare":
+                merged.day_type = None
         merged.is_list_query = bool(parsed.is_list_query)
         merged.is_why_query = bool(parsed.is_why_query or base_norm.is_why_query)
         merged.advisor_intent = parsed.advisor_intent
@@ -502,7 +531,8 @@ class LLMQueryPlanner:
             else:
                 tx_type = "expense"
         elif tx_type == "income" and "Income" not in incl_cats and not excl_cats:
-            pass
+            income_cat = "Income" if normalizer.taxonomy == "budgetbot" else "Thu nhập"
+            merged.target_categories = [income_cat]
         elif "Income" in excl_cats and tx_type == "all":
             tx_type = "expense"
 
@@ -524,17 +554,68 @@ class LLMQueryPlanner:
             if len(base_norm.temporal_scopes) >= 2:
                 merged.temporal_scopes = list(base_norm.temporal_scopes)
             else:
-                ref = normalizer.reference_time
-                prev_y, prev_m = _shift_months(ref.year, ref.month, -1)
-                ps, pe = get_month_range(prev_y, prev_m)
-                merged.temporal_scopes.append(
-                    TemporalScope(
-                        start_date=ps,
-                        end_date=pe,
-                        label=f"Tháng {prev_m:02d}/{prev_y}",
-                        period_key=f"{prev_y}-{prev_m:02d}",
+                sole = merged.temporal_scopes[0]
+                pk = str(sole.period_key or "")
+                if re.match(r"^\d{4}-\d{2}$", pk):
+                    sy, sm = int(pk[:4]), int(pk[5:7])
+                    prev_y, prev_m = _shift_months(sy, sm, -1)
+                    ps, pe = get_month_range(prev_y, prev_m)
+                    merged.temporal_scopes.append(
+                        TemporalScope(
+                            start_date=ps,
+                            end_date=pe,
+                            label=f"Tháng {prev_m:02d}/{prev_y}",
+                            period_key=f"{prev_y}-{prev_m:02d}",
+                        )
                     )
-                )
+                elif pk.startswith("W-"):
+                    from datetime import timedelta as _td
+
+                    merged.temporal_scopes.append(
+                        TemporalScope(
+                            start_date=sole.start_date - _td(days=7),
+                            end_date=sole.end_date - _td(days=7),
+                            label="Tuần trước",
+                            period_key="W-prev" if pk != "W-prev" else "W-prev2",
+                        )
+                    )
+                elif re.match(r"^(\d{4})-Q([1-4])$", pk):
+                    m_q = re.match(r"^(\d{4})-Q([1-4])$", pk)
+                    assert m_q is not None
+                    qy, qq = int(m_q.group(1)), int(m_q.group(2))
+                    pq_y, pq_q = (qy - 1, 4) if qq == 1 else (qy, qq - 1)
+                    ps, pe = get_quarter_range(pq_y, pq_q)
+                    merged.temporal_scopes.append(
+                        TemporalScope(
+                            start_date=ps,
+                            end_date=pe,
+                            label=f"Quý {pq_q}/{pq_y}",
+                            period_key=f"{pq_y}-Q{pq_q}",
+                        )
+                    )
+                elif len(pk) == 4 and pk.isdigit():
+                    py = int(pk) - 1
+                    ps, pe = get_year_range(py)
+                    merged.temporal_scopes.append(
+                        TemporalScope(
+                            start_date=ps,
+                            end_date=pe,
+                            label=f"Năm {py}",
+                            period_key=str(py),
+                        )
+                    )
+                else:
+                    ref = normalizer.reference_time
+                    prev_y, prev_m = _shift_months(ref.year, ref.month, -1)
+                    ps, pe = get_month_range(prev_y, prev_m)
+                    merged.temporal_scopes.append(
+                        TemporalScope(
+                            start_date=ps,
+                            end_date=pe,
+                            label=f"Tháng {prev_m:02d}/{prev_y}",
+                            period_key=f"{prev_y}-{prev_m:02d}",
+                        )
+                    )
 
         if parsed.rewritten_query and parsed.rewritten_query.strip():
             merged.rewritten_query = parsed.rewritten_query.strip()

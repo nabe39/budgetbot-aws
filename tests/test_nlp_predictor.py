@@ -3,6 +3,26 @@ import pytest
 from src.nlp.predictor import predict_transaction, get_models
 
 
+def _ensure_test_user_token(user_id: str) -> str:
+    """Ensure a DB user row exists for strict JWT auth verification in tests."""
+    from src.adapters import user_repository
+    from src.auth import create_access_token
+
+    if user_repository.get_user_by_id(user_id) is None:
+        safe_name = f"nlp_{user_id}".replace("-", "_")[:48]
+        try:
+            user_repository.create_user(
+                user_id=user_id,
+                username=safe_name,
+                full_name="NLP Test User",
+                password_hash="not-used-in-synthetic-token",
+            )
+        except Exception:
+            if user_repository.get_user_by_id(user_id) is None:
+                raise
+    return create_access_token({"sub": user_id})
+
+
 class TestPredictTransactionInterface:
     def test_predict_standard_categories(self):
         """Verify standard Vietnamese banking queries are classified into expected categories."""
@@ -60,8 +80,7 @@ class TestFastAPIPredictIntegration:
 
     def test_fastapi_predict_endpoint(self, test_client):
         """Verify POST /predict returns correct schema and predictions."""
-        from src.auth import create_access_token
-        headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test-predict-user'})}"}
+        headers = {"Authorization": f"Bearer {_ensure_test_user_token('test-predict-user')}"}
         response = test_client.post(
             "/predict",
             json={"description": "Highlands Coffee Landmark 81", "amount": -65000},
@@ -77,8 +96,7 @@ class TestFastAPIPredictIntegration:
 
     def test_fastapi_predict_batch_endpoint(self, test_client):
         """Verify POST /predict/batch handles multiple transaction descriptions."""
-        from src.auth import create_access_token
-        headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test-predict-user'})}"}
+        headers = {"Authorization": f"Bearer {_ensure_test_user_token('test-predict-user')}"}
         payload = {
             "items": [
                 {"description": "Tien dien EVN thang 5", "amount": -450000},
@@ -146,7 +164,7 @@ class TestFastAPIPredictIntegration:
     def test_chat_transaction_slang_parsing(self, test_client):
         """Verify _parse_chat_txn via POST /chat/transaction handles Vietnamese slang amounts and categories."""
         from src.auth import create_access_token
-        token = create_access_token({"sub": "test-user-001"})
+        token = _ensure_test_user_token("test-user-001")
         headers = {"Authorization": f"Bearer {token}"}
 
         cases = [
@@ -168,7 +186,7 @@ class TestFastAPIPredictIntegration:
         import uuid
         from src.auth import create_access_token
         uid = f"chat-crud-{uuid.uuid4().hex[:8]}"
-        token = create_access_token({"sub": uid})
+        token = _ensure_test_user_token(uid)
         headers = {"Authorization": f"Bearer {token}"}
 
         # 1. Add two transactions
@@ -232,7 +250,7 @@ class TestFastAPIPredictIntegration:
         from src.auth import create_access_token
 
         uid = f"chat-date-{uuid.uuid4().hex[:8]}"
-        token = create_access_token({"sub": uid})
+        token = _ensure_test_user_token(uid)
         headers = {"Authorization": f"Bearer {token}"}
 
         # 1. Add transaction with explicit Vietnamese word date ("ngày 15 tháng 11 năm 2026")
@@ -285,7 +303,7 @@ class TestFastAPIPredictIntegration:
         from src.auth import create_access_token
 
         uid = f"chat-dir-{uuid.uuid4().hex[:8]}"
-        token = create_access_token({"sub": uid})
+        token = _ensure_test_user_token(uid)
         headers = {"Authorization": f"Bearer {token}"}
 
         # Clear incoming: gifted money & someone repays debt
@@ -332,7 +350,7 @@ class TestFastAPIPredictIntegration:
         from src.auth import create_access_token
 
         uid = f"chat-batch-{uuid.uuid4().hex[:8]}"
-        token = create_access_token({"sub": uid})
+        token = _ensure_test_user_token(uid)
         headers = {"Authorization": f"Bearer {token}"}
 
         expected_yesterday = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
@@ -381,7 +399,7 @@ class TestFastAPIPredictIntegration:
         assert predict_transaction("CK Nguyen Van A", amount=-500000)["category"] == "Transfer"
 
         uid = f"chat-borrow-{uuid.uuid4().hex[:8]}"
-        token = create_access_token({"sub": uid})
+        token = _ensure_test_user_token(uid)
         headers = {"Authorization": f"Bearer {token}"}
 
         # Chat fast-add cases
@@ -538,7 +556,7 @@ class TestNLPImprovementsAndLLMFallback:
 
         client = TestClient(app)
         uid = f"chat-short-{uuid.uuid4().hex[:8]}"
-        token = create_access_token({"sub": uid})
+        token = _ensure_test_user_token(uid)
         headers = {"Authorization": f"Bearer {token}"}
 
         cases = [

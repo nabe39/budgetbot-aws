@@ -9,7 +9,7 @@ const STORAGE_KEY = 'budgetbot_jar_ratios_v1';
 const DEFAULT_RATIOS = { needs: 50, wants: 30, savings: 20 };
 
 const NEEDS_CATEGORIES = ['Food', 'Utilities', 'Transport', 'Health'];
-const WANTS_CATEGORIES = ['Shopping', 'Entertainment', 'Subscriptions', 'Transfer', 'Other'];
+const WANTS_CATEGORIES = ['Shopping', 'Entertainment', 'Subscriptions', 'Other'];
 
 function loadSavedRatios(storageKey = STORAGE_KEY) {
   try {
@@ -156,20 +156,36 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
     const sumCategories = (catList) =>
       catList.reduce((acc, cat) => acc + (expenseMap[cat] || 0), 0);
 
+    const needsSpent = sumCategories(NEEDS_CATEGORIES);
+    const wantsSpent = sumCategories(WANTS_CATEGORIES);
+    const transferIn = Number(summaryData?.transfer_in ?? 0);
+    const transferOut = Number(summaryData?.transfer_out ?? expenseMap.Transfer ?? 0);
+    const operatingIncome = Number(
+      summaryData?.operating_income ?? Math.max(0, totalIncome - transferIn)
+    );
+    const operatingExpense = Number(
+      summaryData?.operating_expense ?? (needsSpent + wantsSpent)
+    );
+    const jarSavings = operatingIncome - operatingExpense;
+    const netCashFlow = summaryData?.net_savings ?? totalIncome - totalExpense;
+
     return {
-      totalIncome,
-      needsSpent: sumCategories(NEEDS_CATEGORIES),
-      wantsSpent: sumCategories(WANTS_CATEGORIES),
-      netSavings: summaryData?.net_savings ?? totalIncome - totalExpense,
+      totalIncome: operatingIncome,
+      needsSpent,
+      wantsSpent,
+      transferOut,
+      jarSavings,
+      netCashFlow,
     };
   }, [summaryData]);
 
   const draftSum = Number(draft.needs || 0) + Number(draft.wants || 0) + Number(draft.savings || 0);
   const isDraftValid =
-    draft.needs >= 0 &&
-    draft.wants >= 0 &&
-    draft.savings >= 0 &&
-    Math.round(draftSum) === 100;
+    Number.isFinite(draftSum) &&
+    Number(draft.needs) >= 0 &&
+    Number(draft.wants) >= 0 &&
+    Number(draft.savings) >= 0 &&
+    Math.abs(draftSum - 100) < 0.01;
 
   const handleSaveRatios = () => {
     if (!isDraftValid) return;
@@ -187,7 +203,7 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
     setEditing(false);
   };
 
-  const { totalIncome, needsSpent, wantsSpent, netSavings } = metrics;
+  const { totalIncome, needsSpent, wantsSpent, transferOut, jarSavings, netCashFlow } = metrics;
 
   const jars = useMemo(() => {
     if (totalIncome <= 0) return [];
@@ -198,16 +214,19 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
 
     const needsPct = needsTarget > 0 ? Math.round((needsSpent / needsTarget) * 100) : 0;
     const wantsPct = wantsTarget > 0 ? Math.round((wantsSpent / wantsTarget) * 100) : 0;
-    const savingsPct = savingsTarget > 0 ? Math.max(0, Math.round((netSavings / savingsTarget) * 100)) : 0;
+    const savingsPct = savingsTarget > 0 ? Math.max(0, Math.round((jarSavings / savingsTarget) * 100)) : 0;
 
     const needsOver = needsSpent > needsTarget;
     const wantsOver = wantsSpent > wantsTarget;
-    const savingsDeficit = netSavings < 0;
-    const savingsReached = netSavings >= savingsTarget && savingsTarget > 0;
+    const savingsDeficit = jarSavings < 0;
+    const savingsReached = jarSavings >= savingsTarget && savingsTarget > 0;
 
     const needsTooltip = NEEDS_CATEGORIES.map((c) => getCategoryName(c)).join(', ');
     const wantsTooltip = WANTS_CATEGORIES.map((c) => getCategoryName(c)).join(', ');
-    const savingsTooltip = language === 'vi' ? 'Thu nhập − Tổng chi tiêu' : 'Income − Total expenses';
+    const savingsTooltip =
+      language === 'vi'
+        ? 'Thu nhập − (Thiết yếu + Mong muốn), không tính Chuyển khoản đi là tiêu dùng'
+        : 'Income − (Needs + Wants), excluding outgoing transfers from consumption';
 
     return [
       {
@@ -255,7 +274,7 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
         ratio: ratios.savings,
         name: language === 'vi' ? 'Tiết kiệm' : 'Savings',
         tooltip: savingsTooltip,
-        actual: netSavings,
+        actual: jarSavings,
         target: savingsTarget,
         fillPercent: savingsPct,
         centerText: `${savingsPct}%`,
@@ -265,13 +284,13 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
         fillTopColor: savingsDeficit ? '#dc2626' : '#84cc16',
         statusTone: savingsDeficit ? 'danger' : (savingsReached ? 'ok' : 'warn'),
         statusText: savingsDeficit
-          ? (language === 'vi' ? `Thâm hụt ${formatCurrency(Math.abs(netSavings))}` : `Deficit ${formatCurrency(Math.abs(netSavings))}`)
+          ? (language === 'vi' ? `Thâm hụt ${formatCurrency(Math.abs(jarSavings))}` : `Deficit ${formatCurrency(Math.abs(jarSavings))}`)
           : (savingsReached
               ? (language === 'vi' ? 'Đạt mục tiêu' : 'Goal met')
-              : (language === 'vi' ? `Thiếu ${formatCurrency(savingsTarget - netSavings)}` : `${formatCurrency(savingsTarget - netSavings)} to go`)),
+              : (language === 'vi' ? `Thiếu ${formatCurrency(savingsTarget - jarSavings)}` : `${formatCurrency(savingsTarget - jarSavings)} to go`)),
       },
     ];
-  }, [totalIncome, needsSpent, wantsSpent, netSavings, ratios, language, getCategoryName]);
+  }, [totalIncome, needsSpent, wantsSpent, jarSavings, ratios, language, getCategoryName]);
 
   return (
     <div className="card jars-section">
@@ -424,6 +443,36 @@ export default function BudgetJars503020({ summaryData, currentMonthLabel }) {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {totalIncome > 0 && transferOut > 0 && (
+        <div
+          style={{
+            marginTop: '0.85rem',
+            paddingTop: '0.65rem',
+            borderTop: '1px dashed var(--border-color, #e6e6e2)',
+            fontSize: '0.78rem',
+            color: 'var(--text-muted)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '0.4rem',
+          }}
+        >
+          <span>
+            <i className="fa-solid fa-right-left" style={{ marginRight: '6px', opacity: 0.7 }}></i>
+            {language === 'vi'
+              ? `Chuyển khoản chi (${formatCurrency(transferOut)}) không tính vào chi tiêu Thiết yếu/Mong muốn.`
+              : `Outgoing transfers (${formatCurrency(transferOut)}) are excluded from Needs/Wants spending.`}
+          </span>
+          <span>
+            {language === 'vi' ? 'Dòng tiền ròng sau CK:' : 'Net cash after transfers:'}{' '}
+            <strong>
+              {netCashFlow < 0 ? '-' : ''}
+              {formatCurrency(Math.abs(netCashFlow))}
+            </strong>
+          </span>
         </div>
       )}
     </div>

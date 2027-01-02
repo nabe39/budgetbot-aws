@@ -9,7 +9,7 @@ import csv
 from datetime import datetime
 import io
 import re
-from typing import List
+from typing import List, Optional
 import uuid
 
 from pfm_rag.schema import Transaction
@@ -28,13 +28,16 @@ class BankCSVImporter:
     """
 
     @staticmethod
-    def _parse_date(date_str: str) -> datetime:
-        date_str = date_str.strip()
+    def _parse_date(date_str: str) -> Optional[datetime]:
+        date_str = (date_str or "").strip()
+        if not date_str:
+            return None
         formats = [
             "%d/%m/%Y %H:%M:%S",
             "%d/%m/%Y %H:%M",
             "%d/%m/%Y",
             "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%dT%H:%M:%S",
             "%Y-%m-%d",
             "%d-%m-%Y",
             "%d.%m.%Y",
@@ -44,13 +47,25 @@ class BankCSVImporter:
                 return datetime.strptime(date_str, fmt)
             except ValueError:
                 continue
-        return datetime.now()
+        # Handle ISO-8601 strings with timezone suffixes (e.g. '2026-05-15T10:30:00Z' or '+07:00')
+        try:
+            iso_norm = date_str[:-1] + "+00:00" if date_str.endswith(("Z", "z")) else date_str
+            parsed = datetime.fromisoformat(iso_norm)
+            if parsed.tzinfo is not None:
+                from pfm_rag.time_utils import get_app_timezone
+
+                parsed = parsed.astimezone(get_app_timezone()).replace(tzinfo=None)
+            return parsed
+        except ValueError:
+            return None
 
     @staticmethod
     def _clean_signed_amount(val_str: str) -> float:
         if not val_str:
             return 0.0
         s = val_str.strip()
+        # Normalize Unicode minus / dashes to ASCII hyphen-minus
+        s = s.replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-")
         is_neg = (s.startswith("(") and s.endswith(")")) or bool(re.match(r"^(?:[^\d+-]*?)-\s*\d", s)) or s.endswith("-")
         cleaned = re.sub(r"[^\d,\.]", "", s)
         if not cleaned:
@@ -64,11 +79,13 @@ class BankCSVImporter:
                 cleaned = cleaned.replace(",", "")
         elif "." in cleaned:
             parts = cleaned.split(".")
-            if len(parts) > 1 and all(len(p) == 3 for p in parts[1:]):
+            # Treat dot as thousands separator for VND (e.g. '150.000', '1.500.000'),
+            # but preserve true decimals starting with '0.' (e.g. '0.500' -> 0.5).
+            if len(parts) > 1 and parts[0] != "0" and all(len(p) == 3 for p in parts[1:]):
                 cleaned = cleaned.replace(".", "")
         elif "," in cleaned:
             parts = cleaned.split(",")
-            if len(parts) > 1 and all(len(p) == 3 for p in parts[1:]):
+            if len(parts) > 1 and parts[0] != "0" and all(len(p) == 3 for p in parts[1:]):
                 cleaned = cleaned.replace(",", "")
             else:
                 cleaned = cleaned.replace(",", ".")
@@ -83,12 +100,19 @@ class BankCSVImporter:
     def _clean_amount(cls, val_str: str) -> float:
         return abs(cls._clean_signed_amount(val_str))
 
+    @staticmethod
+    def _normalize_header(col: str) -> str:
+        """Strip trailing unit annotations like '(VNĐ)' / '(VND)' and normalize spaces."""
+        cleaned = re.sub(r"\([^)]*\)", " ", str(col or "").strip().lower())
+        return re.sub(r"\s+", " ", cleaned).strip()
+
     @classmethod
     def parse_csv(
         cls,
         csv_content: str,
         user_id: str,
         default_wallet: str = "Tài khoản ngân hàng",
+        default_category: str = "Other",
     ) -> List[Transaction]:
         # Strip UTF-8 BOM commonly present in Vietnamese bank / Excel CSV exports
         normalized_csv = csv_content.lstrip("\ufeff")
@@ -100,7 +124,7 @@ class BankCSVImporter:
         for col in reader.fieldnames:
             if not col:
                 continue
-            col_lower = col.strip().lower()
+            col_lower = cls._normalize_header(col)
             if col_lower in DATE_COLUMNS and "date" not in field_map:
                 field_map["date"] = col
             elif col_lower in AMOUNT_COLUMNS and "amount" not in field_map:
@@ -116,27 +140,51 @@ class BankCSVImporter:
         for row in reader:
             raw_date = (row.get(field_map.get("date", "")) or "").strip()
             date_val = cls._parse_date(raw_date)
+            if date_val is None:
+                continue
             desc = (row.get(field_map.get("desc", "")) or "").strip()
-            cat = (row.get(field_map.get("cat", "")) or "Khác").strip() or "Khác"
+            cat = (row.get(field_map.get("cat", "")) or default_category).strip() or default_category
 
             has_separate_income_col = "income" in field_map
             if has_separate_income_col:
                 exp_amt = cls._clean_amount(row.get(field_map.get("amount", "")) or "")
                 inc_amt = cls._clean_amount(row.get(field_map.get("income", "")) or "")
 
-                is_income = False
-                amount = exp_amt
-                if inc_amt > 0 and exp_amt == 0:
-                    is_income = True
-                    amount = inc_amt
-                elif exp_amt == 0 and inc_amt == 0:
+                if exp_amt == 0 and inc_amt == 0:
                     continue
-            else:
-                signed_amt = cls._clean_signed_amount(row.get(field_map.get("amount", "")) or "")
-                if signed_amt == 0:
-                    continue
-                is_income = signed_amt > 0
-                amount = abs(signed_amt)
+                if exp_amt > 0:
+                    transactions.append(
+                        Transaction(
+                            id=f"tx_{uuid.uuid4().hex[:12]}",
+                            user_id=user_id,
+                            date=date_val,
+                            amount=exp_amt,
+                            category=cat,
+                            description=desc,
+                            wallet_type=default_wallet,
+                            is_income=False,
+                        )
+                    )
+                if inc_amt > 0:
+                    transactions.append(
+                        Transaction(
+                            id=f"tx_{uuid.uuid4().hex[:12]}",
+                            user_id=user_id,
+                            date=date_val,
+                            amount=inc_amt,
+                            category=cat,
+                            description=desc,
+                            wallet_type=default_wallet,
+                            is_income=True,
+                        )
+                    )
+                continue
+
+            signed_amt = cls._clean_signed_amount(row.get(field_map.get("amount", "")) or "")
+            if signed_amt == 0:
+                continue
+            is_income = signed_amt > 0
+            amount = abs(signed_amt)
 
             tx = Transaction(
                 id=f"tx_{uuid.uuid4().hex[:12]}",

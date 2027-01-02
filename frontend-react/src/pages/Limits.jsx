@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import apiClient from '../api/client';
 import { formatCurrency } from '../utils/format';
 import { useLanguage } from '../context/LanguageContext';
+import { useUpload } from '../context/UploadContext';
 import GlassSelect from '../components/GlassSelect';
 import CalendarPicker from '../components/CalendarPicker';
 import './Limits.css';
@@ -14,7 +15,6 @@ const CATEGORY_OPTIONS = [
   'Entertainment',
   'Health',
   'Subscriptions',
-  'Transfer',
   'Other'
 ];
 
@@ -28,6 +28,7 @@ const QUICK_AMOUNTS = [
 
 function Limits() {
   const { t, getCategoryName, language } = useLanguage();
+  const { refreshTrigger } = useUpload();
   const [caps, setCaps] = useState({});
   const [currentSpends, setCurrentSpends] = useState({});
 
@@ -96,13 +97,15 @@ function Limits() {
     setSelectedMonth(`${y}-${String(m).padStart(2, '0')}`);
   };
 
-  // Load availableMonths dots once for calendar indicator
+  // Load availableMonths dots for calendar indicator
   useEffect(() => {
     apiClient.get('/summary').then(res => {
-      const trends = res.data?.monthly_trends || [];
-      setAvailableMonths(new Set(trends.map(item => item.month)));
+      const months = Array.isArray(res.data?.available_months) && res.data.available_months.length > 0
+        ? res.data.available_months
+        : (res.data?.monthly_trends || []).map(item => item.month);
+      setAvailableMonths(new Set(months));
     }).catch(() => {});
-  }, []);
+  }, [refreshTrigger]);
 
   // Extract category expense totals preferring spending_allocation (avoids inflow/outflow cancellation on two-way categories)
   const extractSpends = (summary) => {
@@ -156,7 +159,7 @@ function Limits() {
     return () => {
       isActive = false;
     };
-  }, [selectedMonth]);
+  }, [selectedMonth, refreshTrigger]);
 
   // Open modal to add or set new cap
   const handleOpenAddModal = (initialCat = null) => {
@@ -219,7 +222,7 @@ function Limits() {
   const periodMultiplier = periodMode === 'year' ? 12 : 1;
 
   // Calculations for thresholds and totals
-  const { exceededAlerts, warningAlerts, totalBudget, totalSpent, overallPct } = useMemo(() => {
+  const { exceededAlerts, warningAlerts, totalBudget, totalSpent, overallPct, overallExceeded, overallWarning } = useMemo(() => {
     const exceeded = [];
     const warning = [];
     let tBudget = 0;
@@ -230,23 +233,31 @@ function Limits() {
       const spent = currentSpends[cat] || 0;
       tBudget += limit;
       tSpent += spent;
-      const pct = limit > 0 ? Math.round((spent / limit) * 100) : 0;
+      const rawPct = limit > 0 ? (spent / limit) * 100 : 0;
+      const pct = Math.round(rawPct);
+      const isExceeded = limit > 0 && spent > limit;
+      const isWarning = !isExceeded && limit > 0 && rawPct >= 80;
 
-      if (pct > 100) {
+      if (isExceeded) {
         exceeded.push({ cat, limit, spent, pct, over: spent - limit });
-      } else if (pct >= 80) {
+      } else if (isWarning) {
         warning.push({ cat, limit, spent, pct, remaining: limit - spent });
       }
     });
 
-    const oPct = tBudget > 0 ? Math.round((tSpent / tBudget) * 100) : 0;
+    const oRawPct = tBudget > 0 ? (tSpent / tBudget) * 100 : 0;
+    const oPct = Math.round(oRawPct);
+    const oExceeded = tBudget > 0 && tSpent > tBudget;
+    const oWarning = !oExceeded && tBudget > 0 && oRawPct >= 80;
 
     return {
       exceededAlerts: exceeded,
       warningAlerts: warning,
       totalBudget: tBudget,
       totalSpent: tSpent,
-      overallPct: oPct
+      overallPct: oPct,
+      overallExceeded: oExceeded,
+      overallWarning: oWarning,
     };
   }, [caps, currentSpends, periodMultiplier]);
 
@@ -277,7 +288,7 @@ function Limits() {
           <span className="limits-summary-label">
             {t('limits.total_spent')}
           </span>
-          <span className="limits-summary-val" style={{ color: overallPct > 100 ? 'var(--error)' : 'var(--text-main)' }}>
+          <span className="limits-summary-val" style={{ color: overallExceeded ? 'var(--error)' : 'var(--text-main)' }}>
             {formatCurrency(totalSpent)}
           </span>
         </div>
@@ -286,8 +297,8 @@ function Limits() {
           <span className="limits-summary-label">
             {t('limits.net_remaining')}
           </span>
-          <span className="limits-summary-val" style={{ color: totalBudget >= totalSpent ? 'var(--success)' : 'var(--error)' }}>
-            {totalBudget >= totalSpent ? '' : '-'}{formatCurrency(Math.abs(totalBudget - totalSpent))}
+          <span className="limits-summary-val" style={{ color: !overallExceeded ? 'var(--success)' : 'var(--error)' }}>
+            {!overallExceeded ? '' : '-'}{formatCurrency(Math.abs(totalBudget - totalSpent))}
           </span>
         </div>
 
@@ -296,18 +307,18 @@ function Limits() {
             <span className="limits-summary-label">
               {t('limits.utilization')}
             </span>
-            <span className={`limits-status-pill ${overallPct > 100 ? 'exceeded' : overallPct >= 80 ? 'warning' : 'safe'}`}>
-              {overallPct > 100 ? t('limits.status_exceeded') : overallPct >= 80 ? t('limits.status_warning') : t('limits.status_on_track')}
+            <span className={`limits-status-pill ${overallExceeded ? 'exceeded' : overallWarning ? 'warning' : 'safe'}`}>
+              {overallExceeded ? t('limits.status_exceeded') : overallWarning ? t('limits.status_warning') : t('limits.status_on_track')}
             </span>
           </div>
-          <span className="limits-summary-val" style={{ color: overallPct > 100 ? 'var(--error)' : overallPct >= 80 ? 'var(--warn)' : 'var(--success)' }}>
-            {overallPct}%
+          <span className="limits-summary-val" style={{ color: overallExceeded ? 'var(--error)' : overallWarning ? 'var(--warn)' : 'var(--success)' }}>
+            {overallExceeded && overallPct <= 100 ? '>100%' : `${overallPct}%`}
           </span>
           <div style={{ height: '6px', background: 'rgba(0,0,0,0.06)', borderRadius: '3px', marginTop: '2px', overflow: 'hidden' }}>
             <div style={{
               height: '100%',
               width: `${Math.min(100, overallPct)}%`,
-              background: overallPct > 100 ? 'var(--error)' : overallPct >= 80 ? 'var(--warn)' : 'var(--success)',
+              background: overallExceeded ? 'var(--error)' : overallWarning ? 'var(--warn)' : 'var(--success)',
               borderRadius: '3px',
               transition: 'width 0.6s ease'
             }}></div>
@@ -451,9 +462,11 @@ function Limits() {
                 Object.entries(caps).map(([cat, monthlyLimit]) => {
                   const limit = monthlyLimit * periodMultiplier;
                   const spent = currentSpends[cat] || 0;
-                  const pct = limit > 0 ? Math.round((spent / limit) * 100) : 0;
-                  const isExceeded = pct > 100;
-                  const isWarning = pct >= 80 && pct <= 100;
+                  const rawPct = limit > 0 ? (spent / limit) * 100 : 0;
+                  const pct = Math.round(rawPct);
+                  const isExceeded = limit > 0 && spent > limit;
+                  const isWarning = !isExceeded && limit > 0 && rawPct >= 80;
+                  const pctLabel = isExceeded && pct <= 100 ? '>100%' : `${pct}%`;
 
                   let themeColor = '#10b981'; // Green (< 80%)
                   if (isExceeded) themeColor = '#dc2626';
@@ -490,7 +503,7 @@ function Limits() {
                       <td>
                         <div className="limits-progress-box">
                           <div className="limits-progress-meta">
-                            <span style={{ color: themeColor, fontWeight: 700 }}>{pct}%</span>
+                            <span style={{ color: themeColor, fontWeight: 700 }}>{pctLabel}</span>
                             <span style={{ color: isExceeded ? '#dc2626' : 'var(--text-muted)', fontSize: '0.74rem' }}>
                               {isExceeded 
                                 ? t('limits.over_by', { amount: formatCurrency(spent - limit) })

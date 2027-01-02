@@ -198,7 +198,7 @@ function CalendarPicker({
                   key={m}
                   type="button"
                   className={`cal-mode-tab ${
-                    (m === 'all' && mode === 'all' && !isOpen) || viewMode === m ? 'active' : ''
+                    (m === 'all' && mode === 'all' && viewMode === 'all') || viewMode === m ? 'active' : ''
                   }`}
                   onClick={() => handleModeSwitch(m)}
                 >

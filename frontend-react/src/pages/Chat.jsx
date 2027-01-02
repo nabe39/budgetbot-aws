@@ -4,7 +4,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import apiClient from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import { formatCurrency } from '../utils/format';
+import { useUpload } from '../context/UploadContext';
+import { formatCurrency, formatApiError } from '../utils/format';
 import { useLanguage } from '../context/LanguageContext';
 
 const STANDARD_CATEGORIES = [
@@ -21,6 +22,19 @@ const STANDARD_CATEGORIES = [
 ];
 
 const TWO_WAY_CATEGORIES = ['Transfer', 'Other'];
+const MAX_CHAT_MESSAGES = 30;
+
+const makeWelcomeMessage = (text) => ({ sender: 'bot', text, isWelcome: true });
+
+const trimHistoryList = (list, fallbackWelcome) => {
+  const real = (Array.isArray(list) ? list : []).filter((m) => m && !m.isWelcome);
+  return real.length > 0 ? real.slice(-MAX_CHAT_MESSAGES) : [makeWelcomeMessage(fallbackWelcome)];
+};
+
+const appendTrimmed = (prev, ...items) => {
+  const base = (Array.isArray(prev) ? prev : []).filter((m) => m && !m.isWelcome);
+  return [...base, ...items].slice(-MAX_CHAT_MESSAGES);
+};
 
 const getCategoryIcon = (category) => {
   switch (category?.toLowerCase()) {
@@ -39,7 +53,9 @@ const getCategoryIcon = (category) => {
 
 function Chat() {
   const { user } = useAuth();
+  const { triggerRefresh } = useUpload();
   const { t, getCategoryName, language } = useLanguage();
+  const hydratedUserIdRef = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
   const initialNavTab = location.state?.activeTab === 'chat' || location.state?.initialPrompt ? 'chat' : 'transaction';
@@ -48,7 +64,7 @@ function Chat() {
   // Ask AI states
   const [chatInput, setChatInput] = useState('');
   const [chatHistory, setChatHistory] = useState([
-    { sender: 'bot', text: t('chat.welcome_chat') }
+    makeWelcomeMessage(t('chat.welcome_chat'))
   ]);
   const [chatLoading, setChatLoading] = useState(false);
   const [dynamicSuggestions, setDynamicSuggestions] = useState([]);
@@ -59,68 +75,129 @@ function Chat() {
   // Add Transaction states
   const [txnInput, setTxnInput] = useState('');
   const [txnHistory, setTxnHistory] = useState([
-    {
-      sender: 'bot',
-      text: t('chat.welcome_txn')
-    }
+    makeWelcomeMessage(t('chat.welcome_txn'))
   ]);
   const [txnLoading, setTxnLoading] = useState(false);
+  const txnHistoryRef = useRef(txnHistory);
+  txnHistoryRef.current = txnHistory;
 
-  // Load chat histories from localStorage on user change or mount
+  const syncTxnHistoryToServer = (nextList) => {
+    if (!user?.user_id) return;
+    const clean = (Array.isArray(nextList) ? nextList : [])
+      .filter((m) => m && !m.isWelcome)
+      .slice(-MAX_CHAT_MESSAGES);
+    apiClient.put('/chat/history', { tab: 'transaction', messages: clean }).catch(() => {});
+  };
+
+  // Load chat histories (localStorage cache first, then authoritative DB sync)
   useEffect(() => {
-    if (user) {
-      const savedChat = localStorage.getItem(`chat_history_${user.user_id}`);
-      if (savedChat) {
-        setChatHistory(JSON.parse(savedChat));
-      } else {
-        setChatHistory([
-          { sender: 'bot', text: t('chat.welcome_chat') }
-        ]);
-      }
-
-      const savedTxn = localStorage.getItem(`chat_txn_history_${user.user_id}`);
-      if (savedTxn) {
-        setTxnHistory(JSON.parse(savedTxn));
-      } else {
-        setTxnHistory([
-          {
-            sender: 'bot',
-            text: t('chat.welcome_txn')
-          }
-        ]);
-      }
+    const uid = user?.user_id || null;
+    hydratedUserIdRef.current = null;
+    if (!uid) {
+      setChatHistory([makeWelcomeMessage(t('chat.welcome_chat'))]);
+      setTxnHistory([makeWelcomeMessage(t('chat.welcome_txn'))]);
+      return undefined;
     }
-  }, [user]);
+
+    const chatKey = `chat_history_${uid}`;
+    const savedChat = localStorage.getItem(chatKey);
+    if (savedChat) {
+      try {
+        setChatHistory(trimHistoryList(JSON.parse(savedChat), t('chat.welcome_chat')));
+      } catch {
+        localStorage.removeItem(chatKey);
+        setChatHistory([makeWelcomeMessage(t('chat.welcome_chat'))]);
+      }
+    } else {
+      setChatHistory([makeWelcomeMessage(t('chat.welcome_chat'))]);
+    }
+
+    const txnKey = `chat_txn_history_${uid}`;
+    const savedTxn = localStorage.getItem(txnKey);
+    if (savedTxn) {
+      try {
+        setTxnHistory(trimHistoryList(JSON.parse(savedTxn), t('chat.welcome_txn')));
+      } catch {
+        localStorage.removeItem(txnKey);
+        setTxnHistory([makeWelcomeMessage(t('chat.welcome_txn'))]);
+      }
+    } else {
+      setTxnHistory([makeWelcomeMessage(t('chat.welcome_txn'))]);
+    }
+
+    let active = true;
+    apiClient
+      .get('/chat/history', { params: { limit: MAX_CHAT_MESSAGES } })
+      .then((res) => {
+        if (!active) return;
+        const dbChat = Array.isArray(res.data?.chat) ? res.data.chat : [];
+        const dbTxn = Array.isArray(res.data?.transaction) ? res.data.transaction : [];
+        setChatHistory(trimHistoryList(dbChat, t('chat.welcome_chat')));
+        setTxnHistory(trimHistoryList(dbTxn, t('chat.welcome_txn')));
+      })
+      .catch(() => {
+        // Keep local cache fallback when offline/unreachable
+      })
+      .finally(() => {
+        if (active) {
+          hydratedUserIdRef.current = uid;
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user?.user_id]);
 
   // If chat/txn has only the initial welcome message, refresh it when language changes
   useEffect(() => {
     setChatHistory(prev => {
-      if (prev.length === 1 && prev[0].sender === 'bot' && !prev[0].transaction) {
-        return [{ sender: 'bot', text: t('chat.welcome_chat') }];
+      if (prev.length === 1 && (prev[0].isWelcome || (prev[0].sender === 'bot' && !prev[0].transaction))) {
+        return [makeWelcomeMessage(t('chat.welcome_chat'))];
       }
       return prev;
     });
     setTxnHistory(prev => {
-      if (prev.length === 1 && prev[0].sender === 'bot' && !prev[0].transaction) {
-        return [{ sender: 'bot', text: t('chat.welcome_txn') }];
+      if (prev.length === 1 && (prev[0].isWelcome || (prev[0].sender === 'bot' && !prev[0].transaction))) {
+        return [makeWelcomeMessage(t('chat.welcome_txn'))];
       }
       return prev;
     });
   }, [language]);
 
-  // Save chat history to localStorage whenever it changes
+  // Save chat history to localStorage whenever it changes (capped at 30)
   useEffect(() => {
-    if (user) {
-      localStorage.setItem(`chat_history_${user.user_id}`, JSON.stringify(chatHistory));
+    const uid = user?.user_id;
+    if (uid && hydratedUserIdRef.current === uid) {
+      try {
+        const clean = chatHistory.filter((m) => m && !m.isWelcome).slice(-MAX_CHAT_MESSAGES);
+        if (clean.length > 0) {
+          localStorage.setItem(`chat_history_${uid}`, JSON.stringify(clean));
+        } else {
+          localStorage.removeItem(`chat_history_${uid}`);
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
     }
-  }, [chatHistory, user]);
+  }, [chatHistory, user?.user_id]);
 
-  // Save txn history to localStorage whenever it changes
+  // Save txn history to localStorage whenever it changes (capped at 30)
   useEffect(() => {
-    if (user) {
-      localStorage.setItem(`chat_txn_history_${user.user_id}`, JSON.stringify(txnHistory));
+    const uid = user?.user_id;
+    if (uid && hydratedUserIdRef.current === uid) {
+      try {
+        const clean = txnHistory.filter((m) => m && !m.isWelcome).slice(-MAX_CHAT_MESSAGES);
+        if (clean.length > 0) {
+          localStorage.setItem(`chat_txn_history_${uid}`, JSON.stringify(clean));
+        } else {
+          localStorage.removeItem(`chat_txn_history_${uid}`);
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
     }
-  }, [txnHistory, user]);
+  }, [txnHistory, user?.user_id]);
 
   // Fetch dynamic investigative prompt chips derived from the user's real financial data
   useEffect(() => {
@@ -145,16 +222,16 @@ function Chat() {
     const targetTab = forceTab || activeTab;
     if (targetTab === 'chat') {
       const msg = (typeof overrideMsg === 'string' ? overrideMsg : chatInput).trim();
-      if (!msg) return;
+      if (!msg || chatLoading) return;
       const snapshotHistory = chatHistoryRef.current || [];
-      setChatHistory(prev => [...prev, { sender: 'user', text: msg }]);
+      setChatHistory(prev => appendTrimmed(prev, { sender: 'user', text: msg }));
       if (typeof overrideMsg !== 'string') setChatInput('');
       setChatLoading(true);
       
       try {
         const historyPayload = [];
         for (const h of snapshotHistory) {
-          if (h.status === 'error') {
+          if (h.isWelcome || h.status === 'error') {
             continue;
           }
           if (historyPayload.length === 0 && h.sender === 'bot') {
@@ -168,31 +245,28 @@ function Chat() {
 
         const res = await apiClient.post(
           '/chat',
-          { message: msg, history: historyPayload },
+          { message: msg, history: historyPayload.slice(-20) },
           { timeout: 180000 }
         );
-        setChatHistory(prev => [
-          ...prev,
-          {
-            sender: 'bot',
-            text: res.data.reply,
-            metrics: res.data.metrics || null,
-            summaryCards: res.data.summary_cards || [],
-            suggestedActions: res.data.suggested_actions || [],
-          }
-        ]);
+        setChatHistory(prev => appendTrimmed(prev, {
+          sender: 'bot',
+          text: res.data.reply,
+          metrics: res.data.metrics || null,
+          summaryCards: res.data.summary_cards || [],
+          suggestedActions: res.data.suggested_actions || [],
+        }));
       } catch (err) {
         console.error('Ask AI error:', err);
-        const detail = err.response?.data?.detail || err.message;
+        const detail = formatApiError(err, err.message);
         const errText = detail ? `${t('chat.error_connect')} (${detail})` : t('chat.error_connect');
-        setChatHistory(prev => [...prev, { sender: 'bot', status: 'error', text: errText }]);
+        setChatHistory(prev => appendTrimmed(prev, { sender: 'bot', status: 'error', text: errText }));
       } finally {
         setChatLoading(false);
       }
     } else {
-      if (!txnInput.trim()) return;
+      if (!txnInput.trim() || txnLoading) return;
       const msg = txnInput.trim();
-      setTxnHistory(prev => [...prev, { sender: 'user', text: msg }]);
+      setTxnHistory(prev => appendTrimmed(prev, { sender: 'user', text: msg }));
       setTxnInput('');
       setTxnLoading(true);
       
@@ -200,49 +274,50 @@ function Chat() {
         const res = await apiClient.post('/chat/transaction', { message: msg });
         const st = res.data.status;
         if (st === 'saved' || st === 'updated' || st === 'deleted') {
-          setTxnHistory(prev => [...prev, {
+          if (typeof triggerRefresh === 'function') triggerRefresh();
+          setTxnHistory(prev => appendTrimmed(prev, {
             sender: 'bot',
             text: res.data.message || '',
             status: st,
             transaction: res.data.transaction,
             previous: res.data.previous || null
-          }]);
+          }));
         } else if (st === 'clarify_direction') {
-          setTxnHistory(prev => [...prev, {
+          setTxnHistory(prev => appendTrimmed(prev, {
             sender: 'bot',
             text: res.data.detail || '',
             status: 'clarify_direction',
             draft: res.data.draft || null
-          }]);
+          }));
         } else if (st === 'batch_preview') {
-          setTxnHistory(prev => [...prev, {
+          setTxnHistory(prev => appendTrimmed(prev, {
             sender: 'bot',
             text: res.data.message || '',
             status: 'batch_preview',
             items: res.data.items || [],
             saving: false
-          }]);
+          }));
         } else if (st === 'ambiguous') {
-          setTxnHistory(prev => [...prev, {
+          setTxnHistory(prev => appendTrimmed(prev, {
             sender: 'bot',
             text: res.data.detail || '',
             status: 'ambiguous',
             action: res.data.action,
             candidates: res.data.candidates || [],
             updates: res.data.updates || null
-          }]);
+          }));
         } else {
-          setTxnHistory(prev => [...prev, {
+          setTxnHistory(prev => appendTrimmed(prev, {
             sender: 'bot',
             text: res.data.detail || t('chat.error_parse'),
             status: 'error'
-          }]);
+          }));
         }
       } catch (err) {
         console.error('Chat transaction error:', err);
-        const detail = err.response?.data?.detail || err.message;
+        const detail = formatApiError(err, err.message);
         const errText = detail ? `${t('chat.error_connect')} (${detail})` : t('chat.error_connect');
-        setTxnHistory(prev => [...prev, { sender: 'bot', status: 'error', text: errText }]);
+        setTxnHistory(prev => appendTrimmed(prev, { sender: 'bot', status: 'error', text: errText }));
       } finally {
         setTxnLoading(false);
       }
@@ -271,30 +346,38 @@ function Chat() {
     try {
       if (action === 'delete') {
         await apiClient.delete(`/transactions/${encodeURIComponent(candidate.id)}`);
-        setTxnHistory(prev => prev.map((m, idx) =>
+        if (typeof triggerRefresh === 'function') triggerRefresh();
+        const next = (txnHistoryRef.current || []).map((m, idx) =>
           idx === msgIndex
             ? { sender: 'bot', status: 'deleted', transaction: candidate, text: '' }
             : m
-        ));
+        );
+        setTxnHistory(next);
+        syncTxnHistoryToServer(next);
       } else if (action === 'edit' && (candidate?.resolved_updates || updates)) {
         const resolvedPayload = candidate?.resolved_updates || updates;
         const res = await apiClient.put(`/transactions/${encodeURIComponent(candidate.id)}`, resolvedPayload);
-        setTxnHistory(prev => prev.map((m, idx) =>
+        if (typeof triggerRefresh === 'function') triggerRefresh();
+        const next = (txnHistoryRef.current || []).map((m, idx) =>
           idx === msgIndex
             ? { sender: 'bot', status: 'updated', transaction: res.data.transaction || { ...candidate, ...resolvedPayload }, previous: candidate, text: '' }
             : m
-        ));
+        );
+        setTxnHistory(next);
+        syncTxnHistoryToServer(next);
       }
     } catch (err) {
-      setTxnHistory(prev => [...prev, { sender: 'bot', text: t('chat.error_connect'), status: 'error' }]);
+      setTxnHistory(prev => appendTrimmed(prev, { sender: 'bot', text: t('chat.error_connect'), status: 'error' }));
     }
   };
 
   const handleResolveDirection = async (msgIndex, draft, direction) => {
     if (direction === 'cancel' || !draft) {
-      setTxnHistory(prev => prev.map((m, idx) =>
+      const next = (txnHistoryRef.current || []).map((m, idx) =>
         idx === msgIndex ? { sender: 'bot', text: t('chat.batch_cancelled') } : m
-      ));
+      );
+      setTxnHistory(next);
+      syncTxnHistoryToServer(next);
       return;
     }
     try {
@@ -308,14 +391,17 @@ function Chat() {
         engine: 'user_confirmed',
       };
       const res = await apiClient.post('/transactions', payload);
-      setTxnHistory(prev => prev.map((m, idx) =>
+      if (typeof triggerRefresh === 'function') triggerRefresh();
+      const next = (txnHistoryRef.current || []).map((m, idx) =>
         idx === msgIndex
           ? { sender: 'bot', status: 'saved', transaction: res.data.transaction || payload, text: '' }
           : m
-      ));
+      );
+      setTxnHistory(next);
+      syncTxnHistoryToServer(next);
     } catch (err) {
-      const detail = err.response?.data?.detail || err.message;
-      setTxnHistory(prev => [...prev, { sender: 'bot', text: detail ? `${t('chat.error_connect')} (${detail})` : t('chat.error_connect'), status: 'error' }]);
+      const detail = formatApiError(err, err.message);
+      setTxnHistory(prev => appendTrimmed(prev, { sender: 'bot', text: detail ? `${t('chat.error_connect')} (${detail})` : t('chat.error_connect'), status: 'error' }));
     }
   };
 
@@ -379,9 +465,11 @@ function Chat() {
   };
 
   const handleBatchCancel = (msgIndex) => {
-    setTxnHistory(prev => prev.map((m, idx) =>
+    const next = (txnHistoryRef.current || []).map((m, idx) =>
       idx === msgIndex ? { sender: 'bot', text: t('chat.batch_cancelled') } : m
-    ));
+    );
+    setTxnHistory(next);
+    syncTxnHistoryToServer(next);
   };
 
   const handleBatchSaveAll = async (msgIndex) => {
@@ -403,41 +491,45 @@ function Chat() {
         })),
       };
       const res = await apiClient.post('/transactions/batch', payload);
+      if (typeof triggerRefresh === 'function') triggerRefresh();
       const savedList = res.data.transactions || payload.transactions;
-      setTxnHistory(prev => prev.map((m, idx) =>
+      const next = (txnHistoryRef.current || []).map((m, idx) =>
         idx === msgIndex
           ? { sender: 'bot', status: 'batch_saved', transactions: savedList, text: '' }
           : m
-      ));
+      );
+      setTxnHistory(next);
+      syncTxnHistoryToServer(next);
     } catch (err) {
       setTxnHistory(prev => prev.map((m, idx) => (idx === msgIndex ? { ...m, saving: false } : m)));
-      const detail = err.response?.data?.detail || err.message;
-      setTxnHistory(prev => [...prev, { sender: 'bot', text: detail ? `${t('chat.error_connect')} (${detail})` : t('chat.error_connect'), status: 'error' }]);
+      const detail = formatApiError(err, err.message);
+      setTxnHistory(prev => appendTrimmed(prev, { sender: 'bot', text: detail ? `${t('chat.error_connect')} (${detail})` : t('chat.error_connect'), status: 'error' }));
     }
   };
 
-  const clearHistory = () => {
+  const clearHistory = async () => {
     const isChat = activeTab === 'chat';
     const confirmMessage = isChat
       ? t('chat.confirm_clear_chat')
       : t('chat.confirm_clear_txn');
 
     if (window.confirm(confirmMessage)) {
+      const tabName = isChat ? 'chat' : 'transaction';
+      try {
+        await apiClient.delete('/chat/history', { params: { tab: tabName } });
+      } catch (err) {
+        const detail = formatApiError(err, err.message);
+        window.alert(`${t('chat.error_connect')}${detail ? ` (${detail})` : ''}`);
+        return;
+      }
       if (isChat) {
-        const initial = [
-          { sender: 'bot', text: t('chat.welcome_chat') }
-        ];
+        const initial = [makeWelcomeMessage(t('chat.welcome_chat'))];
         setChatHistory(initial);
         if (user) {
           localStorage.removeItem(`chat_history_${user.user_id}`);
         }
       } else {
-        const initial = [
-          {
-            sender: 'bot',
-            text: t('chat.welcome_txn')
-          }
-        ];
+        const initial = [makeWelcomeMessage(t('chat.welcome_txn'))];
         setTxnHistory(initial);
         if (user) {
           localStorage.removeItem(`chat_txn_history_${user.user_id}`);

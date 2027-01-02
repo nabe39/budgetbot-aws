@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import apiClient from '../api/client';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatApiError } from '../utils/format';
 import { useUpload } from '../context/UploadContext';
 import { useLanguage } from '../context/LanguageContext';
 import GlassSelect from '../components/GlassSelect';
 import CalendarPicker from '../components/CalendarPicker';
+import OverridesModal from '../components/OverridesModal';
 import './Transactions.css';
 
 const STANDARD_CATEGORIES = [
@@ -38,10 +39,11 @@ function Transactions() {
   const [searchQuery, setSearchQuery] = useState(initSearch);
   const [category, setCategory] = useState(initCat);
   const [editingTxn, setEditingTxn] = useState(null);
+  const [overridesOpen, setOverridesOpen] = useState(false);
   const [debug, setDebug] = useState(false);
 
-  const { refreshTrigger } = useUpload();
-  const { t, getCategoryName, getConfidenceLabel } = useLanguage();
+  const { refreshTrigger, triggerRefresh } = useUpload();
+  const { t, getCategoryName, getConfidenceLabel, language } = useLanguage();
 
   useEffect(() => {
     const pf = location.state?.prefilter;
@@ -52,9 +54,15 @@ function Transactions() {
     } else if (pf.year) {
       setPeriodMode('year');
       setPeriodValue(pf.year);
+    } else if (pf.day) {
+      setPeriodMode('day');
+      setPeriodValue(pf.day);
+    } else {
+      setPeriodMode('all');
+      setPeriodValue('');
     }
-    if (typeof pf.category === 'string') setCategory(pf.category);
-    if (typeof pf.search === 'string') setSearchQuery(pf.search);
+    setCategory(typeof pf.category === 'string' ? pf.category : '');
+    setSearchQuery(typeof pf.search === 'string' ? pf.search : '');
     setCurrentPage(1);
   }, [location.state?.prefilter]);
 
@@ -123,6 +131,10 @@ function Transactions() {
   useEffect(() => {
     window.enableDebug = () => setDebug(true);
     window.disableDebug = () => setDebug(false);
+    return () => {
+      delete window.enableDebug;
+      delete window.disableDebug;
+    };
   }, []);
 
   // Pagination state
@@ -189,33 +201,49 @@ function Transactions() {
     if (!window.confirm(t('txn.delete_confirm'))) return;
     try {
       await apiClient.delete(`/transactions/${encodeURIComponent(id)}`);
+      if (typeof triggerRefresh === 'function') triggerRefresh();
       refreshTransactions();
     } catch (err) {
-      alert(t('txn.delete_failed') + (err.response?.data?.detail || err.message));
+      alert(t('txn.delete_failed') + formatApiError(err, err.message));
     }
   };
 
   const TWO_WAY_CATEGORIES = ['Transfer', 'Other'];
 
-  const resolveAmountByCategory = (categoryVal, directionVal, rawAmount) => {
+  const resolveAmountByCategory = (categoryVal, directionVal, rawAmount, isRefund = false) => {
     const absVal = Math.abs(parseFloat(rawAmount));
     if (categoryVal === 'Income') return absVal;
     if (TWO_WAY_CATEGORIES.includes(categoryVal)) {
       return directionVal === 'in' ? absVal : -absVal;
     }
+    if (isRefund && directionVal === 'in') {
+      return absVal;
+    }
     return -absVal;
   };
 
-  const getNextTypeForCategory = (categoryVal, currentType) => {
+  const getNextTypeForCategory = (categoryVal, currentType, isRefund = false) => {
     if (categoryVal === 'Income') return 'in';
     if (TWO_WAY_CATEGORIES.includes(categoryVal)) return currentType || 'out';
+    if (isRefund && currentType === 'in') return 'in';
     return 'out';
   };
 
   const handleEditSubmit = async (e) => {
     e.preventDefault();
     try {
-      const finalAmount = resolveAmountByCategory(editingTxn.category, editingTxn.type, editingTxn.amount);
+      const isExpenseRefund = Boolean(
+        editingTxn.isRefund &&
+        editingTxn.type === 'in' &&
+        editingTxn.category !== 'Income' &&
+        !TWO_WAY_CATEGORIES.includes(editingTxn.category)
+      );
+      const finalAmount = resolveAmountByCategory(
+        editingTxn.category,
+        editingTxn.type,
+        editingTxn.amount,
+        isExpenseRefund
+      );
       const categoryChanged = editingTxn.originalCategory && editingTxn.category !== editingTxn.originalCategory;
 
       await apiClient.put(`/transactions/${encodeURIComponent(editingTxn.id)}`, {
@@ -224,12 +252,14 @@ function Transactions() {
         amount: finalAmount,
         category: editingTxn.category,
         confidence: editingTxn.confidence || 'high',
+        is_refund: isExpenseRefund,
         ...(categoryChanged ? { engine: 'user_confirmed' } : {})
       });
       setEditingTxn(null);
+      if (typeof triggerRefresh === 'function') triggerRefresh();
       refreshTransactions();
     } catch (err) {
-      alert(t('txn.edit_failed') + (err.response?.data?.detail || err.message));
+      alert(t('txn.edit_failed') + formatApiError(err, err.message));
     }
   };
 
@@ -254,9 +284,10 @@ function Transactions() {
         category: 'Food',
         type: 'out'
       });
+      if (typeof triggerRefresh === 'function') triggerRefresh();
       refreshTransactions();
     } catch (err) {
-      alert(t('txn.add_failed') + (err.response?.data?.detail || err.message));
+      alert(t('txn.add_failed') + formatApiError(err, err.message));
     }
   };
 
@@ -514,7 +545,7 @@ function Transactions() {
                 </div>
                 <input
                   type="number"
-                  step="1000"
+                  step="any"
                   min="0"
                   className="txn-modal-input"
                   placeholder={t('txn.placeholder_amount')}
@@ -596,17 +627,25 @@ function Transactions() {
                     alignRight
                     value={editingTxn.category}
                     options={modalCategoryOptions}
-                    onChange={val => setEditingTxn({ ...editingTxn, category: val, type: getNextTypeForCategory(val, editingTxn.type) })}
+                    onChange={val => {
+                      const keepRefund = Boolean(editingTxn.isRefund && val === editingTxn.originalCategory);
+                      setEditingTxn({
+                        ...editingTxn,
+                        category: val,
+                        isRefund: keepRefund,
+                        type: getNextTypeForCategory(val, editingTxn.type, keepRefund)
+                      });
+                    }}
                   />
                 </div>
               </div>
 
-              {TWO_WAY_CATEGORIES.includes(editingTxn.category) && (
+              {(TWO_WAY_CATEGORIES.includes(editingTxn.category) || editingTxn.isRefund) && (
                 <div className="txn-type-segmented">
                   <button
                     type="button"
                     className={`txn-type-btn ${editingTxn.type === 'out' ? 'active-out' : ''}`}
-                    onClick={() => setEditingTxn({ ...editingTxn, type: 'out' })}
+                    onClick={() => setEditingTxn({ ...editingTxn, type: 'out', isRefund: false })}
                   >
                     <i className="fa-solid fa-arrow-up-right-from-square"></i>
                     <span>{t('txn.type_expense')}</span>
@@ -657,7 +696,7 @@ function Transactions() {
                   </div>
                   <input
                     type="number"
-                    step="1000"
+                    step="any"
                     min="0"
                     className="txn-modal-input"
                     style={{ fontWeight: 700 }}
@@ -713,7 +752,16 @@ function Transactions() {
               {t('txn.subtitle')}
             </span>
           </div>
-          <div>
+          <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={() => setOverridesOpen(true)}
+              style={{ padding: '0.55rem 0.9rem', fontSize: '0.84rem' }}
+            >
+              <i className="fa-solid fa-wand-magic-sparkles" style={{ marginRight: '6px' }}></i>
+              {language === 'vi' ? 'Quy tắc AI' : 'AI Rules'}
+            </button>
             <button className="btn-primary" onClick={() => setAddingTxn(true)}>
               <i className="fa-solid fa-plus" style={{ marginRight: '6px' }}></i> {t('txn.add_btn')}
             </button>
@@ -893,12 +941,18 @@ function Transactions() {
                 <div className="txn-cell-actions">
                   <button
                     className="btn-icon-action"
-                    onClick={() => setEditingTxn({
-                      ...tItem,
-                      originalCategory: tItem.category,
-                      type: tItem.amount >= 0 ? 'in' : 'out',
-                      amount: Math.abs(tItem.amount)
-                    })}
+                    onClick={() => {
+                      const cat = tItem.category || 'Other';
+                      const amt = Number(tItem.amount) || 0;
+                      const isRefund = cat !== 'Income' && !TWO_WAY_CATEGORIES.includes(cat) && amt > 0;
+                      setEditingTxn({
+                        ...tItem,
+                        originalCategory: tItem.category,
+                        isRefund,
+                        type: amt >= 0 ? 'in' : 'out',
+                        amount: Math.abs(amt)
+                      });
+                    }}
                     title={t('txn.edit_modal_title')}
                   >
                     <i className="fa-solid fa-pen-to-square"></i>
@@ -950,6 +1004,7 @@ function Transactions() {
           </div>
         )}
       </div>
+      <OverridesModal open={overridesOpen} onClose={() => setOverridesOpen(false)} />
     </div>
   );
 }

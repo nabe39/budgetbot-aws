@@ -215,6 +215,7 @@ def handle_upload(
                 if row["amount"] > 0:
                     txn["amount"] = abs(txn["amount"])
                     txn["confidence"] = "low"
+                    txn["is_refund"] = True
                 else:
                     txn["amount"] = -abs(txn["amount"])
             else:
@@ -224,9 +225,7 @@ def handle_upload(
 
             if auto_commit:
                 if txn.get("confidence") == "high":
-                    saved_txn = userstore.add_transaction(user_id, txn)
-                    inserted_txns.append(saved_txn or txn)
-                    inserted += 1
+                    inserted_txns.append(txn)
                     if len(samples) < 5:
                         samples.append(txn)
                 else:
@@ -237,6 +236,31 @@ def handle_upload(
                 if len(samples) < 5:
                     samples.append(txn)
     else:
+        allowed_tabular_exts = {".csv", ".xlsx", ".xls", ".tsv"}
+        file_ext = Path(str(filename or "")).suffix.lower()
+        if file_ext not in allowed_tabular_exts:
+            err_msg = (
+                f"Định dạng tệp '{file_ext or 'không rõ'}' chưa được hỗ trợ. "
+                "Vui lòng tải lên CSV, XLSX, XLS, PDF hoặc ảnh JPG/PNG/WEBP."
+            )
+            _store_local_job(job_id, {
+                "job_id": job_id,
+                "user_id": user_id,
+                "status": "FAILED",
+                "filename": filename,
+                "created_at": now,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "error": err_msg,
+                "error_message": err_msg,
+            })
+            return {
+                "job_id": job_id,
+                "filename": filename,
+                "stored_at": location,
+                "status": "FAILED",
+                "error": err_msg,
+                "error_message": err_msg,
+            }
         try:
             rows = parse_statement(data, filename)
         except Exception as exc:
@@ -287,6 +311,7 @@ def handle_upload(
                 if row["amount"] > 0:
                     txn["amount"] = abs(txn["amount"])
                     txn["confidence"] = "low"
+                    txn["is_refund"] = True
                 else:
                     txn["amount"] = -abs(txn["amount"])
             else:
@@ -299,9 +324,7 @@ def handle_upload(
 
             if auto_commit:
                 if txn.get("confidence") == "high":
-                    saved_txn = userstore.add_transaction(user_id, txn)
-                    inserted_txns.append(saved_txn or txn)
-                    inserted += 1
+                    inserted_txns.append(txn)
                     if len(samples) < 5:
                         samples.append(txn)
                 else:
@@ -312,8 +335,17 @@ def handle_upload(
                 if len(samples) < 5:
                     samples.append(txn)
 
-    if rag_service is not None and inserted_txns:
-        rag_service.sync_after_batch(user_id, inserted_txns)
+    saved_batch: list[dict] = []
+    if auto_commit and inserted_txns:
+        if hasattr(userstore, "add_transactions_batch"):
+            saved_batch = userstore.add_transactions_batch(user_id, inserted_txns)
+        else:
+            for item in inserted_txns:
+                saved = userstore.add_transaction(user_id, item)
+                saved_batch.append(saved or item)
+        inserted = len(saved_batch)
+        if rag_service is not None and saved_batch:
+            rag_service.sync_after_batch(user_id, saved_batch)
 
     # Store completed job status locally (bounded + scoped to user_id)
     job_payload = {
@@ -406,32 +438,83 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
 
     total_income = 0.0
     total_expense = 0.0
+    income_only_total = 0.0
+    transfer_in = 0.0
+    transfer_out = 0.0
+
+    pure_expense_cats = {
+        "Food",
+        "Transport",
+        "Shopping",
+        "Utilities",
+        "Entertainment",
+        "Health",
+        "Subscriptions",
+    }
 
     if period_txns:
-        # Aggregate per transaction so two-way categories (Transfer/Other) with both '+' and '-'
-        # contribute '+' to total_income and '-' to total_expense without cancelling out.
+        # Aggregate per transaction:
+        # - Two-way categories (Transfer/Other): '+' goes to total_income, '-' goes to total_expense without cancelling out.
+        # - Pure expense categories: positive amounts are refunds and offset that category's net expense rather than inflating total_income.
+        signed_pure_expense = {cat: 0.0 for cat in pure_expense_cats}
         for t in period_txns:
             canonical = CATEGORY_CANONICAL.get(str(t.get("category", "")).strip().lower(), "Other")
             amt = float(t.get("amount") or 0.0)
-            if canonical == "Income" or amt > 0:
-                total_income += abs(amt)
+            if canonical == "Income":
+                abs_amt = abs(amt)
+                total_income += abs_amt
+                income_only_total += abs_amt
+            elif canonical in pure_expense_cats:
+                # Negative amt adds to spend; positive amt (refund) reduces spend
+                signed_pure_expense[canonical] += -amt
+            elif amt > 0:
+                abs_amt = abs(amt)
+                total_income += abs_amt
+                if canonical == "Transfer":
+                    transfer_in += abs_amt
             elif amt < 0:
                 abs_amt = abs(amt)
                 total_expense += abs_amt
                 expense_agg[canonical] += abs_amt
+                if canonical == "Transfer":
+                    transfer_out += abs_amt
+
+        for cat, net_spend in signed_pure_expense.items():
+            if net_spend > 0:
+                expense_agg[cat] = net_spend
+                total_expense += net_spend
+            elif net_spend < 0:
+                # Refund exceeded total spend in this category for the period; clamp expense at 0
+                expense_agg[cat] = 0.0
     else:
         for cat, data in agg.items():
             if cat == "Income":
-                total_income += abs(data["total"])
+                abs_amt = abs(data["total"])
+                total_income += abs_amt
+                income_only_total += abs_amt
+            elif cat in pure_expense_cats:
+                if data["total"] < 0:
+                    abs_amt = abs(data["total"])
+                    total_expense += abs_amt
+                    expense_agg[cat] = abs_amt
             elif data["total"] > 0:
                 total_income += data["total"]
+                if cat == "Transfer":
+                    transfer_in += data["total"]
             elif data["total"] < 0:
                 abs_amt = abs(data["total"])
                 total_expense += abs_amt
                 expense_agg[cat] = abs_amt
+                if cat == "Transfer":
+                    transfer_out += abs_amt
 
     total_income = round(total_income, 2)
     total_expense = round(total_expense, 2)
+    income_only_total = round(income_only_total, 2)
+    transfer_in = round(transfer_in, 2)
+    transfer_out = round(transfer_out, 2)
+    operating_income = round(max(0.0, total_income - transfer_in), 2)
+    operating_expense = round(max(0.0, total_expense - transfer_out), 2)
 
     # Net savings / balance
     net_savings = round(total_income - total_expense, 2)
@@ -446,7 +529,7 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
     spending_allocation = []
     for cat in STANDARD_CATEGORIES:
         if cat == "Income":
-            cat_amount = total_income
+            cat_amount = income_only_total
             cat_percentage = 0.0
         else:
             cat_amount = round(expense_agg[cat], 2)
@@ -477,40 +560,53 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
 
     # Calculate multi-month income & expense comparison trends
     monthly_trends = []
+    available_months = []
     try:
-        all_user_txns = userstore.list_transactions(user_id=user_id)
-        monthly_map = {}
-        for t in all_user_txns:
-            d = str(t.get("date", "")).strip()
-            if len(d) >= 7 and d[4] == "-":
-                m = d[:7]
-            else:
-                continue
-            amt = float(t.get("amount", 0.0))
-            cat = str(t.get("category", "")).strip().lower()
-            if m not in monthly_map:
-                monthly_map[m] = {"income": 0.0, "expense": 0.0}
-            if cat == "income" or amt > 0:
-                monthly_map[m]["income"] += abs(amt)
-            else:
-                monthly_map[m]["expense"] += abs(amt)
-
-        available_months = sorted(monthly_map.keys())
-        if month and len(str(month)) >= 4 and str(month)[:4].isdigit():
-            target_year_prefix = f"{str(month)[:4]}-"
-            selected_months = [m for m in available_months if m.startswith(target_year_prefix)]
+        target_year = (
+            str(month)[:4]
+            if (month and len(str(month)) >= 4 and str(month)[:4].isdigit())
+            else None
+        )
+        if hasattr(userstore, "monthly_trends"):
+            available_months, monthly_trends = userstore.monthly_trends(user_id=user_id, year=target_year)
         else:
-            selected_months = available_months[-12:]
+            all_user_txns = userstore.list_transactions(user_id=user_id)
+            monthly_map = {}
+            for t in all_user_txns:
+                d = str(t.get("date", "")).strip()
+                if len(d) >= 7 and d[4] == "-":
+                    m = d[:7]
+                else:
+                    continue
+                amt = float(t.get("amount") or 0.0)
+                canonical = CATEGORY_CANONICAL.get(str(t.get("category", "")).strip().lower(), "Other")
+                if m not in monthly_map:
+                    monthly_map[m] = {"income": 0.0, "other_exp": 0.0, "pure_signed": {}}
+                if canonical == "Income":
+                    monthly_map[m]["income"] += abs(amt)
+                elif canonical in pure_expense_cats:
+                    monthly_map[m]["pure_signed"][canonical] = monthly_map[m]["pure_signed"].get(canonical, 0.0) + (-amt)
+                elif amt > 0:
+                    monthly_map[m]["income"] += abs(amt)
+                elif amt < 0:
+                    monthly_map[m]["other_exp"] += abs(amt)
 
-        for m in selected_months:
-            inc = round(monthly_map[m]["income"], 2)
-            exp = round(monthly_map[m]["expense"], 2)
-            monthly_trends.append({
-                "month": m,
-                "income": inc,
-                "expense": exp,
-                "net": round(inc - exp, 2),
-            })
+            available_months = sorted(monthly_map.keys())
+            if target_year:
+                selected_months = [m for m in available_months if m.startswith(f"{target_year}-")]
+            else:
+                selected_months = available_months[-12:]
+
+            for m in selected_months:
+                inc = round(monthly_map[m]["income"], 2)
+                pure_net = sum(max(0.0, v) for v in monthly_map[m]["pure_signed"].values())
+                exp = round(monthly_map[m]["other_exp"] + pure_net, 2)
+                monthly_trends.append({
+                    "month": m,
+                    "income": inc,
+                    "expense": exp,
+                    "net": round(inc - exp, 2),
+                })
     except Exception as exc:
         logger.warning("handle_summary could not compute monthly trends for user '%s': %s", user_id, exc)
         available_months = []
@@ -521,6 +617,10 @@ def handle_summary(user_id: str, month: Optional[str], userstore) -> dict:
         "month": month,
         "total_income": total_income,
         "total_expense": total_expense,
+        "transfer_in": transfer_in,
+        "transfer_out": transfer_out,
+        "operating_income": operating_income,
+        "operating_expense": operating_expense,
         "net_savings": net_savings,
         "savings_rate": savings_rate,
         "spending_allocation": spending_allocation,
@@ -657,6 +757,7 @@ def _extract_txn_parts(
 
     today = today_local()
     explicit_date: Optional[str] = None
+    date_orig_start: Optional[int] = None
     date_iso = fallback_date or (today.isoformat() if default_today else None)
 
     # 1. Date extraction (explicit date in message overrides default_date)
@@ -670,22 +771,31 @@ def _extract_txn_parts(
         msg,
         re.I,
     )
-    if re.search(r"\b(hôm kia|hom kia|day before yesterday)\b", msg, re.I):
+    m_homkia = re.search(r"\b(hôm kia|hom kia|day before yesterday)\b", msg, re.I)
+    m_homqua = re.search(r"\b(hôm qua|hom qua|yesterday)\b", msg, re.I)
+    m_homnay = re.search(r"\b(hôm nay|hom nay|today)\b", msg, re.I)
+    m_tuantruoc = re.search(r"\b(tuần trước|tuan truoc|last week)\b", msg, re.I)
+    if m_homkia:
         explicit_date = (today - datetime.timedelta(days=2)).isoformat()
-        msg = re.sub(r"\b(hôm kia|hom kia|day before yesterday)\b", " ", msg, flags=re.I)
-    elif re.search(r"\b(hôm qua|hom qua|yesterday)\b", msg, re.I):
+        date_orig_start = m_homkia.start()
+        msg = msg[:m_homkia.start()] + " " + msg[m_homkia.end():]
+    elif m_homqua:
         explicit_date = (today - datetime.timedelta(days=1)).isoformat()
-        msg = re.sub(r"\b(hôm qua|hom qua|yesterday)\b", " ", msg, flags=re.I)
-    elif re.search(r"\b(hôm nay|hom nay|today)\b", msg, re.I):
+        date_orig_start = m_homqua.start()
+        msg = msg[:m_homqua.start()] + " " + msg[m_homqua.end():]
+    elif m_homnay:
         explicit_date = today.isoformat()
-        msg = re.sub(r"\b(hôm nay|hom nay|today)\b", " ", msg, flags=re.I)
-    elif re.search(r"\b(tuần trước|tuan truoc|last week)\b", msg, re.I):
+        date_orig_start = m_homnay.start()
+        msg = msg[:m_homnay.start()] + " " + msg[m_homnay.end():]
+    elif m_tuantruoc:
         explicit_date = (today - datetime.timedelta(days=7)).isoformat()
-        msg = re.sub(r"\b(tuần trước|tuan truoc|last week)\b", " ", msg, flags=re.I)
+        date_orig_start = m_tuantruoc.start()
+        msg = msg[:m_tuantruoc.start()] + " " + msg[m_tuantruoc.end():]
     elif rel_days_match:
         try:
             days_ago = int(rel_days_match.group(1))
             explicit_date = (today - datetime.timedelta(days=days_ago)).isoformat()
+            date_orig_start = rel_days_match.start()
             msg = msg[:rel_days_match.start()] + " " + msg[rel_days_match.end():]
         except ValueError:
             pass
@@ -693,8 +803,16 @@ def _extract_txn_parts(
         try:
             day_v = int(vn_word_date_match.group(1))
             month_v = int(vn_word_date_match.group(2))
-            year_v = int(vn_word_date_match.group(3)) if vn_word_date_match.group(3) else today.year
-            explicit_date = datetime.date(year_v, month_v, day_v).isoformat()
+            has_explicit_year = bool(vn_word_date_match.group(3))
+            year_v = int(vn_word_date_match.group(3)) if has_explicit_year else today.year
+            candidate_d = datetime.date(year_v, month_v, day_v)
+            if not has_explicit_year and candidate_d > today + datetime.timedelta(days=7):
+                try:
+                    candidate_d = datetime.date(year_v - 1, month_v, day_v)
+                except ValueError:
+                    pass
+            explicit_date = candidate_d.isoformat()
+            date_orig_start = vn_word_date_match.start()
             msg = msg[:vn_word_date_match.start()] + " " + msg[vn_word_date_match.end():]
         except ValueError:
             pass
@@ -707,8 +825,16 @@ def _extract_txn_parts(
         if date_match:
             try:
                 d_str = date_match.group(1)
+                has_year_part = bool(re.match(r"^\d{4}[-/]", d_str) or re.match(r"^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$", d_str))
                 parsed_d = date_parser.parse(d_str, dayfirst=True, default=datetime.datetime(today.year, today.month, today.day))
-                explicit_date = parsed_d.date().isoformat()
+                candidate_d = parsed_d.date()
+                if not has_year_part and candidate_d > today + datetime.timedelta(days=7):
+                    try:
+                        candidate_d = candidate_d.replace(year=candidate_d.year - 1)
+                    except ValueError:
+                        pass
+                explicit_date = candidate_d.isoformat()
+                date_orig_start = date_match.start()
                 msg = msg[:date_match.start()] + " " + msg[date_match.end():]
             except Exception:
                 pass
@@ -735,23 +861,45 @@ def _extract_txn_parts(
     amount_span = None
     explicit_sign: Optional[str] = None
 
-    # 2a. Attached shorthand ("1tr5", "1tr25", "1trăm5", "1lít5", "1củ5", "1m5", "50k5"),
-    #     half-unit ("1 triệu rưỡi", "2 trăm rưỡi"), or space-separated shorthand for large units ("1 triệu 5", "2 trăm 5").
-    pattern_shorthand = re.search(
-        rf"(?i)(?<![\w/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(?P<int>\d+)\s*(?P<unit>{_unit_alt})"
-        rf"(?:(?P<frac_attached>\d{{1,3}})(?=\s*(?:đ|vnd|đồng|dong)(?![\w])|(?![\w]))"
-        rf"|\s+(?P<half>rưỡi|ruoi)\b"
-        rf"|\s+(?P<frac_space>\d{{1,3}})\b(?!\s*(?:{_trailing_guard})\b))"
-        rf"(?:\s*(?:đ|vnd|đồng|dong))?(?![\w])",
+    # 2a0. Compound million + thousand shorthand (e.g. "1tr500k", "1 triệu 500k", "2tr 300 nghìn")
+    pattern_compound = re.search(
+        r"(?i)(?<![\d/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*"
+        r"(?P<major>\d+)\s*(?:triệu|trieu|củ|cu|chai|tr|m)\s*"
+        r"(?P<minor>\d{1,3})\s*(?:k|nghìn|nghin|ngàn|ngan)"
+        r"(?:\s*(?:đ|vnd|đồng|dong))?(?![\w])",
         msg,
     )
-    if pattern_shorthand:
-        unit_str = pattern_shorthand.group("unit").lower()
-        frac_space = pattern_shorthand.group("frac_space")
-        if frac_space is not None and unit_str not in _large_space_units:
-            pattern_shorthand = None
+    if pattern_compound:
+        explicit_sign = pattern_compound.group("sign")
+        try:
+            major_val = int(pattern_compound.group("major"))
+            minor_val = int(pattern_compound.group("minor"))
+            amount = float(major_val * 1_000_000 + minor_val * 1_000)
+            amount_span = pattern_compound.span()
+        except ValueError:
+            pass
 
-    if pattern_shorthand:
+    # 2a. Attached shorthand ("1tr5", "1tr25", "1trăm5", "1lít5", "1củ5", "1m5", "50k5"),
+    #     half-unit ("1 triệu rưỡi", "2 trăm rưỡi"), or space-separated shorthand for large units ("1 triệu 5", "2 trăm 5").
+    pattern_shorthand = None
+    if amount is None:
+        pattern_shorthand = re.search(
+            rf"(?i)(?<![\d/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(?P<int>\d+)\s*(?P<unit>{_unit_alt})"
+            rf"(?:(?P<frac_attached>\d{{1,3}})(?=\s*(?:đ|vnd|đồng|dong)(?![\w])|(?![\w]))"
+            rf"|\s+(?P<half>rưỡi|ruoi)\b"
+            rf"|\s+(?P<frac_space>\d{{1,3}})\b(?!\s*(?:{_trailing_guard})\b))"
+            rf"(?:\s*(?:đ|vnd|đồng|dong))?(?![\w])",
+            msg,
+        )
+        if pattern_shorthand:
+            unit_str = pattern_shorthand.group("unit").lower()
+            frac_space = pattern_shorthand.group("frac_space")
+            if frac_space is not None and unit_str not in _large_space_units:
+                pattern_shorthand = None
+
+    if amount is not None:
+        pass
+    elif pattern_shorthand:
         explicit_sign = pattern_shorthand.group("sign")
         int_str = pattern_shorthand.group("int")
         unit_str = pattern_shorthand.group("unit").lower()
@@ -773,7 +921,7 @@ def _extract_txn_parts(
     else:
         # 2b. Standard integer/decimal + unit ("1.5tr", "50k", "2 trăm", "2 trăm nghìn", "1 triệu đồng")
         pattern_unit = re.search(
-            rf"(?i)(?<![\w/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>{_unit_alt})"
+            rf"(?i)(?<![\d/.-])(?P<sign>[+-](?=(?:\$|usd)?\d))?(?:\$|usd)?\s*(?P<num>\d+(?:[.,]\d+)?)\s*(?P<unit>{_unit_alt})"
             rf"(?P<tram_k>\s*(?:nghìn|nghin|ngàn|ngan))?(?:\s*(?:đ|vnd|đồng|dong))?\b",
             msg,
         )
@@ -853,19 +1001,38 @@ def _extract_txn_parts(
         cleaned_desc,
     ).strip(" .,-:\"'")
 
+    date_is_trailing = bool(
+        explicit_date
+        and date_orig_start is not None
+        and (amount_span is None or amount_span[0] < date_orig_start)
+    )
+
     return {
         "date": date_iso,
         "explicit_date": explicit_date,
+        "date_is_trailing": date_is_trailing,
         "description": cleaned_desc,
         "amount": amount,
         "explicit_sign": explicit_sign,
     }
 
 
+def _is_valid_chat_amount(amount) -> bool:
+    import math
+
+    if amount is None:
+        return False
+    try:
+        val = float(amount)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(val) and 0 < abs(val) <= 999_999_999_999.99
+
+
 def _parse_chat_txn(message: str, fallback_date: Optional[str] = None) -> dict:
     """Natural‑language parser for Vietnamese & English transaction sentences."""
     parts = _extract_txn_parts(message, default_today=True, fallback_date=fallback_date)
-    if not parts["description"] or parts["amount"] is None:
+    if not parts["description"] or not _is_valid_chat_amount(parts["amount"]):
         return {}
     return parts
 
@@ -873,15 +1040,24 @@ def _parse_chat_txn(message: str, fallback_date: Optional[str] = None) -> dict:
 def _parse_chat_batch_items(raw_msg: str) -> list[dict]:
     """Split a multi-line / delimited chat message into individual parsed transaction drafts.
 
-    Inherits explicit dates from preceding header lines or items (e.g. 'Hôm qua ăn phở 50k, cà phê 35k').
-    Only splits a chunk on commas if multiple sub-parts carry their own amounts.
+    Supports:
+    - Forward date inheritance ('Hôm qua: ăn phở 50k, cà phê 35k')
+    - Single trailing shared date ('ăn cơm gà 55k, cá viên chiên55k, uống trà sữa 55k ngày 1/1/2027'
+      or 'ăn cơm gà 55k, cá viên chiên 55k, ngày 1/1/2027')
+    - Items starting with digits or dates after commas (', 1 Ăn lẩu 800k', ', 1/1 ăn cá viên chiên 50k')
+      while preserving thousands/decimal commas with no spaces ('1,500,000', '1,5tr').
     """
     import re
+    from pfm_rag.time_utils import today_local
 
     primary_chunks = [c.strip() for c in re.split(r"[\r\n;]+", raw_msg) if c.strip()]
     expanded_chunks: list[str] = []
     for chunk in primary_chunks:
-        comma_parts = [p.strip() for p in re.split(r",\s*(?=[^\d\s+-]|[+-]\d)", chunk) if p.strip()]
+        comma_parts = [
+            p.strip()
+            for p in re.split(r"(?:\s+,\s*|\s*,\s+|(?<!\d),\s*|\s*,(?!\d)|,(?=\d{1,2}[/-]\d{1,2}))", chunk)
+            if p.strip()
+        ]
         if len(comma_parts) > 1:
             valid_count = sum(
                 1 for p in comma_parts
@@ -892,17 +1068,37 @@ def _parse_chat_batch_items(raw_msg: str) -> list[dict]:
                 continue
         expanded_chunks.append(chunk)
 
+    probes = [_extract_txn_parts(chunk, default_today=False) for chunk in expanded_chunks]
+    dated_indices = [i for i, p in enumerate(probes) if p["explicit_date"]]
+    shared_trailing_date: Optional[str] = None
+    if (
+        len(dated_indices) == 1
+        and dated_indices[0] == len(probes) - 1
+        and probes[-1].get("date_is_trailing")
+    ):
+        shared_trailing_date = probes[-1]["explicit_date"]
+
+    today_iso = today_local().isoformat()
     items: list[dict] = []
     inherited_date: Optional[str] = None
-    for chunk in expanded_chunks:
-        probe = _extract_txn_parts(chunk, default_today=True, fallback_date=inherited_date)
+    for probe in probes:
         if probe["explicit_date"]:
             inherited_date = probe["explicit_date"]
+            resolved_date = probe["explicit_date"]
+        elif shared_trailing_date:
+            resolved_date = shared_trailing_date
+        else:
+            resolved_date = inherited_date or today_iso
+
         if probe["amount"] is None:
-            # Pure date header like "Hôm qua:" -> carry inherited_date forward
+            # Pure date header/trailer like "Hôm qua:" or "ngày 1/1/2027"
+            continue
+        if not _is_valid_chat_amount(probe["amount"]):
             continue
         if probe["description"]:
-            items.append(probe)
+            item = dict(probe)
+            item["date"] = resolved_date
+            items.append(item)
 
     return items
 
@@ -1133,7 +1329,7 @@ def handle_chat_transaction(
         updates: dict = {}
         new_explicit_sign: Optional[str] = None
 
-        if explicit_cat and (is_cat_command or _detect_explicit_category(new_raw) is not None):
+        if explicit_cat:
             updates["category"] = explicit_cat
             updates["confidence"] = "high"
             updates["engine"] = "user_confirmed"
@@ -1146,6 +1342,11 @@ def handle_chat_transaction(
                 if new_parts["description"]:
                     updates["description"] = new_parts["description"]
                 if new_parts["amount"] is not None:
+                    if not _is_valid_chat_amount(new_parts["amount"]):
+                        return {
+                            "status": "error",
+                            "detail": "Số tiền cập nhật phải lớn hơn 0 và hợp lệ (tối đa 999.999.999.999đ).",
+                        }
                     updates["amount"] = new_parts["amount"]
 
             if not updates:
@@ -1162,10 +1363,15 @@ def handle_chat_transaction(
             eff_abs_amt = abs(float(final_u.get("amount", base_txn.get("amount", 0))))
 
             if "category" not in final_u and "description" in final_u:
+                signed_hint = (
+                    eff_abs_amt
+                    if explicit_sign == "+"
+                    else (-eff_abs_amt if explicit_sign == "-" else None)
+                )
                 cat_res = categorize_for_user(
                     user_id=user_id,
                     description=eff_desc,
-                    amount=eff_abs_amt,
+                    amount=signed_hint,
                     date=eff_date,
                     ai_client=ai_engine,
                     userstore=userstore,
@@ -1176,6 +1382,8 @@ def handle_chat_transaction(
 
             eff_cat = final_u.get("category", base_txn.get("category", "Other"))
             eff_cat_lower = str(eff_cat).lower()
+            base_cat_lower = str(base_txn.get("category", "Other")).lower()
+            base_amt = float(base_txn.get("amount", 0.0))
             if "amount" in final_u or "category" in final_u:
                 if eff_cat_lower == "income":
                     final_u["amount"] = eff_abs_amt
@@ -1185,10 +1393,17 @@ def handle_chat_transaction(
                     elif explicit_sign == "-":
                         final_u["amount"] = -eff_abs_amt
                     else:
-                        base_amt = float(base_txn.get("amount", 0.0))
                         final_u["amount"] = eff_abs_amt if base_amt >= 0 else -eff_abs_amt
                 else:
-                    final_u["amount"] = -eff_abs_amt
+                    # Preserve positive refund sign when editing an existing pure-expense refund
+                    if (
+                        eff_cat_lower == base_cat_lower
+                        and base_amt > 0
+                        and explicit_sign != "-"
+                    ):
+                        final_u["amount"] = eff_abs_amt
+                    else:
+                        final_u["amount"] = -eff_abs_amt
             return final_u
 
         if _are_distinct_txns(matches):
@@ -1210,6 +1425,11 @@ def handle_chat_transaction(
         target = matches[0]
         final_updates = _finalize_updates(target, updates, explicit_sign=new_explicit_sign)
         updated_txn = userstore.update_transaction(user_id, target["id"], final_updates)
+        if not updated_txn:
+            return {
+                "status": "error",
+                "detail": "Không thể cập nhật giao dịch (không tìm thấy hoặc đã bị xóa).",
+            }
         if explicit_cat and final_updates.get("category") and final_updates["category"] != target.get("category"):
             record_category_feedback(
                 userstore=userstore,
@@ -1218,7 +1438,7 @@ def handle_chat_transaction(
                 corrected_category=final_updates["category"],
                 original_category=target.get("category"),
             )
-        saved_updated = updated_txn or {**target, **final_updates}
+        saved_updated = updated_txn
         if rag_service is not None:
             rag_service.sync_after_update(user_id, target, saved_updated)
         return {
@@ -1245,6 +1465,12 @@ def handle_chat_transaction(
 
     txn = batch_parts[0] if len(batch_parts) == 1 else _parse_chat_txn(raw_msg)
     if not txn:
+        probe = _extract_txn_parts(raw_msg, default_today=False)
+        if probe.get("amount") is not None and not _is_valid_chat_amount(probe.get("amount")):
+            return {
+                "status": "error",
+                "detail": "Số tiền phải lớn hơn 0 và hợp lệ (tối đa 999.999.999.999đ).",
+            }
         return {
             "status": "error",
             "detail": "Không thể trích xuất giao dịch. Ví dụ: 'Ăn xôi 50k', 'Mẹ cho 500k', 'Ăn sáng 30k, cà phê 25k', hoặc 'Sửa giao dịch ăn xôi thành ăn phở 60k'."
@@ -1352,23 +1578,11 @@ def handle_coach(user_id: str, ai_client, userstore, rag_service=None, lang: str
     current_txns = userstore.list_transactions(user_id, month=current_month_str)
     prev_txns = userstore.list_transactions(user_id, month=prev_month_str)
 
-    curr_totals = {}
-    prev_totals = {}
-    curr_income = 0.0
-
-    for txn in current_txns:
-        amt = float(txn.get("amount", 0))
-        cat = txn.get("category", "Other")
-        if str(cat).lower() == "income" or amt > 0:
-            curr_income += abs(amt)
-        elif amt < 0:
-            curr_totals[cat] = curr_totals.get(cat, 0) + abs(amt)
-
-    for txn in prev_txns:
-        amt = float(txn.get("amount", 0))
-        if amt < 0:
-            cat = txn.get("category", "Other")
-            prev_totals[cat] = prev_totals.get(cat, 0) + abs(amt)
+    curr_agg = advisor._aggregate_month_txns(current_txns)
+    prev_agg = advisor._aggregate_month_txns(prev_txns)
+    curr_totals = curr_agg["by_category"]
+    prev_totals = prev_agg["by_category"]
+    curr_income = curr_agg["income"]
 
     chartData = [{"name": k, "value": v} for k, v in curr_totals.items()]
     chartData = sorted(chartData, key=lambda x: x["value"], reverse=True)

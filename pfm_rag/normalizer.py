@@ -714,8 +714,37 @@ _FORECAST_KEYWORDS = [
     "projected",
 ]
 
-_WEEKEND_KEYWORDS = ["cuối tuần", "cuoi tuan", "thứ 7", "chủ nhật", "weekend", "weekends"]
-_WEEKDAY_KEYWORDS = ["ngày thường", "ngay thuong", "trong tuần", "ngày làm việc", "weekday", "weekdays"]
+_WEEKEND_KEYWORDS = ["cuối tuần", "cuoi tuan", "weekend", "weekends"]
+_WEEKDAY_KEYWORDS = ["ngày thường", "ngay thuong", "trong tuần", "trong tuan", "ngày làm việc", "ngay lam viec", "weekday", "weekdays"]
+_WEEKDAY_GROUP_PHRASES = [
+    "những thứ nào",
+    "nhung thu nao",
+    "thứ nào trong tuần",
+    "thu nao trong tuan",
+    "thứ mấy trong tuần",
+    "thu may trong tuan",
+    "vào thứ mấy",
+    "vao thu may",
+    "vào những thứ nào",
+    "vao nhung thu nao",
+    "các thứ trong tuần",
+    "cac thu trong tuan",
+    "ngày nào trong tuần",
+    "ngay nao trong tuan",
+    "theo thứ",
+    "theo thu",
+    "tập trung vào thứ",
+    "tap trung vao thu",
+    "tập trung nhiều vào những thứ",
+    "tap trung nhieu vao nhung thu",
+    "tập trung nhiều vào thứ",
+    "tap trung nhieu vao thu",
+    "which day of the week",
+    "days of the week",
+    "day of week",
+    "by weekday",
+    "by day of week",
+]
 
 # Stopwords excluded from proper-name entity extraction
 _PROPER_NAME_STOPWORDS = {
@@ -948,13 +977,20 @@ class VietnameseNormalizer:
             )
 
         # 3. Explicit months: "tháng 5/2026", "thang 5", "t4", bare "2026-05", bare "05/2026", English month names
+        has_weekday_abbrev_ctx = bool(
+            re.search(r"\b(?:cuoi tuan|trong tuan|ngay thuong|thu\s*[2-7]|cn|chu nhat|t[2-6]\s*[-–]\s*t[2-7]|t7\s*[-–,/]?\s*cn)\b", q_ascii)
+        )
         pattern_month_year = re.findall(r"\b(?:thang|t)\s*(\d{1,2})(?:[\/\-](\d{4}))?\b", q_ascii)
         if pattern_month_year:
             for m_str, y_str in pattern_month_year:
                 month = int(m_str)
                 if 1 <= month <= 12:
                     year = int(y_str) if y_str else ref.year
-                    if f"thang {m_str}" in q_ascii or f"thang {month}" in q_ascii or f"t{m_str}" in q_ascii:
+                    is_explicit_thang = f"thang {m_str}" in q_ascii or f"thang {month}" in q_ascii
+                    is_t_shorthand = f"t{m_str}" in q_ascii and not is_explicit_thang
+                    if is_t_shorthand and not y_str and 2 <= month <= 7 and has_weekday_abbrev_ctx:
+                        continue
+                    if is_explicit_thang or is_t_shorthand:
                         s, e = get_month_range(year, month)
                         _add_scope(
                             TemporalScope(
@@ -1080,7 +1116,13 @@ class VietnameseNormalizer:
                 )
             )
 
-        if "tuan truoc" in q_ascii or "tuan roi" in q_ascii or "last week" in q_ascii or "previous week" in q_ascii:
+        if (
+            "tuan truoc" in q_ascii
+            or "tuan roi" in q_ascii
+            or "tuan vua roi" in q_ascii
+            or "last week" in q_ascii
+            or "previous week" in q_ascii
+        ):
             start_of_week = ref - timedelta(days=ref.weekday() + 7)
             start_of_week = datetime(start_of_week.year, start_of_week.month, start_of_week.day, 0, 0, 0)
             end_of_week = start_of_week + timedelta(days=7) - timedelta(microseconds=1)
@@ -1164,7 +1206,7 @@ class VietnameseNormalizer:
                 "tat ca cac thang",
                 "tu truoc den nay",
             )
-        ) and not re.search(r"\b(?:toan bo|tat ca)\s+giao\s+dich\b", q_ascii):
+        ):
             _add_scope(
                 TemporalScope(
                     start_date=datetime(2000, 1, 1, 0, 0, 0),
@@ -1200,7 +1242,7 @@ class VietnameseNormalizer:
 
     def extract_categories_with_exclusions(self, query: str) -> Tuple[List[str], List[str]]:
         """Extracts (included_categories, excluded_categories), honoring VN/EN negation phrases."""
-        q = query.lower()
+        q = unicodedata.normalize("NFC", query or "").lower()
         # Mask non-category phrases that contain category alias substrings (e.g., "danh sách" -> "sách")
         q_masked = re.sub(r"\bdanh\s+s[aá]ch\b", " ", q)
         q_ascii = strip_vietnamese_diacritics(q_masked)
@@ -1351,13 +1393,47 @@ class VietnameseNormalizer:
                     return n
         return None
 
-    def extract_day_type(self, query: str) -> Optional[str]:
+    def extract_weekday_group_intent(self, query: str) -> bool:
+        """Detects queries asking for spending distribution across the 7 days of the week."""
+        q = query.lower()
+        q_ascii = strip_vietnamese_diacritics(q)
+        return self._has_keyword(q, _WEEKDAY_GROUP_PHRASES) or self._has_keyword(q_ascii, _WEEKDAY_GROUP_PHRASES)
+
+    def extract_weekdays(self, query: str) -> Optional[List[int]]:
+        """
+        Deterministically extracts specific Python weekday integers (0=Mon .. 6=Sun)
+        from Vietnamese/English phrases while avoiding ordinals like 'lần thứ 2'.
+        """
+        q_ascii = strip_vietnamese_diacritics(query.lower())
+        weekday_patterns: List[Tuple[str, int]] = [
+            (r"(?<!lan\s)\bthu\s*(?:2|hai)\b|\bmonday\b", 0),
+            (r"(?<!lan\s)\bthu\s*(?:3|ba)\b|\btuesday\b", 1),
+            (r"(?<!lan\s)\bthu\s*(?:4|tu)\b|\bwednesday\b", 2),
+            (r"(?<!lan\s)\bthu\s*(?:5|nam)\b|\bthursday\b", 3),
+            (r"(?<!lan\s)\bthu\s*(?:6|sau)\b|\bfriday\b", 4),
+            (r"(?<!lan\s)\bthu\s*(?:7|bay)\b|\bsaturday\b", 5),
+            (r"\bchu\s+nhat\b|\bsunday\b", 6),
+        ]
+        found: List[int] = []
+        for pat, wd in weekday_patterns:
+            if re.search(pat, q_ascii) and wd not in found:
+                found.append(wd)
+        return found or None
+
+    def extract_day_type(self, query: str, *, explicit_weekdays: Optional[List[int]] = None, is_weekday_group: bool = False) -> Optional[str]:
         """Detects weekend/weekday filter or weekend-vs-weekday comparison."""
         q = query.lower()
-        has_weekend = self._has_keyword(q, _WEEKEND_KEYWORDS)
+        has_weekend = self._has_keyword(q, _WEEKEND_KEYWORDS) or (
+            bool(explicit_weekdays) and 5 in explicit_weekdays and 6 in explicit_weekdays
+        )
         has_weekday = self._has_keyword(q, _WEEKDAY_KEYWORDS)
         if has_weekend and has_weekday:
             return "compare"
+        if is_weekday_group:
+            # Queries like 'những thứ nào trong tuần' ask for a 7-day breakdown, NOT Mon-Fri only
+            return None
+        if explicit_weekdays:
+            return None
         if has_weekend:
             return "weekend"
         if has_weekday:
@@ -1463,12 +1539,29 @@ class VietnameseNormalizer:
         # Decide whether SQL filtering should narrow down by keywords/concepts or keep full category totals.
         has_broad_category = self._has_keyword(q_no_examples, list(_BROAD_CATEGORY_TERMS))
 
+        # Detect explicit union of a sub-keyword with its own broad category (e.g. 'đi cf và ăn uống', 'cà phê và đồ ăn')
+        # vs narrowing prepositions (e.g. 'mua sắm trên Shopee', 'ăn uống ở Highlands').
+        q_no_ex_ascii = strip_vietnamese_diacritics(q_no_examples)
+        broad_ascii_terms = [strip_vietnamese_diacritics(b) for b in _BROAD_CATEGORY_TERMS]
+        matched_broad_terms = [b for b in broad_ascii_terms if b and b in q_no_ex_ascii]
+        has_broad_union_conjunction = False
+        if matched_broad_terms and (keywords or concepts):
+            for b_term in matched_broad_terms:
+                if re.search(rf"\b(?:va|voi|cung|and)\s+{re.escape(b_term)}\b", q_no_ex_ascii) or re.search(
+                    rf"\b{re.escape(b_term)}\s+(?:va|voi|cung|and)\b", q_no_ex_ascii
+                ):
+                    has_broad_union_conjunction = True
+                    break
+
         # Check if multiple categories are requested and at least one is a broad category without a merchant/concept
         # Example: "Tháng 05/2026 tôi đi grab và ăn uống hết tổng cộng bao nhiêu tiền?"
         use_keyword_filter = False
         if non_category_entities:
             # Explicit person/entity (e.g. "Minh") ALWAYS filters
             use_keyword_filter = True
+        elif has_broad_union_conjunction:
+            # E.g. "đi cf và ăn uống" -> broad category (Food) already encompasses cf; do NOT narrow away other Food txns
+            use_keyword_filter = False
         elif keywords or concepts:
             # If query mentions specific merchant(s)/concept(s):
             # - If NO broad category term was mentioned -> filter strictly (e.g. "đi Grab", "chi Shopee", "cà phê / trà sữa")
@@ -1553,12 +1646,22 @@ class VietnameseNormalizer:
         return "semantic_search", False
 
     def normalize(self, query: str) -> NormalizedQuery:
+        query = unicodedata.normalize("NFC", query or "")
         now = self.reference_time
         scopes, has_explicit = self.parse_temporal_scopes_with_meta(query, now=now)
         categories, excluded_categories = self.extract_categories_with_exclusions(query)
         min_amount, max_amount = self.extract_amount_range(query)
         top_n = self.extract_top_n(query)
-        day_type = self.extract_day_type(query)
+        is_weekday_group = self.extract_weekday_group_intent(query)
+        explicit_weekdays = self.extract_weekdays(query)
+        day_type = self.extract_day_type(
+            query,
+            explicit_weekdays=explicit_weekdays,
+            is_weekday_group=is_weekday_group,
+        )
+        if day_type == "compare":
+            explicit_weekdays = None
+        group_by = "weekday" if is_weekday_group and day_type != "compare" else None
         advisor_intent, what_if_cut_pct, is_why_query = self.extract_advisor_signals(query)
         search_keywords, semantic_concepts, use_keyword_filter = self.extract_keywords_and_concepts(
             query, categories
@@ -1573,29 +1676,70 @@ class VietnameseNormalizer:
             top_n=top_n,
             is_list_query=is_list_query,
         )
+        if group_by == "weekday" and not is_comparative:
+            intent = "metric_lookup"
 
-        # If comparative but only 1 scope parsed (e.g. "so với tháng trước" when current month is implied)
+        # If comparative but only 1 scope parsed, pair with the matching preceding granularity
         if is_comparative and len(scopes) == 1:
-            curr_s, curr_e = get_month_range(now.year, now.month)
-            curr_scope = TemporalScope(
-                start_date=curr_s,
-                end_date=curr_e,
-                label=f"Tháng {now.month:02d}/{now.year}",
-                period_key=f"{now.year}-{now.month:02d}",
-            )
-            if scopes[0].period_key != curr_scope.period_key:
-                scopes.insert(0, curr_scope)
-            else:
-                prev_y, prev_m = _shift_months(now.year, now.month, -1)
-                prev_s, prev_e = get_month_range(prev_y, prev_m)
+            sole = scopes[0]
+            pk = str(sole.period_key or "")
+            if pk.startswith("W-"):
+                prev_start = sole.start_date - timedelta(days=7)
+                prev_end = sole.end_date - timedelta(days=7)
                 scopes.append(
                     TemporalScope(
-                        start_date=prev_s,
-                        end_date=prev_e,
-                        label=f"Tháng {prev_m:02d}/{prev_y}",
-                        period_key=f"{prev_y}-{prev_m:02d}",
+                        start_date=prev_start,
+                        end_date=prev_end,
+                        label="Tuần trước",
+                        period_key="W-prev" if pk != "W-prev" else "W-prev2",
                     )
                 )
+            elif re.match(r"^(\d{4})-Q([1-4])$", pk):
+                m_q = re.match(r"^(\d{4})-Q([1-4])$", pk)
+                assert m_q is not None
+                qy, qq = int(m_q.group(1)), int(m_q.group(2))
+                pq_y, pq_q = (qy - 1, 4) if qq == 1 else (qy, qq - 1)
+                ps, pe = get_quarter_range(pq_y, pq_q)
+                scopes.append(
+                    TemporalScope(
+                        start_date=ps,
+                        end_date=pe,
+                        label=f"Quý {pq_q}/{pq_y}",
+                        period_key=f"{pq_y}-Q{pq_q}",
+                    )
+                )
+            elif len(pk) == 4 and pk.isdigit():
+                py = int(pk) - 1
+                ps, pe = get_year_range(py)
+                scopes.append(
+                    TemporalScope(
+                        start_date=ps,
+                        end_date=pe,
+                        label=f"Năm {py}",
+                        period_key=str(py),
+                    )
+                )
+            else:
+                curr_s, curr_e = get_month_range(now.year, now.month)
+                curr_scope = TemporalScope(
+                    start_date=curr_s,
+                    end_date=curr_e,
+                    label=f"Tháng {now.month:02d}/{now.year}",
+                    period_key=f"{now.year}-{now.month:02d}",
+                )
+                if sole.period_key != curr_scope.period_key:
+                    scopes.insert(0, curr_scope)
+                else:
+                    prev_y, prev_m = _shift_months(now.year, now.month, -1)
+                    prev_s, prev_e = get_month_range(prev_y, prev_m)
+                    scopes.append(
+                        TemporalScope(
+                            start_date=prev_s,
+                            end_date=prev_e,
+                            label=f"Tháng {prev_m:02d}/{prev_y}",
+                            period_key=f"{prev_y}-{prev_m:02d}",
+                        )
+                    )
 
         return NormalizedQuery(
             original_query=query,
@@ -1617,4 +1761,6 @@ class VietnameseNormalizer:
             use_keyword_filter=use_keyword_filter,
             is_list_query=is_list_query,
             include_all_types=include_all_types,
+            weekdays=explicit_weekdays,
+            group_by=group_by,
         )

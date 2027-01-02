@@ -6,6 +6,7 @@ from collections import defaultdict
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import threading
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple
@@ -60,6 +61,32 @@ class CoachInsightModel(BaseModel):
         return []
 
 
+_COACH_CATEGORY_VI_ALIASES: Dict[str, str] = {
+    "ăn uống": "Food",
+    "an uong": "Food",
+    "di chuyển": "Transport",
+    "di chuyen": "Transport",
+    "mua sắm": "Shopping",
+    "mua sam": "Shopping",
+    "hóa đơn": "Utilities",
+    "hoa don": "Utilities",
+    "tiện ích": "Utilities",
+    "tien ich": "Utilities",
+    "giải trí": "Entertainment",
+    "giai tri": "Entertainment",
+    "sức khỏe": "Health",
+    "suc khoe": "Health",
+    "đăng ký": "Subscriptions",
+    "dang ky": "Subscriptions",
+    "chuyển khoản": "Transfer",
+    "chuyen khoan": "Transfer",
+    "thu nhập": "Income",
+    "thu nhap": "Income",
+    "khác": "Other",
+    "khac": "Other",
+}
+
+
 class SuggestedCapModel(BaseModel):
     category: str
     suggested_cap: float
@@ -68,7 +95,16 @@ class SuggestedCapModel(BaseModel):
     @field_validator("category", mode="before")
     @classmethod
     def _normalize_category(cls, v: Any) -> str:
-        return canonicalize_category(str(v or ""))
+        raw = str(v or "").strip()
+        low = raw.lower()
+        if low in _COACH_CATEGORY_VI_ALIASES:
+            return _COACH_CATEGORY_VI_ALIASES[low]
+        # Preserve unrecognized raw categories so _sanitize_suggested_caps can reject them
+        # instead of silently coalescing hallucinations (e.g. "Coffee") into "Other".
+        canon = canonicalize_category(raw)
+        if canon == "Other" and low not in ("other", "khác", "khac"):
+            return raw
+        return canon
 
     @field_validator("suggested_cap", mode="before")
     @classmethod
@@ -105,6 +141,12 @@ class BudgetBotRAGService:
         resolved_chroma_dir = config.rag_chroma_dir if chroma_dir is None else chroma_dir
         resolved_allow_mock = config.rag_allow_mock if allow_mock is None else allow_mock
         self.chroma_dir = resolved_chroma_dir
+        self._sync_state_path: Optional[Path] = (
+            Path(resolved_chroma_dir) / ".sync_state.json"
+            if resolved_chroma_dir and resolved_chroma_dir.strip() != ":memory:"
+            else None
+        )
+        self._sync_state: Dict[str, Dict[str, Any]] = self._load_sync_state()
 
         if engine is not None:
             self.engine = engine
@@ -127,6 +169,7 @@ class BudgetBotRAGService:
             embedding_provider=emb_provider,
             collection_name=collection_name,
             persist_directory=persist_dir,
+            on_reset=self._on_vector_collection_reset,
         )
         normalizer = VietnameseNormalizer(taxonomy="budgetbot")
 
@@ -307,31 +350,41 @@ class BudgetBotRAGService:
             logger.debug("Could not load savings goals for user '%s': %s", user_id, exc)
         return {"forecast": forecast, "goals": goals}
 
-    def _safe_upsert_tx_chunks(self, user_id: str, txns: List[Dict[str, Any]]) -> None:
+    def _on_vector_collection_reset(self) -> None:
+        """Clear persisted sync fingerprints for all users whenever ChromaDB resets collections."""
+        with self._index_lock:
+            self._sync_state.clear()
+            self._save_sync_state()
+
+    def _safe_upsert_tx_chunks(self, user_id: str, txns: List[Dict[str, Any]]) -> bool:
         if not txns:
-            return
+            return True
         try:
             mapped = [self.db_adapter.row_to_transaction(user_id, t) for t in txns if t]
             if not mapped:
-                return
+                return True
             chunks = AggregationEngine.generate_transaction_chunks(user_id, mapped)
             with self._index_lock:
                 self.engine.vector_store.upsert_transaction_chunks(user_id, chunks)
+            return True
         except Exception as exc:
             with self._index_lock:
                 self._dirty_users.add(user_id)
             logger.warning("Non-fatal tx chunk upsert skipped for user '%s' (marked dirty): %s", user_id, exc)
+            return False
 
-    def _safe_delete_tx_chunk(self, user_id: str, txn: Optional[Dict[str, Any]]) -> None:
+    def _safe_delete_tx_chunk(self, user_id: str, txn: Optional[Dict[str, Any]]) -> bool:
         if not txn or txn.get("id") is None:
-            return
+            return True
         try:
             with self._index_lock:
                 self.engine.vector_store.delete_transaction_chunk(user_id, str(txn["id"]))
+            return True
         except Exception as exc:
             with self._index_lock:
                 self._dirty_users.add(user_id)
             logger.warning("Non-fatal tx chunk delete skipped for user '%s' (marked dirty): %s", user_id, exc)
+            return False
 
     @staticmethod
     def _extract_period_and_category(txn: Optional[Dict[str, Any]]) -> Optional[Tuple[str, Optional[str]]]:
@@ -339,13 +392,94 @@ class BudgetBotRAGService:
             return None
         dt = parse_txn_date(txn.get("date") or txn.get("txn_date"))
         period = dt.strftime("%Y-%m")
-        raw_amount = float(txn.get("amount", 0.0))
+        raw_amount = float(txn.get("amount") or 0.0)
         cat = canonicalize_category(txn.get("category"))
-        is_income = (cat == "Income") or (raw_amount > 0)
+        is_income = (cat == "Income") or (
+            raw_amount > 0
+            and cat not in ("Food", "Transport", "Shopping", "Utilities", "Entertainment", "Health", "Subscriptions")
+        )
         return period, (None if is_income else cat)
 
+    def _load_sync_state(self) -> Dict[str, Dict[str, Any]]:
+        if not self._sync_state_path or not self._sync_state_path.exists():
+            return {}
+        try:
+            raw = json.loads(self._sync_state_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_sync_state(self) -> None:
+        if not self._sync_state_path:
+            return
+        import tempfile
+
+        tmp_path: Optional[Path] = None
+        try:
+            self._sync_state_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(self._sync_state_path.parent),
+                prefix=".sync_state_",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                json.dump(self._sync_state, tmp_file, ensure_ascii=False)
+                tmp_file.flush()
+            os.replace(tmp_path, self._sync_state_path)
+        except Exception as exc:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except Exception:
+                    pass
+            logger.debug("Could not persist RAG sync state: %s", exc)
+
+    @staticmethod
+    def _compute_tx_fingerprint(txs: List[Any]) -> Dict[str, Any]:
+        import hashlib
+
+        count = len(txs)
+        records = []
+        max_num_id = -1
+        max_str_id = ""
+        for t in txs:
+            tid = str(getattr(t, "id", ""))
+            if tid.isdigit():
+                max_num_id = max(max_num_id, int(tid))
+            elif tid > max_str_id:
+                max_str_id = tid
+            dt = getattr(t, "date", "")
+            dt_str = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)
+            amt = round(float(getattr(t, "amount", 0.0) or 0.0), 2)
+            cat = str(getattr(t, "category", ""))
+            desc = str(getattr(t, "description", ""))
+            inc = 1 if getattr(t, "is_income", False) else 0
+            records.append(f"{tid}|{dt_str}|{amt:.2f}|{cat}|{desc}|{inc}")
+        records.sort()
+        digest = hashlib.sha256("\n".join(records).encode("utf-8")).hexdigest()[:16]
+        max_id = str(max_num_id) if max_num_id >= 0 else max_str_id
+        return {"count": count, "max_id": max_id, "digest": digest}
+
+    def _record_user_synced(self, user_id: str, txs: Optional[List[Any]] = None) -> None:
+        if txs is None:
+            try:
+                txs = self.db_adapter.get_transactions(user_id)
+            except Exception:
+                return
+        self._sync_state[user_id] = self._compute_tx_fingerprint(txs)
+        self._save_sync_state()
+
+    @staticmethod
+    def _is_dimension_mismatch(exc: Exception) -> bool:
+        name = type(exc).__name__.lower()
+        msg = str(exc).lower()
+        return "dimension" in name or "dimension" in msg
+
     def ensure_user_indexed(self, user_id: str) -> None:
-        """Lazily backfills or repairs ChromaDB chunks for users with missing/dirty index state."""
+        """Lazily backfills or repairs ChromaDB chunks for users with missing/dirty/stale index state."""
         with self._index_lock:
             is_dirty = user_id in self._dirty_users
             has_chunks = self.engine.vector_store.has_user_chunks(user_id)
@@ -354,19 +488,47 @@ class BudgetBotRAGService:
                 if hasattr(self.engine.vector_store, "has_user_tx_chunks")
                 else True
             )
-            if is_dirty or not has_chunks or not has_tx_chunks:
-                txs = self.db_adapter.get_transactions(user_id)
-                if txs or is_dirty:
+            txs: Optional[List[Any]] = None
+            fingerprint_stale = False
+            if not is_dirty and has_chunks and has_tx_chunks and self._sync_state_path is not None:
+                saved_fp = self._sync_state.get(user_id)
+                if saved_fp is not None:
+                    txs = self.db_adapter.get_transactions(user_id)
+                    if self._compute_tx_fingerprint(txs) != saved_fp:
+                        fingerprint_stale = True
+
+            if is_dirty or fingerprint_stale or not has_chunks or not has_tx_chunks:
+                if txs is None:
+                    txs = self.db_adapter.get_transactions(user_id)
+                if txs or is_dirty or fingerprint_stale:
                     try:
                         self.engine.reindex_user(user_id)
                         self._dirty_users.discard(user_id)
-                    except (ProviderError, TimeoutError) as exc:
-                        self._dirty_users.add(user_id)
-                        logger.warning(
-                            "Non-fatal lazy RAG backfill skipped for user '%s' (remains dirty): %s",
-                            user_id,
-                            exc,
-                        )
+                        self._record_user_synced(user_id, txs)
+                    except Exception as exc:
+                        if self._is_dimension_mismatch(exc) and hasattr(self.engine.vector_store, "reset_collection"):
+                            try:
+                                logger.warning(
+                                    "ChromaDB dimension mismatch detected for user '%s'; resetting collection and reindexing.",
+                                    user_id,
+                                )
+                                self.engine.vector_store.reset_collection()
+                                self._sync_state.clear()
+                                self.engine.reindex_user(user_id)
+                                self._dirty_users.discard(user_id)
+                                self._record_user_synced(user_id, txs)
+                                return
+                            except Exception as retry_exc:
+                                exc = retry_exc
+                        if isinstance(exc, (ProviderError, TimeoutError)) or self._is_dimension_mismatch(exc):
+                            self._dirty_users.add(user_id)
+                            logger.warning(
+                                "Non-fatal lazy RAG backfill skipped for user '%s' (remains dirty): %s",
+                                user_id,
+                                exc,
+                            )
+                        else:
+                            raise
 
     def sync_after_create(self, user_id: str, txn: Optional[Dict[str, Any]]) -> None:
         info = self._extract_period_and_category(txn)
@@ -374,8 +536,10 @@ class BudgetBotRAGService:
             return
         period, exp_cat = info
         touched: Set[str] = {exp_cat} if exp_cat else set()
-        if self._safe_sync_periods(user_id, {period: touched}) and txn:
-            self._safe_upsert_tx_chunks(user_id, [txn])
+        if self._safe_sync_periods(user_id, {period: touched}, record_synced=False):
+            if not txn or self._safe_upsert_tx_chunks(user_id, [txn]):
+                with self._index_lock:
+                    self._record_user_synced(user_id)
 
     def sync_after_batch(self, user_id: str, txns: List[Dict[str, Any]]) -> None:
         if not txns:
@@ -389,8 +553,10 @@ class BudgetBotRAGService:
             touched_by_period.setdefault(period, set())
             if exp_cat:
                 touched_by_period[period].add(exp_cat)
-        if touched_by_period and self._safe_sync_periods(user_id, touched_by_period):
-            self._safe_upsert_tx_chunks(user_id, txns)
+        if touched_by_period and self._safe_sync_periods(user_id, touched_by_period, record_synced=False):
+            if self._safe_upsert_tx_chunks(user_id, txns):
+                with self._index_lock:
+                    self._record_user_synced(user_id)
 
     def sync_after_update(
         self,
@@ -407,29 +573,49 @@ class BudgetBotRAGService:
             touched_by_period.setdefault(period, set())
             if exp_cat:
                 touched_by_period[period].add(exp_cat)
-        if touched_by_period and self._safe_sync_periods(user_id, touched_by_period) and after_txn:
-            self._safe_upsert_tx_chunks(user_id, [after_txn])
+        if touched_by_period and self._safe_sync_periods(user_id, touched_by_period, record_synced=False):
+            if not after_txn or self._safe_upsert_tx_chunks(user_id, [after_txn]):
+                with self._index_lock:
+                    self._record_user_synced(user_id)
 
     def sync_after_delete(self, user_id: str, before_txn: Optional[Dict[str, Any]]) -> None:
         info = self._extract_period_and_category(before_txn)
         if not info:
+            with self._index_lock:
+                self._dirty_users.add(user_id)
             return
         period, exp_cat = info
         touched: Set[str] = {exp_cat} if exp_cat else set()
-        self._safe_sync_periods(user_id, {period: touched})
-        self._safe_delete_tx_chunk(user_id, before_txn)
+        if self._safe_sync_periods(user_id, {period: touched}, record_synced=False):
+            if self._safe_delete_tx_chunk(user_id, before_txn):
+                with self._index_lock:
+                    self._record_user_synced(user_id)
 
-    def _safe_sync_periods(self, user_id: str, touched_by_period: Dict[str, Set[str]]) -> bool:
+    def _safe_sync_periods(
+        self,
+        user_id: str,
+        touched_by_period: Dict[str, Set[str]],
+        *,
+        record_synced: bool = True,
+    ) -> bool:
         """
         Incrementally re-indexes touched periods. Returns True if callers should also
-        incrementally upsert transaction chunks (False when full reindex_user already
+        incrementally upsert/delete transaction chunks (False when full reindex_user already
         indexed all transaction chunks, or when an indexing error occurred).
         """
         try:
             with self._index_lock:
-                if not self.engine.vector_store.has_user_chunks(user_id):
-                    # First-time index: capture any pre-existing seeded rows alongside new mutations
+                has_chunks = self.engine.vector_store.has_user_chunks(user_id)
+                has_tx_chunks = (
+                    self.engine.vector_store.has_user_tx_chunks(user_id)
+                    if hasattr(self.engine.vector_store, "has_user_tx_chunks")
+                    else True
+                )
+                if not has_chunks or not has_tx_chunks:
+                    # First-time or missing tx-chunk index: capture ALL pre-existing rows alongside new mutations
                     self.engine.reindex_user(user_id)
+                    self._dirty_users.discard(user_id)
+                    self._record_user_synced(user_id)
                     return False
                 for period in sorted(touched_by_period.keys()):
                     self.engine.reindex_period(
@@ -437,6 +623,8 @@ class BudgetBotRAGService:
                         period,
                         touched_categories=touched_by_period[period],
                     )
+                if record_synced:
+                    self._record_user_synced(user_id)
                 return True
         except Exception as exc:
             with self._index_lock:
@@ -448,6 +636,7 @@ class BudgetBotRAGService:
         with self._index_lock:
             count = self.engine.reindex_user(user_id)
             self._dirty_users.discard(user_id)
+            self._record_user_synced(user_id)
             return count
 
     def chat(
@@ -576,7 +765,7 @@ class BudgetBotRAGService:
 
     def get_anomalies(self, user_id: str, period: Optional[str] = None) -> List[Dict[str, Any]]:
         reports = self.engine.detect_anomalies(user_id, period=period)
-        return [
+        results: List[Dict[str, Any]] = [
             {
                 "transaction_id": r.transaction.id,
                 "date": r.transaction.date.strftime("%Y-%m-%d"),
@@ -590,6 +779,41 @@ class BudgetBotRAGService:
             }
             for r in reports
         ]
+        # Unify with 3-month historical advisor anomalies for monthly periods so /rag/anomalies and /coach stay aligned
+        if period and re.match(r"^\d{4}-\d{2}$", str(period).strip()):
+            try:
+                ctx = self._safe_get_advisor_context(user_id, month=str(period).strip())
+                seen_ids = {str(r.get("transaction_id")) for r in results if r.get("transaction_id") is not None}
+                for a in (ctx.get("forecast") or {}).get("anomalies") or []:
+                    tid = str(a.get("id")) if a.get("id") is not None else ""
+                    if tid and tid in seen_ids:
+                        continue
+                    amt = abs(float(a.get("amount", 0.0) or 0.0))
+                    avg_val = float(a.get("category_avg", 0.0) or 0.0)
+                    mult = float(a.get("multiplier", 0.0) or 0.0)
+                    cat = str(a.get("category") or "Other")
+                    desc = str(a.get("description") or "").strip()
+                    results.append(
+                        {
+                            "transaction_id": a.get("id"),
+                            "date": a.get("date"),
+                            "description": desc,
+                            "category": cat,
+                            "amount": -amt,
+                            "category_mean": avg_val,
+                            "category_std": 0.0,
+                            "z_score": mult,
+                            "message": (
+                                f"Chi tiêu bất thường ({cat}): {desc} ({format_currency_vn(amt)}, "
+                                f"gấp {mult:.1f}x mức TB 3 tháng là {format_currency_vn(avg_val)})."
+                            ),
+                        }
+                    )
+                    if tid:
+                        seen_ids.add(tid)
+            except Exception as exc:
+                logger.debug("Could not merge historical anomalies for user '%s': %s", user_id, exc)
+        return results
 
     def generate_coach_insights(
         self,
@@ -604,7 +828,6 @@ class BudgetBotRAGService:
         goals: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         is_en = str(lang or "vi").strip().lower().startswith("en")
-        anomalies = self.get_anomalies(user_id, period=current_month_str)
         active_caps = self._safe_get_caps(user_id)
 
         if forecast is None or goals is None:
@@ -613,6 +836,38 @@ class BudgetBotRAGService:
                 forecast = ctx.get("forecast") or {}
             if goals is None:
                 goals = ctx.get("goals") or []
+
+        if forecast and "anomalies" in forecast:
+            anomalies = []
+            for a in (forecast.get("anomalies") or []):
+                amt = abs(float(a.get("amount", 0.0) or 0.0))
+                cat = str(a.get("category") or "Other")
+                desc = str(a.get("description") or "").strip()
+                avg_val = float(a.get("category_avg", 0.0) or 0.0)
+                mult = float(a.get("multiplier", 0.0) or 0.0)
+                if is_en:
+                    msg = (
+                        f"Unusual {cat} expense: {desc} ({format_currency_vn(amt)}, "
+                        f"{mult:.1f}x the 3-month category avg of {format_currency_vn(avg_val)})."
+                    )
+                else:
+                    msg = (
+                        f"Chi tiêu bất thường ({cat}): {desc} ({format_currency_vn(amt)}, "
+                        f"gấp {mult:.1f}x mức TB 3 tháng là {format_currency_vn(avg_val)})."
+                    )
+                anomalies.append({
+                    "transaction_id": a.get("id"),
+                    "date": a.get("date"),
+                    "description": desc,
+                    "category": cat,
+                    "amount": -amt,
+                    "category_avg": avg_val,
+                    "category_mean": avg_val,
+                    "multiplier": mult,
+                    "message": msg,
+                })
+        else:
+            anomalies = self.get_anomalies(user_id, period=current_month_str)
 
         eff_income = (
             float(curr_income)
@@ -656,6 +911,11 @@ class BudgetBotRAGService:
                 f"Active Savings Goals: {json.dumps(active_goals, ensure_ascii=False)}\n"
                 f"Statistical Anomalies (excluding Transfer): {json.dumps(anomaly_lines, ensure_ascii=False)}\n\n"
                 "Guidelines:\n"
+                "- CONSISTENT RISK REPORTING (MANDATORY):\n"
+                "  * If `At-Risk/Exceeded Caps` is non-empty, you MUST emit at least one insight with `\"type\": \"warning\"` naming the exceeded/at-risk category and numbers.\n"
+                "  * If `Projected Net` is negative (< 0) and Income > 0, you MUST emit an insight with `\"type\": \"warning\"` warning about the projected month-end deficit.\n"
+                "  * If `Statistical Anomalies` is non-empty, you MUST emit an insight with `\"type\": \"warning\"` flagging the unusual expense.\n"
+                "  * If none of those risk signals exist, keep insights balanced (`positive` / `neutral`) and do NOT invent alarms.\n"
                 "- Reference the user's actual income, projected end-of-month surplus/deficit, recurring leaks, or savings goals when relevant.\n"
                 "- Do NOT suggest a new budget cap for a category already listed in Active Budget Caps unless raising/lowering it is clearly justified.\n\n"
                 "Respond STRICTLY with raw JSON (no markdown code fences, no prose). Schema:\n"
@@ -684,12 +944,25 @@ class BudgetBotRAGService:
                         system_prompt,
                         schema=CoachOutputModel,
                     )
+                    if parsed is not None:
+                        parsed["suggested_caps"] = self._sanitize_suggested_caps(
+                            parsed.get("suggested_caps") or []
+                        )
                 else:
                     raw_reply = self.engine.llm.generate(prompt, system_prompt)
                     parsed = self._parse_coach_json(raw_reply)
                 if parsed is not None:
+                    guaranteed_insights = self._ensure_required_warning_insights(
+                        insights=parsed["insights"],
+                        cap_risks=cap_risks,
+                        anomalies=anomalies,
+                        eff_income=eff_income,
+                        proj_expense=proj_expense,
+                        proj_net=proj_net,
+                        lang=lang,
+                    )
                     return {
-                        "insights": parsed["insights"],
+                        "insights": guaranteed_insights,
                         "suggested_caps": parsed["suggested_caps"],
                         "anomalies": anomalies,
                     }
@@ -710,7 +983,211 @@ class BudgetBotRAGService:
         )
 
     @staticmethod
-    def _parse_coach_json(raw_reply: str) -> Optional[Dict[str, Any]]:
+    def _ensure_required_warning_insights(
+        insights: List[Dict[str, Any]],
+        cap_risks: List[Dict[str, Any]],
+        anomalies: List[Dict[str, Any]],
+        eff_income: float,
+        proj_expense: float,
+        proj_net: float,
+        lang: str = "vi",
+    ) -> List[Dict[str, Any]]:
+        """
+        Deterministically guarantees that verified hard risk signals (exceeded/at-risk caps,
+        projected month-end deficit, statistical anomalies) ALWAYS surface as `type='warning'`
+        insights across repeated Re-analyze calls, preventing stochastic LLM omission.
+        """
+        is_en = str(lang or "vi").strip().lower().startswith("en")
+        result: List[Dict[str, Any]] = [dict(i) for i in (insights or []) if isinstance(i, dict)]
+        warning_texts = [
+            f"{str(i.get('title') or '')} {str(i.get('description') or '')}".lower()
+            for i in result
+            if str(i.get("type") or "").strip().lower() == "warning"
+        ]
+        prepended: List[Dict[str, Any]] = []
+
+        # 1. Exceeded / at-risk budget caps
+        for risk in (cap_risks or []):
+            status = str(risk.get("status") or "").lower()
+            if status not in ("exceeded", "at_risk"):
+                continue
+            cat = str(risk.get("category") or "").strip()
+            if not cat:
+                continue
+            cat_low = cat.lower()
+            already_warned = any(
+                cat_low in txt and any(k in txt for k in ("hạn mức", "ngân sách", "vượt", "cap", "limit", "budget", "exceed", "risk"))
+                for txt in warning_texts
+            )
+            if not already_warned:
+                spent = float(risk.get("spent", 0.0) or 0.0)
+                cap_amt = float(risk.get("cap", 0.0) or 0.0)
+                proj_spend = float(risk.get("projected_spend", spent) or 0.0)
+                if status == "exceeded":
+                    card = (
+                        {
+                            "title": f"{cat} budget cap exceeded",
+                            "description": (
+                                f"You have spent {format_currency_vn(spent)}, exceeding your "
+                                f"{format_currency_vn(cap_amt)} cap."
+                            ),
+                            "type": "warning",
+                            "actionable_steps": [f"Pause non-essential {cat} spending for the rest of the month."],
+                        }
+                        if is_en
+                        else {
+                            "title": f"Vượt hạn mức {cat}",
+                            "description": (
+                                f"Bạn đã chi {format_currency_vn(spent)} cho {cat}, vượt hạn mức "
+                                f"{format_currency_vn(cap_amt)} đã đặt."
+                            ),
+                            "type": "warning",
+                            "actionable_steps": [f"Tạm dừng các khoản chi không thiết yếu thuộc nhóm {cat} trong phần còn lại của tháng."],
+                        }
+                    )
+                else:
+                    card = (
+                        {
+                            "title": f"{cat} budget cap at risk",
+                            "description": (
+                                f"Current {cat} spend is {format_currency_vn(spent)} and projected to reach "
+                                f"{format_currency_vn(proj_spend)}, above your {format_currency_vn(cap_amt)} cap."
+                            ),
+                            "type": "warning",
+                            "actionable_steps": [f"Slow down daily {cat} spending to stay within your monthly cap."],
+                        }
+                        if is_en
+                        else {
+                            "title": f"Nguy cơ vượt hạn mức {cat}",
+                            "description": (
+                                f"Chi tiêu {cat} hiện tại là {format_currency_vn(spent)}, dự kiến cuối tháng đạt "
+                                f"{format_currency_vn(proj_spend)} so với hạn mức {format_currency_vn(cap_amt)}."
+                            ),
+                            "type": "warning",
+                            "actionable_steps": [f"Giảm nhịp chi tiêu hàng ngày cho nhóm {cat} để không vượt hạn mức."],
+                        }
+                    )
+                prepended.append(card)
+                warning_texts.append(f"{card['title']} {card['description']}".lower())
+                break  # Guarantee top cap risk without flooding
+
+        # 2. Projected month-end deficit
+        if eff_income > 0 and proj_net < 0:
+            has_deficit_warn = any(
+                any(k in txt for k in ("thâm hụt", "vượt thu nhập", "âm cuối tháng", "deficit", "exceeding your", "shortfall"))
+                for txt in warning_texts
+            )
+            if not has_deficit_warn:
+                card = (
+                    {
+                        "title": "Month-end deficit warning",
+                        "description": (
+                            f"Projected spending reaches {format_currency_vn(proj_expense)}, "
+                            f"exceeding your {format_currency_vn(eff_income)} income by {format_currency_vn(abs(proj_net))}."
+                        ),
+                        "type": "warning",
+                        "actionable_steps": [
+                            "Trim non-essential spending for the rest of the month to avoid a deficit."
+                        ],
+                    }
+                    if is_en
+                    else {
+                        "title": "Cảnh báo thâm hụt cuối tháng",
+                        "description": (
+                            f"Chi tiêu dự kiến cuối tháng đạt {format_currency_vn(proj_expense)}, "
+                            f"vượt thu nhập {format_currency_vn(eff_income)} khoảng {format_currency_vn(abs(proj_net))}."
+                        ),
+                        "type": "warning",
+                        "actionable_steps": [
+                            "Cắt giảm các khoản chi không thiết yếu trong phần còn lại của tháng để tránh thâm hụt."
+                        ],
+                    }
+                )
+                prepended.append(card)
+                warning_texts.append(f"{card['title']} {card['description']}".lower())
+
+        # 3. Statistical spending anomaly
+        if anomalies:
+            top_anom = anomalies[0]
+            anom_desc_key = str(top_anom.get("description") or "").strip().lower()
+            has_anom_warn = any(
+                (anom_desc_key and anom_desc_key in txt)
+                or any(k in txt for k in ("bất thường", "đột biến", "unusual", "anomaly", "spike"))
+                for txt in warning_texts
+            )
+            if not has_anom_warn:
+                anom_mean = float(
+                    top_anom.get("category_mean")
+                    if top_anom.get("category_mean") is not None
+                    else (top_anom.get("category_avg") or 0.0)
+                )
+                card = (
+                    {
+                        "title": "Unusual spending spike detected",
+                        "description": (
+                            f"'{top_anom.get('description', '')}' ({format_currency_vn(abs(float(top_anom.get('amount', 0.0) or 0.0)))} on "
+                            f"{top_anom.get('date', '')}) is well above your {top_anom.get('category', 'Other')} average "
+                            f"({format_currency_vn(anom_mean)})."
+                        ),
+                        "type": "warning",
+                        "actionable_steps": ["Check whether this was a one-off purchase or a recurring expense."],
+                    }
+                    if is_en
+                    else {
+                        "title": "Phát hiện khoản chi bất thường",
+                        "description": str(top_anom.get("message") or ""),
+                        "type": "warning",
+                        "actionable_steps": ["Kiểm tra lại xem đây là chi tiêu phát sinh một lần hay định kỳ."],
+                    }
+                )
+                prepended.append(card)
+
+        combined = prepended + result
+        return combined[:6]
+
+    @staticmethod
+    def _sanitize_suggested_caps(suggested_caps: Any) -> List[Dict[str, Any]]:
+        if not isinstance(suggested_caps, list):
+            return []
+        sanitized_caps: List[Dict[str, Any]] = []
+        seen_cats: Set[str] = set()
+        for raw_item in suggested_caps:
+            if hasattr(raw_item, "model_dump"):
+                item = raw_item.model_dump()
+            elif isinstance(raw_item, dict):
+                item = raw_item
+            else:
+                continue
+            raw_cat = str(item.get("category") or "").strip()
+            raw_low = raw_cat.lower()
+            canon_cat = _COACH_CATEGORY_VI_ALIASES.get(raw_low) or canonicalize_category(raw_cat)
+            if not canon_cat or canon_cat in ("Income", "Transfer"):
+                continue
+            if canon_cat == "Other" and raw_low not in ("other", "khác", "khac"):
+                continue
+            raw_amt = item.get("suggested_cap")
+            try:
+                if isinstance(raw_amt, str):
+                    parsed_amt = parse_vietnamese_amount(raw_amt)
+                    cap_val = float(parsed_amt) if parsed_amt is not None else 0.0
+                else:
+                    cap_val = float(raw_amt)
+            except (TypeError, ValueError):
+                continue
+            if cap_val <= 0 or cap_val != cap_val or cap_val == float("inf"):
+                continue
+            if canon_cat in seen_cats:
+                continue
+            seen_cats.add(canon_cat)
+            sanitized_caps.append({
+                "category": canon_cat,
+                "suggested_cap": round(cap_val, 2),
+                "reason": str(item.get("reason") or "").strip(),
+            })
+        return sanitized_caps
+
+    @classmethod
+    def _parse_coach_json(cls, raw_reply: str) -> Optional[Dict[str, Any]]:
         text = (raw_reply or "").strip()
         if "```" in text:
             text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
@@ -726,9 +1203,8 @@ class BudgetBotRAGService:
         suggested_caps = obj.get("suggested_caps")
         if not isinstance(insights, list):
             return None
-        if not isinstance(suggested_caps, list):
-            suggested_caps = []
-        return {"insights": insights, "suggested_caps": suggested_caps}
+        sanitized_caps = cls._sanitize_suggested_caps(suggested_caps)
+        return {"insights": insights, "suggested_caps": sanitized_caps}
 
     @staticmethod
     def _build_deterministic_coach(
@@ -895,10 +1371,15 @@ class BudgetBotRAGService:
         if anomalies:
             top_anom = anomalies[0]
             if is_en:
+                anom_mean = float(
+                    top_anom.get("category_mean")
+                    if top_anom.get("category_mean") is not None
+                    else (top_anom.get("category_avg") or 0.0)
+                )
                 anom_desc = (
-                    f"'{top_anom['description']}' ({format_currency_vn(abs(float(top_anom['amount'])))} on "
-                    f"{top_anom['date']}) is well above your {top_anom['category']} average "
-                    f"({format_currency_vn(float(top_anom['category_mean']))})."
+                    f"'{top_anom.get('description', '')}' ({format_currency_vn(abs(float(top_anom.get('amount', 0.0) or 0.0)))} on "
+                    f"{top_anom.get('date', '')}) is well above your {top_anom.get('category', 'Other')} average "
+                    f"({format_currency_vn(anom_mean)})."
                 )
                 insights.append(
                     {
@@ -975,8 +1456,13 @@ class BudgetBotRAGService:
                             "actionable_steps": [f"Tạm dừng chi tiêu không thiết yếu cho {cat} trong phần còn lại của tháng."],
                         }
                     )
-            elif cat not in active_caps and amt > 0 and len(suggested_caps) < 3:
-                rec_cap = int(round(amt * 0.9 / 50000.0) * 50000) or int(amt)
+            elif (
+                cat not in active_caps
+                and cat not in ("Income", "Transfer")
+                and amt > 0
+                and len(suggested_caps) < 3
+            ):
+                rec_cap = max(1, int(round(amt * 0.9 / 50000.0) * 50000) or int(round(amt)))
                 reason = (
                     f"Current spending is {format_currency_vn(amt)}; setting a {format_currency_vn(rec_cap)} cap targets 10% savings."
                     if is_en
@@ -990,8 +1476,15 @@ class BudgetBotRAGService:
                     }
                 )
 
+        # Preserve natural order when <= 5; if > 5, promote warning insights (e.g. cap exceeded) so hard risks aren't dropped
+        if len(insights) > 5:
+            warnings_only = [i for i in insights if str(i.get("type") or "").lower() == "warning"]
+            non_warnings = [i for i in insights if str(i.get("type") or "").lower() != "warning"]
+            ordered_insights = (warnings_only + non_warnings)[:5]
+        else:
+            ordered_insights = insights
         return {
-            "insights": insights[:5],
+            "insights": ordered_insights,
             "suggested_caps": suggested_caps,
             "anomalies": anomalies,
         }

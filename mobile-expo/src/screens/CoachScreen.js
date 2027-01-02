@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -22,7 +22,7 @@ import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useUpload } from '../context/UploadContext';
-import { formatCurrency, formatShortVND } from '../utils/format';
+import { formatCurrency, formatShortVND, formatApiError, parseVndInput } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import { COLORS } from '../theme';
 
@@ -122,6 +122,8 @@ export default function CoachScreen({ navigation }) {
   const [error, setError] = useState('');
   const [handlingCap, setHandlingCap] = useState(null);
 
+  const hasMountedRef = useRef(false);
+
   const loadForecastAndGoals = useCallback(async () => {
     setForecastLoading(true);
     setForecastError('');
@@ -133,7 +135,7 @@ export default function CoachScreen({ navigation }) {
       setForecast(fcRes.data);
       setSavedGoals(goalsRes.data?.goals || []);
     } catch (err) {
-      setForecastError(t('coach.fail_forecast') + (err.response?.data?.detail || err.message));
+      setForecastError(t('coach.fail_forecast') + formatApiError(err, err.message));
     } finally {
       setForecastLoading(false);
     }
@@ -145,19 +147,40 @@ export default function CoachScreen({ navigation }) {
 
   useFocusEffect(
     useCallback(() => {
+      if (!hasMountedRef.current) {
+        hasMountedRef.current = true;
+        return;
+      }
       loadForecastAndGoals();
     }, [loadForecastAndGoals])
   );
 
   useEffect(() => {
-    if (!user?.user_id) return;
+    const resetCachedReport = () => {
+      setInsights(null);
+      setSuggestedCaps([]);
+      setChartData([]);
+      setGeneratedAt(null);
+      setReportMeta(null);
+      setError('');
+    };
+    if (!user?.user_id) {
+      resetCachedReport();
+      return;
+    }
+    let cancelled = false;
     AsyncStorage.getItem(`coach_report_${user.user_id}`)
       .then((cached) => {
-        if (!cached) return;
+        if (cancelled) return;
+        if (!cached) {
+          resetCachedReport();
+          return;
+        }
         let parsed;
         try {
           parsed = JSON.parse(cached);
         } catch {
+          resetCachedReport();
           return;
         }
         setInsights(parsed.insights || null);
@@ -177,8 +200,13 @@ export default function CoachScreen({ navigation }) {
           lang: parsed.snapshot_lang || null,
         });
       })
-      .catch(() => {});
-  }, [user]);
+      .catch(() => {
+        if (!cancelled) resetCachedReport();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.user_id]);
 
   const handleQuickApplyCap = async (category, amount) => {
     setQuickCapping(category);
@@ -186,16 +214,16 @@ export default function CoachScreen({ navigation }) {
       await api.post('/caps', { category, amount });
       await loadForecastAndGoals();
     } catch (err) {
-      Alert.alert(t('common.error'), t('coach.fail_cap') + (err.response?.data?.detail || err.message));
+      Alert.alert(t('common.error'), t('coach.fail_cap') + formatApiError(err, err.message));
     } finally {
       setQuickCapping(null);
     }
   };
 
   const handleCalculateGoal = async () => {
-    const numAmt = Number(goalAmount);
+    const numAmt = parseVndInput(goalAmount);
     const numMonths = parseInt(goalMonths, 10);
-    if (!goalName.trim() || !numAmt || numAmt <= 0 || !numMonths || numMonths < 1) {
+    if (!goalName.trim() || !Number.isFinite(numAmt) || numAmt <= 0 || !numMonths || numMonths < 1) {
       Alert.alert(t('common.missing_info'), t('coach.invalid_goal_input'));
       return;
     }
@@ -209,16 +237,16 @@ export default function CoachScreen({ navigation }) {
       setGoalPlan(res.data);
       setAppliedCapsMap({});
     } catch (err) {
-      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), formatApiError(err, err.message));
     } finally {
       setGoalLoading(false);
     }
   };
 
   const handleSaveGoal = async () => {
-    const numAmt = Number(goalAmount);
+    const numAmt = parseVndInput(goalAmount);
     const numMonths = parseInt(goalMonths, 10);
-    if (!goalName.trim() || !numAmt || numAmt <= 0 || !numMonths || numMonths < 1) return;
+    if (!goalName.trim() || !Number.isFinite(numAmt) || numAmt <= 0 || !numMonths || numMonths < 1) return;
     setGoalSaving(true);
     try {
       await api.post('/coach/goals', {
@@ -228,7 +256,7 @@ export default function CoachScreen({ navigation }) {
       });
       await loadForecastAndGoals();
     } catch (err) {
-      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), formatApiError(err, err.message));
     } finally {
       setGoalSaving(false);
     }
@@ -239,7 +267,7 @@ export default function CoachScreen({ navigation }) {
       await api.delete(`/coach/goals/${encodeURIComponent(goalId)}`);
       setSavedGoals((prev) => prev.filter((g) => g.id !== goalId));
     } catch (err) {
-      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), formatApiError(err, err.message));
     }
   };
 
@@ -257,7 +285,7 @@ export default function CoachScreen({ navigation }) {
       setGoalPlan(res.data);
       setAppliedCapsMap({});
     } catch (err) {
-      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), formatApiError(err, err.message));
     } finally {
       setGoalLoading(false);
     }
@@ -270,16 +298,16 @@ export default function CoachScreen({ navigation }) {
       setAppliedCapsMap((prev) => ({ ...prev, [cut.category]: true }));
       await loadForecastAndGoals();
     } catch (err) {
-      Alert.alert(t('common.error'), t('coach.fail_cap') + (err.response?.data?.detail || err.message));
+      Alert.alert(t('common.error'), t('coach.fail_cap') + formatApiError(err, err.message));
     } finally {
       setApplyingCutCat(null);
     }
   };
 
   const handleSimulatePurchase = async () => {
-    const numAmt = Number(simAmount);
+    const numAmt = parseVndInput(simAmount);
     const inst = parseInt(simInstallments, 10) || 1;
-    if (!simName.trim() || !numAmt || numAmt <= 0) {
+    if (!simName.trim() || !Number.isFinite(numAmt) || numAmt <= 0) {
       Alert.alert(t('common.missing_info'), t('coach.invalid_sim_input'));
       return;
     }
@@ -293,7 +321,7 @@ export default function CoachScreen({ navigation }) {
       });
       setSimResult(res.data);
     } catch (err) {
-      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), formatApiError(err, err.message));
     } finally {
       setSimLoading(false);
     }
@@ -339,7 +367,7 @@ export default function CoachScreen({ navigation }) {
         setError(t('coach.no_insights'));
       }
     } catch (err) {
-      setError(t('coach.fail_insights') + (err.response?.data?.detail || err.message));
+      setError(t('coach.fail_insights') + formatApiError(err, err.message));
     } finally {
       setLoading(false);
     }
@@ -352,7 +380,7 @@ export default function CoachScreen({ navigation }) {
       setSuggestedCaps((prev) => prev.filter((c) => c.category !== cap.category));
       await loadForecastAndGoals();
     } catch (err) {
-      Alert.alert(t('common.error'), t('coach.fail_cap') + (err.response?.data?.detail || err.message));
+      Alert.alert(t('common.error'), t('coach.fail_cap') + formatApiError(err, err.message));
     } finally {
       setHandlingCap(null);
     }
@@ -450,6 +478,13 @@ export default function CoachScreen({ navigation }) {
     { value: '12', label: language === 'vi' ? '12 tháng' : '12m' },
   ];
 
+  const isEarlyMonth = Boolean(
+    forecast &&
+    (forecast.is_early_month || (forecast.is_current_month && Number(forecast.days_elapsed) <= 3))
+  );
+  const EARLY_PLACEHOLDER = '- - -';
+  const hasPriorBaseline = Boolean(forecast?.baseline?.has_prior_history);
+
   return (
     <LinearGradient colors={COLORS.bgGradient} style={styles.container}>
       <SafeAreaView style={styles.safe} edges={['top']}>
@@ -514,8 +549,15 @@ export default function CoachScreen({ navigation }) {
                   <View style={styles.kpiGrid}>
                     <View style={styles.kpiTile}>
                       <Text style={styles.kpiLabel}>{t('coach.kpi_burn_rate')}</Text>
-                      <Text style={styles.kpiVal}>
-                        {formatShortVND(forecast.daily_burn_rate)}/{t('coach.day_short')}
+                      <Text
+                        style={[
+                          styles.kpiVal,
+                          isEarlyMonth && { color: COLORS.textMuted },
+                        ]}
+                      >
+                        {isEarlyMonth
+                          ? EARLY_PLACEHOLDER
+                          : `${formatShortVND(forecast.daily_burn_rate)}/${t('coach.day_short')}`}
                       </Text>
                       <Text style={styles.kpiMeta}>
                         {t('coach.kpi_spent_so_far')}: {formatShortVND(forecast.current_expense)}
@@ -524,13 +566,22 @@ export default function CoachScreen({ navigation }) {
 
                     <View style={styles.kpiTile}>
                       <Text style={styles.kpiLabel}>{t('coach.kpi_projected_expense')}</Text>
-                      <Text style={[styles.kpiVal, { color: COLORS.error }]}>
-                        {formatShortVND(forecast.projected_expense)}
+                      <Text
+                        style={[
+                          styles.kpiVal,
+                          { color: isEarlyMonth ? COLORS.textMuted : COLORS.error },
+                        ]}
+                      >
+                        {isEarlyMonth
+                          ? EARLY_PLACEHOLDER
+                          : formatShortVND(forecast.projected_expense)}
                       </Text>
                       <Text style={styles.kpiMeta}>
-                        {forecast.mom_change_pct !== null && forecast.mom_change_pct !== undefined
-                          ? `${forecast.mom_change_pct > 0 ? '+' : ''}${forecast.mom_change_pct}% ${t('coach.vs_last_month')}`
-                          : `${t('coach.prev_month')}: ${formatShortVND(forecast.prev_month_expense)}`}
+                        {isEarlyMonth
+                          ? `${t('coach.prev_month')}: ${formatShortVND(forecast.prev_month_expense)}`
+                          : forecast.mom_change_pct !== null && forecast.mom_change_pct !== undefined
+                            ? `${forecast.mom_change_pct > 0 ? '+' : ''}${forecast.mom_change_pct}% ${t('coach.vs_last_month')}`
+                            : `${t('coach.prev_month')}: ${formatShortVND(forecast.prev_month_expense)}`}
                       </Text>
                     </View>
 
@@ -539,14 +590,24 @@ export default function CoachScreen({ navigation }) {
                       <Text
                         style={[
                           styles.kpiVal,
-                          { color: forecast.projected_net >= 0 ? COLORS.success : COLORS.error },
+                          {
+                            color: isEarlyMonth
+                              ? COLORS.textMuted
+                              : forecast.projected_net >= 0
+                                ? COLORS.success
+                                : COLORS.error,
+                          },
                         ]}
                       >
-                        {forecast.projected_net >= 0 ? '+' : ''}
-                        {formatShortVND(forecast.projected_net)}
+                        {isEarlyMonth
+                          ? EARLY_PLACEHOLDER
+                          : `${forecast.projected_net >= 0 ? '+' : ''}${formatShortVND(forecast.projected_net)}`}
                       </Text>
                       <Text style={styles.kpiMeta}>
                         {t('coach.income_month')}: {formatShortVND(forecast.current_income)}
+                        {!isEarlyMonth && forecast.income_estimated
+                          ? (language === 'vi' ? ' (dự báo TB 3 tháng)' : ' (est. 3-mo avg)')
+                          : ''}
                       </Text>
                     </View>
 
@@ -557,12 +618,17 @@ export default function CoachScreen({ navigation }) {
                           styles.kpiVal,
                           {
                             color:
-                              (forecast.baseline?.avg_net || 0) >= 0 ? COLORS.primary : COLORS.error,
+                              isEarlyMonth && !hasPriorBaseline
+                                ? COLORS.textMuted
+                                : (forecast.baseline?.avg_net || 0) >= 0
+                                  ? COLORS.primary
+                                  : COLORS.error,
                           },
                         ]}
                       >
-                        {(forecast.baseline?.avg_net || 0) >= 0 ? '+' : ''}
-                        {formatShortVND(forecast.baseline?.avg_net || 0)}
+                        {isEarlyMonth && !hasPriorBaseline
+                          ? EARLY_PLACEHOLDER
+                          : `${(forecast.baseline?.avg_net || 0) >= 0 ? '+' : ''}${formatShortVND(forecast.baseline?.avg_net || 0)}`}
                       </Text>
                       <Text style={styles.kpiMeta}>
                         {t('coach.days_remaining').replace('{days}', String(forecast.days_remaining))}
@@ -593,15 +659,19 @@ export default function CoachScreen({ navigation }) {
                               </View>
                               <Text style={styles.itemSub}>
                                 {t('coach.spent_label')}: {formatShortVND(item.spent)} ({item.pct}%) ·{' '}
-                                {t('coach.projected_label')}: {formatShortVND(item.projected_spend)} ·{' '}
+                                {t('coach.projected_label')}:{' '}
+                                {isEarlyMonth ? EARLY_PLACEHOLDER : formatShortVND(item.projected_spend)} ·{' '}
                                 {t('coach.cap_label')}: {formatShortVND(item.cap)}
+                                {forecast.is_current_month && forecast.days_remaining > 0 && item.remaining > 0
+                                  ? ` · ${t('coach.safe_daily')}: ${formatShortVND(item.safe_daily_allowance)}/${t('coach.day_short')}`
+                                  : ''}
                               </Text>
                               <View style={styles.progressTrack}>
                                 <View
                                   style={[
                                     styles.progressProjected,
                                     {
-                                      width: `${Math.min(100, item.projected_pct)}%`,
+                                      width: `${isEarlyMonth ? 0 : Math.min(100, item.projected_pct)}%`,
                                       backgroundColor: stColor.color,
                                     },
                                   ]}
@@ -616,6 +686,23 @@ export default function CoachScreen({ navigation }) {
                                   ]}
                                 />
                               </View>
+                              {(item.status === 'exceeded' || item.status === 'at_risk' || item.status === 'warning') && (
+                                <View style={styles.askAiBtnRow}>
+                                  <TouchableOpacity
+                                    style={styles.askAiBtn}
+                                    onPress={() =>
+                                      askAiDeeper(
+                                        language === 'vi'
+                                          ? `Tại sao tháng này tiền ${getCategoryName(item.category)} (${item.category}) tăng mạnh và có nguy cơ vượt hạn mức ${formatCurrency(item.cap)} so với tháng trước?`
+                                          : `Why is my ${item.category} spending surging and at risk of exceeding my ${formatCurrency(item.cap)} cap compared to last month?`
+                                      )
+                                    }
+                                  >
+                                    <Ionicons name="sparkles" size={12} color={COLORS.primaryDark} />
+                                    <Text style={styles.askAiBtnText}>{t('coach.ask_ai_deep')}</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              )}
                             </View>
                           );
                         })}
@@ -956,10 +1043,14 @@ export default function CoachScreen({ navigation }) {
                         <View style={styles.noticeBar}>
                           <Ionicons name="time-outline" size={16} color={COLORS.primary} />
                           <Text style={styles.noticeText}>
-                            {t('coach.goal_stretch_hint').replace(
-                              '{months}',
-                              String(goalPlan.recommended_months)
-                            )}
+                            {goalPlan.recommended_months != null && !goalPlan.requires_income_increase
+                              ? t('coach.goal_stretch_hint').replace(
+                                  '{months}',
+                                  String(goalPlan.recommended_months)
+                                )
+                              : (language === 'vi'
+                                  ? 'Ngay cả khi cắt giảm tối đa, ngân sách vẫn chưa đủ thặng dư dương. Cần tăng thu nhập hoặc giảm thêm chi phí cố định.'
+                                  : 'Even with maximum discretionary cuts, cashflow remains negative. Increase income or reduce fixed expenses.')}
                           </Text>
                         </View>
                       )}

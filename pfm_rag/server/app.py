@@ -45,8 +45,8 @@ except ImportError:
 
 
 class SyncRequest(BaseModel):
-    user_id: str = Field(min_length=1)
-    transactions: List[Transaction]
+    user_id: str = Field(min_length=1, max_length=128)
+    transactions: List[Transaction] = Field(..., max_length=2000)
 
 
 class SyncResponse(BaseModel):
@@ -55,27 +55,27 @@ class SyncResponse(BaseModel):
 
 
 class CSVImportRequest(BaseModel):
-    user_id: str = Field(min_length=1)
-    csv_content: str = Field(min_length=1)
-    default_wallet: str = "Tài khoản ngân hàng"
+    user_id: str = Field(min_length=1, max_length=128)
+    csv_content: str = Field(min_length=1, max_length=5_000_000)
+    default_wallet: str = Field(default="Tài khoản ngân hàng", max_length=128)
 
 
 class ChatMessage(BaseModel):
-    role: str
-    content: str
+    role: str = Field(max_length=32)
+    content: str = Field(max_length=4000)
 
 
 class ChatRequest(BaseModel):
-    user_id: str = Field(min_length=1)
-    question: str
-    history: Optional[List[ChatMessage]] = None
+    user_id: str = Field(min_length=1, max_length=128)
+    question: str = Field(min_length=1, max_length=4000)
+    history: Optional[List[ChatMessage]] = Field(default=None, max_length=50)
 
 
 class CategoryCorrectionRequest(BaseModel):
-    user_id: str = Field(min_length=1)
-    transaction_id: str = Field(min_length=1)
-    new_category: str = Field(min_length=1)
-    old_category: Optional[str] = None
+    user_id: str = Field(min_length=1, max_length=128)
+    transaction_id: str = Field(min_length=1, max_length=128)
+    new_category: str = Field(min_length=1, max_length=64)
+    old_category: Optional[str] = Field(default=None, max_length=64)
 
 
 def _build_default_engine() -> BudgetRAGEngine:
@@ -91,7 +91,8 @@ def _build_default_engine() -> BudgetRAGEngine:
 
     db_adapter: DatabaseAdapter
     if pg_dsn:
-        db_adapter = PostgreSQLDatabaseAdapter(dsn=pg_dsn)
+        pg_table = os.getenv("PFM_RAG_PG_TABLE", "pfm_rag_transactions")
+        db_adapter = PostgreSQLDatabaseAdapter(dsn=pg_dsn, table_name=pg_table)
     else:
         db_adapter = SQLiteDatabaseAdapter(db_path=db_path)
 
@@ -142,8 +143,10 @@ def create_app(
     engine: Optional[BudgetRAGEngine] = None,
     api_key: Optional[str] = None,
     cors_origins: Optional[List[str]] = None,
+    jwt_secret: Optional[str] = None,
 ) -> FastAPI:
     engine_lock = threading.Lock()
+    ops_lock = threading.RLock()
     state: Dict[str, Optional[BudgetRAGEngine]] = {"engine": engine}
 
     def get_engine() -> BudgetRAGEngine:
@@ -161,6 +164,13 @@ def create_app(
         yield
 
     expected_api_key = api_key if api_key is not None else os.getenv("PFM_RAG_API_KEY", "").strip()
+    resolved_jwt_secret = (
+        jwt_secret
+        if jwt_secret is not None
+        else (os.getenv("PFM_RAG_JWT_SECRET") or os.getenv("JWT_SECRET") or "").strip()
+    )
+    resolved_jwt_alg = (os.getenv("PFM_RAG_JWT_ALGORITHM") or os.getenv("JWT_ALGORITHM") or "HS256").strip()
+    require_jwt_only = (os.getenv("PFM_RAG_AUTH_MODE") or "").strip().lower() == "jwt"
     allowed_origins = _parse_cors_origins(cors_origins)
     allow_credentials = "*" not in allowed_origins
 
@@ -179,74 +189,94 @@ def create_app(
         allow_headers=["*"],
     )
 
+    def _decode_jwt_sub(token: str) -> str:
+        if not resolved_jwt_secret:
+            raise HTTPException(status_code=401, detail="Invalid or missing credentials.")
+        try:
+            import jwt as pyjwt
+
+            claims = pyjwt.decode(token, resolved_jwt_secret, algorithms=[resolved_jwt_alg])
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail="Invalid or expired JWT token.") from exc
+        sub = str(claims.get("sub") or "").strip()
+        if not sub:
+            raise HTTPException(status_code=401, detail="JWT token missing subject (sub) claim.")
+        return sub
+
     def verify_api_key(
         x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
         authorization: Optional[str] = Header(default=None),
-    ) -> None:
-        if not expected_api_key:
+    ) -> Optional[str]:
+        """Authenticate caller via per-user JWT (returns bound user_id) or trusted service API key (returns None)."""
+        bearer_token: Optional[str] = None
+        if authorization and authorization.lower().startswith("bearer "):
+            bearer_token = authorization[7:].strip()
+
+        if require_jwt_only:
+            if not bearer_token:
+                raise HTTPException(status_code=401, detail="Missing Bearer JWT token.")
+            return _decode_jwt_sub(bearer_token)
+
+        if not expected_api_key and not resolved_jwt_secret:
             allow_unauth = os.getenv("PFM_RAG_ALLOW_UNAUTHENTICATED", "").strip().lower() in (
                 "1",
                 "true",
                 "yes",
             )
             if allow_unauth:
-                return
+                return None
             raise HTTPException(
                 status_code=503,
                 detail=(
-                    "PFM_RAG_API_KEY is not configured. "
-                    "Set PFM_RAG_API_KEY or PFM_RAG_ALLOW_UNAUTHENTICATED=true for local development."
+                    "PFM_RAG_API_KEY / PFM_RAG_JWT_SECRET is not configured. "
+                    "Set PFM_RAG_JWT_SECRET (recommended), PFM_RAG_API_KEY, or "
+                    "PFM_RAG_ALLOW_UNAUTHENTICATED=true for local development."
                 ),
             )
-        candidate = x_api_key
-        if not candidate and authorization and authorization.lower().startswith("bearer "):
-            candidate = authorization[7:].strip()
-        if not candidate or not hmac.compare_digest(candidate, expected_api_key):
-            raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+        # Trusted service-to-service API key (header or Bearer matching expected_api_key)
+        candidate_key = x_api_key or bearer_token
+        if expected_api_key and candidate_key and hmac.compare_digest(candidate_key, expected_api_key):
+            # If caller also provided a distinct Bearer JWT alongside X-API-Key, bind to that JWT subject.
+            if x_api_key and bearer_token and not hmac.compare_digest(bearer_token, expected_api_key):
+                return _decode_jwt_sub(bearer_token)
+            return None
+
+        # Per-user JWT authentication (prevents cross-tenant IDOR)
+        if bearer_token and resolved_jwt_secret and bearer_token.count(".") == 2:
+            return _decode_jwt_sub(bearer_token)
+
+        raise HTTPException(status_code=401, detail="Invalid or missing API key or JWT token.")
+
+    def _enforce_user_scope(auth_user_id: Optional[str], requested_user_id: str) -> None:
+        if auth_user_id is not None and not hmac.compare_digest(auth_user_id, requested_user_id):
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: authenticated subject does not match requested user_id.",
+            )
 
     @application.get("/api/health")
     def health_check() -> Dict[str, object]:
-        rag_engine = get_engine()
-        if isinstance(rag_engine.embedding_provider, SentenceTransformerEmbeddingProvider):
-            emb_mode = "local"
-        elif rag_engine.is_using_mock_embeddings:
-            emb_mode = "mock"
-        else:
-            emb_mode = "live"
-
-        db_backend = (
-            "postgresql"
-            if isinstance(rag_engine.db, PostgreSQLDatabaseAdapter)
-            else "sqlite"
-        )
+        get_engine()
         return {
             "status": "ok",
             "service": "BudgetBot PFM RAG",
-            "db_backend": db_backend,
-            "llm_mode": "mock" if rag_engine.is_using_mock_llm else "live",
-            "llm_framework": (
-                "langchain"
-                if isinstance(rag_engine.llm, LangChainLLMProvider)
-                else ("mock" if rag_engine.is_using_mock_llm else "openai_sdk")
-            ),
-            "llm_provider": getattr(
-                rag_engine.llm,
-                "provider_name",
-                "mock" if rag_engine.is_using_mock_llm else "openai",
-            ),
-            "embedding_mode": emb_mode,
-            "auth_enabled": bool(expected_api_key),
+            "auth_enabled": bool(expected_api_key or resolved_jwt_secret),
         }
 
     @application.post(
         "/api/transactions/sync",
         response_model=SyncResponse,
-        dependencies=[Depends(verify_api_key)],
     )
-    def sync_transactions(payload: SyncRequest) -> SyncResponse:
+    def sync_transactions(
+        payload: SyncRequest,
+        auth_user_id: Optional[str] = Depends(verify_api_key),
+    ) -> SyncResponse:
+        _enforce_user_scope(auth_user_id, payload.user_id)
         rag_engine = get_engine()
         try:
-            count = rag_engine.sync_transactions(payload.user_id, payload.transactions)
+            with ops_lock:
+                count = rag_engine.sync_transactions(payload.user_id, payload.transactions)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ProviderError as exc:
@@ -260,9 +290,12 @@ def create_app(
     @application.post(
         "/api/transactions/import-csv",
         response_model=SyncResponse,
-        dependencies=[Depends(verify_api_key)],
     )
-    def import_csv(payload: CSVImportRequest) -> SyncResponse:
+    def import_csv(
+        payload: CSVImportRequest,
+        auth_user_id: Optional[str] = Depends(verify_api_key),
+    ) -> SyncResponse:
+        _enforce_user_scope(auth_user_id, payload.user_id)
         rag_engine = get_engine()
         transactions = BankCSVImporter.parse_csv(
             payload.csv_content,
@@ -272,7 +305,8 @@ def create_app(
         if not transactions:
             raise HTTPException(status_code=400, detail="No valid transactions found in CSV.")
         try:
-            count = rag_engine.sync_transactions(payload.user_id, transactions)
+            with ops_lock:
+                count = rag_engine.sync_transactions(payload.user_id, transactions)
         except ProviderError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -283,14 +317,19 @@ def create_app(
 
     @application.delete(
         "/api/transactions/{transaction_id}",
-        dependencies=[Depends(verify_api_key)],
     )
     def delete_transaction(
         transaction_id: str,
-        user_id: str = Query(..., min_length=1),
+        user_id: str = Query(..., min_length=1, max_length=128),
+        auth_user_id: Optional[str] = Depends(verify_api_key),
     ) -> Dict[str, str]:
+        _enforce_user_scope(auth_user_id, user_id)
         rag_engine = get_engine()
-        deleted = rag_engine.delete_transaction(user_id=user_id, transaction_id=transaction_id)
+        try:
+            with ops_lock:
+                deleted = rag_engine.delete_transaction(user_id=user_id, transaction_id=transaction_id)
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         if not deleted:
             raise HTTPException(status_code=404, detail="Transaction not found.")
         return {
@@ -301,9 +340,12 @@ def create_app(
     @application.post(
         "/api/chat",
         response_model=BudgetResponse,
-        dependencies=[Depends(verify_api_key)],
     )
-    def chat_with_budget(payload: ChatRequest) -> BudgetResponse:
+    def chat_with_budget(
+        payload: ChatRequest,
+        auth_user_id: Optional[str] = Depends(verify_api_key),
+    ) -> BudgetResponse:
+        _enforce_user_scope(auth_user_id, payload.user_id)
         if not payload.question.strip():
             raise HTTPException(status_code=400, detail="Question cannot be empty.")
         rag_engine = get_engine()
@@ -316,12 +358,13 @@ def create_app(
     @application.get(
         "/api/anomalies",
         response_model=List[AnomalyReport],
-        dependencies=[Depends(verify_api_key)],
     )
     def get_anomalies(
-        user_id: str = Query(..., min_length=1),
+        user_id: str = Query(..., min_length=1, max_length=128),
         period: Optional[str] = None,
+        auth_user_id: Optional[str] = Depends(verify_api_key),
     ) -> List[AnomalyReport]:
+        _enforce_user_scope(auth_user_id, user_id)
         rag_engine = get_engine()
         try:
             return rag_engine.detect_anomalies(user_id, period)
@@ -330,17 +373,21 @@ def create_app(
 
     @application.post(
         "/api/category-correction",
-        dependencies=[Depends(verify_api_key)],
     )
-    def correct_category(payload: CategoryCorrectionRequest) -> Dict[str, str]:
+    def correct_category(
+        payload: CategoryCorrectionRequest,
+        auth_user_id: Optional[str] = Depends(verify_api_key),
+    ) -> Dict[str, str]:
+        _enforce_user_scope(auth_user_id, payload.user_id)
         rag_engine = get_engine()
         try:
-            updated = rag_engine.handle_category_correction(
-                user_id=payload.user_id,
-                transaction_id=payload.transaction_id,
-                new_category=payload.new_category,
-                old_category=payload.old_category,
-            )
+            with ops_lock:
+                updated = rag_engine.handle_category_correction(
+                    user_id=payload.user_id,
+                    transaction_id=payload.transaction_id,
+                    new_category=payload.new_category,
+                    old_category=payload.old_category,
+                )
         except ProviderError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 

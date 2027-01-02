@@ -224,7 +224,11 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
             for start in range(0, len(texts), step):
                 batch = texts[start : start + step]
                 res = self.client.embeddings.create(input=batch, model=target_model)
-                embeddings.extend(item.embedding for item in res.data)
+                ordered_data = sorted(
+                    enumerate(res.data),
+                    key=lambda pair: getattr(pair[1], "index", pair[0]) if getattr(pair[1], "index", None) is not None else pair[0],
+                )
+                embeddings.extend(item.embedding for _, item in ordered_data)
             return embeddings
         except Exception as exc:
             logger.exception(
@@ -896,7 +900,8 @@ class LangChainLLMProvider(LLMProvider):
             "api_key": self.api_key,
             "temperature": self.temperature,
             "timeout": self.timeout,
-            "max_retries": self.max_retries,
+            # Retries are orchestrated centrally in _invoke_with_resilience to prevent N*N retry storms
+            "max_retries": 0,
         }
         if self.max_tokens is not None:
             kwargs["max_tokens"] = self.max_tokens
@@ -928,22 +933,24 @@ class LangChainLLMProvider(LLMProvider):
     def _ensure_model_ready(self) -> None:
         if not self._auto_model:
             return
+        import time as _time
+
+        now_mono = _time.monotonic()
         with self._lock:
+            cached_ts = getattr(self, "_auto_model_checked_at", 0.0)
+            if (
+                self._raw_chain_with_system is not None
+                and self.active_model
+                and (now_mono - cached_ts) < 60.0
+            ):
+                return
             resolved = self._discover_active_model()
+            self._auto_model_checked_at = now_mono
             if self._raw_chain_with_system is None or resolved != self.active_model:
                 chat_model = self._build_openai_chat_model(resolved)
                 self.chat_model = chat_model
                 self.active_model = resolved
                 self._build_chains(chat_model)
-
-    def _select_chain(self, prompt: str, system_prompt: Optional[str]) -> Tuple[Any, Dict[str, str]]:
-        self._ensure_model_ready()
-        if system_prompt:
-            return self._chain_with_system, {
-                "system_prompt": system_prompt,
-                "user_prompt": prompt,
-            }
-        return self._chain_user_only, {"user_prompt": prompt}
 
     def _select_raw_chain(self, prompt: str, system_prompt: Optional[str]) -> Tuple[Any, Dict[str, str]]:
         self._ensure_model_ready()
@@ -988,22 +995,18 @@ class LangChainLLMProvider(LLMProvider):
             raise ValueError(f"Expected JSON object, got {type(parsed).__name__}")
         return parsed
 
-    def _next_fallback_model(self, failed_model: str) -> Optional[str]:
-        if not self.fallback_models or self.provider_name not in ("openai", "openai_compatible", "gemini"):
-            return None
-        for candidate in self.fallback_models:
-            if candidate and candidate != failed_model:
-                return candidate
-        return None
-
     def _switch_to_model(self, new_model: str) -> None:
+        import time as _time
+
         with self._lock:
             if self.provider_name == "gemini":
                 self.chat_model = self._build_gemini_chat_model(new_model)
             else:
                 self.chat_model = self._build_openai_chat_model(new_model)
             self.active_model = new_model
-            self._auto_model = False
+            # Hold fallback for TTL window without permanently disabling auto-discovery
+            if self._auto_model:
+                self._auto_model_checked_at = _time.monotonic()
             self._build_chains(self.chat_model)
 
     def _invoke_with_resilience(

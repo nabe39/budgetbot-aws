@@ -79,7 +79,11 @@ class VectorStoreAdapter(ABC):
         return None
 
     def update_transaction_chunk_category(
-        self, user_id: str, transaction_id: str, new_category: str
+        self,
+        user_id: str,
+        transaction_id: str,
+        new_category: str,
+        new_document: Optional[str] = None,
     ) -> None:
         return None
 
@@ -111,8 +115,10 @@ class ChromaVectorAdapter(VectorStoreAdapter):
         embedding_provider: EmbeddingProvider,
         collection_name: str = "pfm_aggregated_chunks",
         persist_directory: Optional[str] = None,
+        on_reset: Optional[Any] = None,
     ):
         self.embedding_provider = embedding_provider
+        self._on_reset = on_reset
         self.collection_name = collection_name
         if persist_directory:
             Path(persist_directory).expanduser().resolve().mkdir(parents=True, exist_ok=True)
@@ -145,6 +151,11 @@ class ChromaVectorAdapter(VectorStoreAdapter):
             name=self.tx_collection_name,
             metadata={"hnsw:space": "cosine"},
         )
+        if callable(self._on_reset):
+            try:
+                self._on_reset()
+            except Exception as exc:
+                logger.debug("on_reset callback failed: %s", exc)
 
     def upsert_chunks(self, user_id: str, chunks: List[AggregatedChunk]) -> None:
         if not chunks:
@@ -503,19 +514,40 @@ class ChromaVectorAdapter(VectorStoreAdapter):
                 raise
 
     def update_transaction_chunk_category(
-        self, user_id: str, transaction_id: str, new_category: str
+        self,
+        user_id: str,
+        transaction_id: str,
+        new_category: str,
+        new_document: Optional[str] = None,
+        is_income: Optional[bool] = None,
     ) -> None:
-        """Updates only the metadata category of an existing transaction chunk without re-embedding."""
+        """Updates metadata category/is_income and re-embeds document text when provided."""
         if self.tx_collection.count() == 0:
             return
         cid = f"{user_id}:tx:{transaction_id}"
         try:
-            existing = self.tx_collection.get(ids=[cid], where={"user_id": user_id}, include=["metadatas"])
+            existing = self.tx_collection.get(
+                ids=[cid],
+                where={"user_id": user_id},
+                include=["metadatas", "embeddings"],
+            )
             if not existing or not existing.get("ids"):
                 return
             meta = dict((existing.get("metadatas") or [{}])[0] or {})
             meta["category"] = new_category or "none"
-            self.tx_collection.update(ids=[cid], metadatas=[meta])
+            if is_income is not None:
+                meta["is_income"] = bool(is_income)
+            update_kwargs: Dict[str, Any] = {"ids": [cid], "metadatas": [meta]}
+            if new_document is not None:
+                update_kwargs["documents"] = [new_document]
+                try:
+                    new_emb = self.embedding_provider.embed_text(new_document)
+                    update_kwargs["embeddings"] = [new_emb]
+                except Exception:
+                    raw_embs = existing.get("embeddings")
+                    if raw_embs is not None and len(raw_embs) > 0:
+                        update_kwargs["embeddings"] = raw_embs
+            self.tx_collection.update(**update_kwargs)
         except Exception as exc:
             logger.debug("Non-fatal tx chunk metadata update failed for %s: %s", cid, exc)
 

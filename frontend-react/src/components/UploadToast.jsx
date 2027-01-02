@@ -5,15 +5,19 @@ import { useLanguage } from '../context/LanguageContext';
 import './UploadToast.css';
 
 function UploadToast() {
-  const { toasts, removeToast, activeJobCount, batchProgress, setReviewTransactions } = useUpload();
+  const { jobs, toasts, removeToast, activeJobCount, batchProgress, setReviewTransactions } = useUpload();
   const { t } = useLanguage();
   const navigate = useNavigate();
 
   const handleToastClick = (toast) => {
     removeToast(toast.id);
     if (toast.type === 'success') {
-      if (toast.needsReview && toast.needsReview.length > 0) {
-        const txnsWithJobId = toast.needsReview.map(t => ({ ...t, jobId: toast.jobId }));
+      const isAlreadySaved = toast.jobId && jobs?.[toast.jobId]?.reviewed;
+      if (!isAlreadySaved && toast.needsReview && toast.needsReview.length > 0) {
+        const txnsWithJobId = toast.needsReview.map(t => {
+          const { previewUrl, ...safeItem } = t;
+          return { ...safeItem, jobId: toast.jobId };
+        });
         setReviewTransactions(prev => {
           const filtered = prev.filter(t => t.jobId !== toast.jobId);
           return [...filtered, ...txnsWithJobId];

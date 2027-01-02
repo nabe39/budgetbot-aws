@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   ActionSheetIOS,
   ActivityIndicator,
@@ -65,10 +66,23 @@ export default function OverviewScreen({ navigation }) {
     return new Set(summaryData.monthly_trends.map((item) => item.month));
   }, [summaryData]);
 
+  // Build chart trends:
+  // - All-time mode with multi-year data: show chronological active months (up to last 12) so prior years aren't hidden.
+  // - Month/year mode (or single-year all-time): show all 12 months (01..12) of the target calendar year.
   const last12MonthsTrends = useMemo(() => {
     const trends = summaryData?.monthly_trends || [];
-    const trendMap = new Map(trends.map((item) => [item.month, item]));
+    if (!month && trends.length > 0) {
+      const years = new Set(
+        trends.map((item) => String(item.month || '').slice(0, 4)).filter(Boolean)
+      );
+      if (years.size > 1) {
+        return [...trends]
+          .sort((a, b) => String(a.month).localeCompare(String(b.month)))
+          .slice(-12);
+      }
+    }
 
+    const trendMap = new Map(trends.map((item) => [item.month, item]));
     let targetYear = parseInt(currentMonthStr.slice(0, 4), 10);
     if (month && month.length >= 4) {
       const selectedY = parseInt(month.slice(0, 4), 10);
@@ -87,16 +101,24 @@ export default function OverviewScreen({ navigation }) {
     return result;
   }, [summaryData, currentMonthStr, month]);
 
+  const requestSeqRef = useRef(0);
+  const hasMountedRef = useRef(false);
+
   const fetchSummary = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
       const suffix = month ? `?month=${month}` : '';
       const res = await api.get(`/summary${suffix}`);
+      if (seq !== requestSeqRef.current) return;
       setSummaryData(res.data);
     } catch {
+      if (seq !== requestSeqRef.current) return;
       setSummaryData(null);
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [month]);
 
@@ -105,10 +127,20 @@ export default function OverviewScreen({ navigation }) {
     fetchSummary();
   }, [fetchSummary, refreshTrigger]);
 
+  useFocusEffect(
+    useCallback(() => {
+      if (!hasMountedRef.current) {
+        hasMountedRef.current = true;
+        return;
+      }
+      fetchSummary();
+    }, [fetchSummary])
+  );
+
   const normalizeImageAssets = (assets = []) =>
     assets.map((asset, idx) => {
       const uriParts = (asset.uri || '').split('/');
-      let name = asset.fileName || uriParts[uriParts.length - 1] || `receipt_${Date.now()}_${idx + 1}.jpg`;
+      let name = asset.fileName || asset.name || uriParts[uriParts.length - 1] || `receipt_${Date.now()}_${idx + 1}.jpg`;
       // Convert .heic/.heif filenames to .jpg since quality < 1 re-encodes to JPEG on iOS
       if (/\.(heic|heif)$/i.test(name)) {
         name = name.replace(/\.(heic|heif)$/i, '.jpg');
@@ -140,7 +172,14 @@ export default function OverviewScreen({ navigation }) {
         ],
       });
       if (result.canceled || !result.assets?.length) return;
-      await submitUploadBatch(result.assets);
+      const preparedAssets = result.assets.map((asset, idx) => {
+        const name = asset.name || asset.fileName || '';
+        const isImg =
+          (asset.mimeType && asset.mimeType.startsWith('image/')) ||
+          /\.(png|jpe?g|webp|heic|heif)$/i.test(name);
+        return isImg ? normalizeImageAssets([asset], idx)[0] : asset;
+      });
+      await submitUploadBatch(preparedAssets);
     } catch (err) {
       Alert.alert(language === 'vi' ? 'Lỗi upload' : 'Upload Error', err.message);
     }

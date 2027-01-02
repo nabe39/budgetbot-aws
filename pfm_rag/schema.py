@@ -75,7 +75,7 @@ class NormalizedQuery(BaseModel):
     transaction_type: Optional[Literal["all", "expense", "income"]] = None
     weekdays: Optional[List[int]] = None
     sort_by: Optional[Literal["date_desc", "date_asc", "amount_desc", "amount_asc"]] = None
-    group_by: Optional[Literal["category", "month", "day", "merchant"]] = None
+    group_by: Optional[Literal["category", "month", "day", "weekday", "merchant"]] = None
     planner_used: bool = False
 
 

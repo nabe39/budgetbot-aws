@@ -25,7 +25,8 @@ class AnomalyDetector:
             t
             for t in transactions
             if not t.is_income
-            and str(t.category or "").strip().lower() not in ("transfer", "chuyển khoản")
+            and not bool((t.metadata or {}).get("is_refund"))
+            and str(t.category or "").strip().lower() not in ("transfer", "chuyển khoản", "chuyen khoan")
         ]
         if not expenses:
             return []
@@ -39,20 +40,30 @@ class AnomalyDetector:
 
         for category, cat_txs in cat_map.items():
             if len(cat_txs) < self.min_category_samples:
-                # If small sample size, flag if single transaction represents > 50% of category total
-                tot = sum(t.amount for t in cat_txs)
+                # Single transaction in a category (e.g. monthly rent) is not an intra-category outlier.
+                if len(cat_txs) < 2:
+                    continue
+                # For 2-transaction categories, flag only when strictly dominant (>= 75% share, i.e. >= 3x the other).
+                amounts_pair = [t.amount for t in cat_txs]
+                tot = sum(amounts_pair)
+                if tot <= 0:
+                    continue
+                pair_mean = tot / 2.0
+                pair_std = math.sqrt(sum((x - pair_mean) ** 2 for x in amounts_pair))
                 for t in cat_txs:
-                    if t.amount >= 0.5 * tot and t.amount > 500000:
+                    if t.amount >= 0.75 * tot and t.amount > 500000:
+                        peer = max(1e-6, tot - t.amount)
+                        ratio_score = round(t.amount / peer, 2)
                         anomalies.append(
                             AnomalyReport(
                                 transaction=t,
-                                category_mean=tot / len(cat_txs),
-                                category_std=0.0,
-                                z_score=2.0,
+                                category_mean=round(pair_mean, 2),
+                                category_std=round(pair_std, 2),
+                                z_score=ratio_score,
                                 message=(
                                     f"Giao dịch '{t.description or category}' ({format_currency_vn(t.amount)}) "
-                                    f"chiếm hơn 50% tổng chi tiêu danh mục {category}."
-                                )
+                                    f"chiếm hơn 75% tổng chi tiêu danh mục {category} (gấp {ratio_score:.1f}x khoản còn lại)."
+                                ),
                             )
                         )
                 continue

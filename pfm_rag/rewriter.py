@@ -139,12 +139,12 @@ class MultiTurnQueryRewriter:
         if any(p in q for p in _FOLLOWUP_ANYWHERE):
             return True
 
-        # Short utterance without explicit temporal scope and either referencing Top-N/Why or lacking entities
+        # Short utterance without explicit temporal scope and explicitly drilling down (Top-N/Why/pronoun/drilldown)
         word_count = len(q.split())
         if word_count <= 9 and not current_norm.has_explicit_temporal_scope:
             if current_norm.top_n is not None or current_norm.is_why_query:
                 return True
-            if not current_norm.target_categories and not current_norm.search_keywords:
+            if cls._has_ambiguous_pronoun(question) or cls._is_drilldown(question, current_norm):
                 return True
 
         return False
@@ -278,10 +278,18 @@ class MultiTurnQueryRewriter:
         if carried_scopes is None and prior_norms[-1].temporal_scopes:
             carried_scopes = list(prior_norms[-1].temporal_scopes)
 
-        # Find most recent entity context (keywords, concepts, categories)
+        # Find most recent entity context (keywords, concepts, categories, exclusions, or type filters)
         latest_entity_turn: Optional[NormalizedQuery] = None
         for pn in reversed(prior_norms):
-            if pn.search_keywords or pn.semantic_concepts or pn.target_categories:
+            if (
+                pn.search_keywords
+                or pn.semantic_concepts
+                or pn.target_categories
+                or pn.excluded_categories
+                or pn.excluded_keywords
+                or pn.weekdays
+                or pn.transaction_type is not None
+            ):
                 latest_entity_turn = pn
                 break
 
@@ -349,6 +357,15 @@ class MultiTurnQueryRewriter:
                 current.max_amount = latest_entity_turn.max_amount
             if current.day_type is None and latest_entity_turn.day_type is not None:
                 current.day_type = latest_entity_turn.day_type
+            if not current.excluded_categories and latest_entity_turn.excluded_categories:
+                current.excluded_categories = list(latest_entity_turn.excluded_categories)
+            if not current.excluded_keywords and latest_entity_turn.excluded_keywords:
+                current.excluded_keywords = list(latest_entity_turn.excluded_keywords)
+            if not current.weekdays and latest_entity_turn.weekdays:
+                current.weekdays = list(latest_entity_turn.weekdays)
+            if current.transaction_type is None and latest_entity_turn.transaction_type is not None:
+                current.transaction_type = latest_entity_turn.transaction_type
+                current.include_all_types = latest_entity_turn.include_all_types
 
         if carried_parts and not (preserve_rewritten and current.rewritten_query):
             current.rewritten_query = f"{question.strip()} [{' | '.join(carried_parts)}]"

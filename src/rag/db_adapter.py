@@ -6,7 +6,7 @@ from datetime import date, datetime
 import threading
 from typing import Any, Dict, List, Optional
 
-from pfm_rag.time_utils import now_local_naive
+from pfm_rag.time_utils import get_app_timezone, now_local_naive
 from pfm_rag.adapters.db import (
     DatabaseAdapter,
     aggregate_transactions_metrics,
@@ -17,6 +17,16 @@ from src.adapters.ai import CATEGORIES
 from src.adapters.userstore import PostgresUserStore, SQLiteUserStore
 
 CATEGORY_CANONICAL: Dict[str, str] = {c.lower(): c for c in CATEGORIES}
+_PURE_EXPENSE_CATEGORIES = {
+    "Food",
+    "Transport",
+    "Shopping",
+    "Utilities",
+    "Entertainment",
+    "Health",
+    "Subscriptions",
+}
+_NON_OTHER_CANONICAL_LOWER = tuple(c.lower() for c in CATEGORIES if c != "Other")
 
 
 def canonicalize_category(raw: Optional[str]) -> str:
@@ -26,24 +36,43 @@ def canonicalize_category(raw: Optional[str]) -> str:
 
 
 def parse_txn_date(raw: Any) -> datetime:
-    """Converts SQLite TEXT, PostgreSQL DATE, or ISO string into a naive midnight datetime."""
+    """Converts SQLite TEXT, PostgreSQL DATE, or ISO/VN string into a naive local datetime."""
+    app_tz = get_app_timezone()
     if isinstance(raw, datetime):
-        return raw.replace(tzinfo=None)
+        if raw.tzinfo is not None:
+            return raw.astimezone(app_tz).replace(tzinfo=None)
+        return raw
     if isinstance(raw, date):
         return datetime(raw.year, raw.month, raw.day)
     text = str(raw or "").strip()
-    if len(text) >= 10:
+    if text:
+        # Handle ISO-8601 timestamps with timezone offsets BEFORE truncating to 10 chars
+        if "T" in text or " " in text or text.endswith(("Z", "z")):
+            try:
+                iso_norm = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+                parsed_iso = datetime.fromisoformat(iso_norm)
+                if parsed_iso.tzinfo is not None:
+                    return parsed_iso.astimezone(app_tz).replace(tzinfo=None)
+                return parsed_iso
+            except ValueError:
+                pass
+        if len(text) >= 10:
+            try:
+                return datetime.strptime(text[:10], "%Y-%m-%d")
+            except ValueError:
+                pass
         try:
-            return datetime.strptime(text[:10], "%Y-%m-%d")
-        except ValueError:
-            pass
-    try:
-        return datetime.fromisoformat(text).replace(tzinfo=None)
-    except ValueError:
-        import logging
+            from src.adapters.statement_parser import normalize_date
 
-        logging.getLogger(__name__).warning("Invalid transaction date %r; defaulting to local now.", raw)
-        return now_local_naive()
+            norm_d = normalize_date(text)
+            if norm_d:
+                return datetime.strptime(norm_d, "%Y-%m-%d")
+        except Exception:
+            pass
+    import logging
+
+    logging.getLogger(__name__).warning("Invalid transaction date %r; defaulting to local now.", raw)
+    return now_local_naive()
 
 
 class BudgetBotDatabaseAdapter(DatabaseAdapter):
@@ -65,7 +94,8 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         except (TypeError, ValueError):
             raw_amount = 0.0
         category = canonicalize_category(row.get("category"))
-        is_income = (category == "Income") or (raw_amount > 0)
+        is_refund = (category in _PURE_EXPENSE_CATEGORIES) and (raw_amount > 0)
+        is_income = (category == "Income") or (raw_amount > 0 and not is_refund)
         tx_date = parse_txn_date(row.get("date") or row.get("txn_date"))
         return Transaction(
             id=str(row.get("id", "")),
@@ -80,6 +110,7 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
                 "confidence": row.get("confidence", "high"),
                 "engine": row.get("engine", "unknown"),
                 "signed_amount": raw_amount,
+                "is_refund": is_refund,
             },
         )
 
@@ -120,7 +151,7 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
                         },
                     )
                 else:
-                    self.userstore.add_transaction(
+                    created = self.userstore.add_transaction(
                         tx.user_id,
                         {
                             "date": date_str,
@@ -131,6 +162,8 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
                             "engine": str(tx.metadata.get("engine", "pfm_rag")),
                         },
                     )
+                    if isinstance(created, dict) and created.get("id") is not None:
+                        tx.id = str(created["id"])
 
     def get_transaction(self, user_id: str, transaction_id: str) -> Optional[Transaction]:
         with self._lock:
@@ -207,13 +240,29 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         if end_d is not None:
             sql += " AND txn_date <= %s"
             params.append(end_d.isoformat())
-        if len(target_cats) == 1:
-            sql += " AND LOWER(category) = LOWER(%s)"
-            params.append(target_cats[0])
-        elif len(target_cats) > 1:
-            placeholders = ", ".join("%s" for _ in target_cats)
-            sql += f" AND LOWER(category) IN ({placeholders})"
-            params.extend(c.lower() for c in target_cats)
+        if target_cats:
+            includes_other = any(c.lower() == "other" for c in target_cats)
+            if includes_other:
+                non_other_placeholders = ", ".join("%s" for _ in _NON_OTHER_CANONICAL_LOWER)
+                other_clause = (
+                    f"(category IS NULL OR TRIM(category) = '' OR LOWER(category) NOT IN ({non_other_placeholders}))"
+                )
+                explicit_non_other = [c.lower() for c in target_cats if c.lower() != "other"]
+                if explicit_non_other:
+                    exp_placeholders = ", ".join("%s" for _ in explicit_non_other)
+                    sql += f" AND (LOWER(category) IN ({exp_placeholders}) OR {other_clause})"
+                    params.extend(explicit_non_other)
+                    params.extend(_NON_OTHER_CANONICAL_LOWER)
+                else:
+                    sql += f" AND {other_clause}"
+                    params.extend(_NON_OTHER_CANONICAL_LOWER)
+            elif len(target_cats) == 1:
+                sql += " AND LOWER(category) = LOWER(%s)"
+                params.append(target_cats[0])
+            else:
+                placeholders = ", ".join("%s" for _ in target_cats)
+                sql += f" AND LOWER(category) IN ({placeholders})"
+                params.extend(c.lower() for c in target_cats)
         sql += " ORDER BY txn_date DESC, id DESC"
 
         def _fetch(conn: Any) -> List[Dict[str, Any]]:
@@ -255,13 +304,29 @@ class BudgetBotDatabaseAdapter(DatabaseAdapter):
         if end_d is not None:
             sql += " AND substr(txn_date, 1, 10) <= ?"
             params.append(end_d.isoformat())
-        if len(target_cats) == 1:
-            sql += " AND LOWER(category) = LOWER(?)"
-            params.append(target_cats[0])
-        elif len(target_cats) > 1:
-            placeholders = ", ".join("?" for _ in target_cats)
-            sql += f" AND LOWER(category) IN ({placeholders})"
-            params.extend(c.lower() for c in target_cats)
+        if target_cats:
+            includes_other = any(c.lower() == "other" for c in target_cats)
+            if includes_other:
+                non_other_placeholders = ", ".join("?" for _ in _NON_OTHER_CANONICAL_LOWER)
+                other_clause = (
+                    f"(category IS NULL OR TRIM(category) = '' OR LOWER(category) NOT IN ({non_other_placeholders}))"
+                )
+                explicit_non_other = [c.lower() for c in target_cats if c.lower() != "other"]
+                if explicit_non_other:
+                    exp_placeholders = ", ".join("?" for _ in explicit_non_other)
+                    sql += f" AND (LOWER(category) IN ({exp_placeholders}) OR {other_clause})"
+                    params.extend(explicit_non_other)
+                    params.extend(_NON_OTHER_CANONICAL_LOWER)
+                else:
+                    sql += f" AND {other_clause}"
+                    params.extend(_NON_OTHER_CANONICAL_LOWER)
+            elif len(target_cats) == 1:
+                sql += " AND LOWER(category) = LOWER(?)"
+                params.append(target_cats[0])
+            else:
+                placeholders = ", ".join("?" for _ in target_cats)
+                sql += f" AND LOWER(category) IN ({placeholders})"
+                params.extend(c.lower() for c in target_cats)
         sql += " ORDER BY txn_date DESC, id DESC"
 
         if hasattr(self.userstore, "_lock"):

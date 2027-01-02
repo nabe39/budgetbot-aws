@@ -1,7 +1,9 @@
-import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import api from '../api/client';
 import { useLanguage } from './LanguageContext';
+import { useAuth } from './AuthContext';
+import { formatApiError } from '../utils/format';
 
 const UploadContext = createContext(null);
 
@@ -23,11 +25,14 @@ export function useUpload() {
 
 export function UploadProvider({ children }) {
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const activeUserId = user?.user_id || null;
   const [reviewTransactions, setReviewTransactions] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [batchProgress, setBatchProgress] = useState(null); // { current, total, filename }
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const pollRefs = useRef({});
+  const activeUserIdRef = useRef(activeUserId);
 
   const triggerRefresh = useCallback(() => {
     setRefreshTrigger((p) => p + 1);
@@ -39,6 +44,27 @@ export function UploadProvider({ children }) {
       delete pollRefs.current[jobId];
     }
   }, []);
+
+  const clearAllPolling = useCallback(() => {
+    Object.values(pollRefs.current).forEach((intervalId) => clearInterval(intervalId));
+    pollRefs.current = {};
+  }, []);
+
+  useEffect(() => {
+    if (activeUserIdRef.current !== activeUserId) {
+      activeUserIdRef.current = activeUserId;
+      clearAllPolling();
+      setReviewTransactions([]);
+      setUploading(false);
+      setBatchProgress(null);
+    }
+  }, [activeUserId, clearAllPolling]);
+
+  useEffect(() => {
+    return () => {
+      clearAllPolling();
+    };
+  }, [clearAllPolling]);
 
   const handleCompletedData = useCallback(
     (jobId, data, { silent = false, previewUrl = null, sourceFilename = null } = {}) => {
@@ -76,11 +102,26 @@ export function UploadProvider({ children }) {
   const startPolling = useCallback(
     (jobId) => {
       if (pollRefs.current[jobId]) return;
+      const startedUserId = activeUserIdRef.current;
+      let consecutiveErrors = 0;
+
       const interval = setInterval(async () => {
+        if (activeUserIdRef.current !== startedUserId || !startedUserId) {
+          stopPolling(jobId);
+          return;
+        }
         try {
           const res = await api.get(`/upload/status/${encodeURIComponent(jobId)}`);
+          if (activeUserIdRef.current !== startedUserId) {
+            stopPolling(jobId);
+            return;
+          }
+          consecutiveErrors = 0;
           const data = res.data;
-          if (data.status === 'COMPLETED') {
+          if (data.status === 'NOT_FOUND') {
+            stopPolling(jobId);
+            setUploading(false);
+          } else if (data.status === 'COMPLETED') {
             stopPolling(jobId);
             setUploading(false);
             handleCompletedData(jobId, data);
@@ -90,7 +131,12 @@ export function UploadProvider({ children }) {
             Alert.alert(t('upload.process_error_title'), data.error_message || 'Upload failed');
           }
         } catch {
-          // Keep polling on transient network error
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 5) {
+            stopPolling(jobId);
+            setUploading(false);
+            Alert.alert(t('upload.error_title'), t('upload.process_error_title'));
+          }
         }
       }, 3000);
       pollRefs.current[jobId] = interval;
@@ -100,6 +146,7 @@ export function UploadProvider({ children }) {
 
   const submitUpload = useCallback(
     async (file, { silent = false } = {}) => {
+      const startedUserId = activeUserIdRef.current;
       const formData = new FormData();
       formData.append('file', {
         uri: file.uri,
@@ -113,6 +160,9 @@ export function UploadProvider({ children }) {
           headers: { 'Content-Type': 'multipart/form-data' },
           timeout: 120000,
         });
+        if (activeUserIdRef.current !== startedUserId) {
+          return { success: false, filename: file.name, error: 'Session changed' };
+        }
         const data = res.data || {};
         const { job_id, status } = data;
 
@@ -141,7 +191,10 @@ export function UploadProvider({ children }) {
         }
         return { success: true, job_id, filename: file.name, ...data };
       } catch (err) {
-        const errMsg = err.response?.data?.detail || err.message || 'Upload failed';
+        if (activeUserIdRef.current !== startedUserId) {
+          return { success: false, filename: file.name, error: 'Session changed' };
+        }
+        const errMsg = formatApiError(err, 'Upload failed');
         if (!silent) {
           setUploading(false);
           Alert.alert(t('upload.error_title'), `${file.name}: ${errMsg}`);
@@ -161,6 +214,7 @@ export function UploadProvider({ children }) {
       }
 
       const batchId = `batch_${Date.now()}`;
+      const startedUserId = activeUserIdRef.current;
       const aggregatedTxns = [];
       const failedFiles = [];
       let succeededCount = 0;
@@ -168,6 +222,9 @@ export function UploadProvider({ children }) {
       setUploading(true);
       try {
         for (let i = 0; i < files.length; i += 1) {
+          if (activeUserIdRef.current !== startedUserId) {
+            return { success: false, error: 'Session changed' };
+          }
           const file = files[i];
           setBatchProgress({
             current: i + 1,
@@ -189,8 +246,14 @@ export function UploadProvider({ children }) {
           }
         }
       } finally {
-        setBatchProgress(null);
-        setUploading(false);
+        if (activeUserIdRef.current === startedUserId) {
+          setBatchProgress(null);
+          setUploading(false);
+        }
+      }
+
+      if (activeUserIdRef.current !== startedUserId) {
+        return { success: false, error: 'Session changed' };
       }
 
       if (aggregatedTxns.length > 0) {

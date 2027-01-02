@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -15,13 +15,15 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import api from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
 import { useUpload } from '../context/UploadContext';
-import { formatCurrency } from '../utils/format';
+import { formatCurrency, formatApiError, parseVndInput } from '../utils/format';
 import GlassCard from '../components/GlassCard';
 import DatePickerModal from '../components/DatePickerModal';
 import CalendarPickerModal from '../components/CalendarPickerModal';
+import OverridesModal from '../components/OverridesModal';
 import { COLORS } from '../theme';
 
 const STANDARD_CATEGORIES = [
@@ -49,24 +51,28 @@ const normalizeForSearch = (str) =>
     .replace(/Đ/g, 'D')
     .toLowerCase();
 
-const resolveAmountByCategory = (categoryVal, directionVal, rawAmount) => {
-  const absVal = Math.abs(parseFloat(rawAmount));
+const resolveAmountByCategory = (categoryVal, directionVal, rawAmount, isRefund = false) => {
+  const absVal = Math.abs(parseVndInput(rawAmount));
   if (categoryVal === 'Income') return absVal;
   if (TWO_WAY_CATEGORIES.includes(categoryVal)) {
     return directionVal === 'in' ? absVal : -absVal;
   }
+  if (isRefund && directionVal === 'in') {
+    return absVal;
+  }
   return -absVal;
 };
 
-const getNextTypeForCategory = (categoryVal, currentType) => {
+const getNextTypeForCategory = (categoryVal, currentType, isRefund = false) => {
   if (categoryVal === 'Income') return 'in';
   if (TWO_WAY_CATEGORIES.includes(categoryVal)) return currentType || 'out';
+  if (isRefund && currentType === 'in') return 'in';
   return 'out';
 };
 
 export default function TransactionsScreen({ route }) {
   const { t, getCategoryName, getConfidenceLabel, language, toggleLanguage } = useLanguage();
-  const { refreshTrigger } = useUpload();
+  const { refreshTrigger, triggerRefresh } = useUpload();
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
 
@@ -89,6 +95,7 @@ export default function TransactionsScreen({ route }) {
   const [pageSizeOpen, setPageSizeOpen] = useState(false);
   const [filterCalOpen, setFilterCalOpen] = useState(false);
   const [formDateOpen, setFormDateOpen] = useState(false);
+  const [overridesOpen, setOverridesOpen] = useState(false);
 
   const getLocalDateString = () => {
     const d = new Date();
@@ -106,6 +113,7 @@ export default function TransactionsScreen({ route }) {
     type: 'out',
     confidence: 'high',
     originalCategory: null,
+    isRefund: false,
   });
   const [submitting, setSubmitting] = useState(false);
 
@@ -120,16 +128,23 @@ export default function TransactionsScreen({ route }) {
     return params;
   }, [periodMode, periodValue, category]);
 
+  const requestSeqRef = useRef(0);
+
   const fetchTransactions = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
       const res = await api.get('/transactions', { params: buildFilterParams() });
+      if (seq !== requestSeqRef.current) return;
       setTransactions(res.data.transactions || []);
       setCurrentPage(1);
     } catch {
+      if (seq !== requestSeqRef.current) return;
       setTransactions([]);
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [buildFilterParams]);
 
@@ -142,9 +157,15 @@ export default function TransactionsScreen({ route }) {
     } else if (pf.year) {
       setPeriodMode('year');
       setPeriodValue(pf.year);
+    } else if (pf.day) {
+      setPeriodMode('day');
+      setPeriodValue(pf.day);
+    } else {
+      setPeriodMode('all');
+      setPeriodValue('');
     }
-    if (pf.category !== undefined) setCategory(pf.category);
-    if (pf.search !== undefined) setSearchQuery(pf.search);
+    setCategory(pf.category !== undefined ? pf.category : '');
+    setSearchQuery(pf.search !== undefined ? pf.search : '');
   }, [route?.params?.prefilter]);
 
   useEffect(() => {
@@ -164,9 +185,21 @@ export default function TransactionsScreen({ route }) {
     };
   }, [refreshTrigger]);
 
+  const hasMountedRef = useRef(false);
+
   useEffect(() => {
     fetchTransactions();
   }, [fetchTransactions, refreshTrigger]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!hasMountedRef.current) {
+        hasMountedRef.current = true;
+        return;
+      }
+      fetchTransactions();
+    }, [fetchTransactions])
+  );
 
   const availableMonthsSet = useMemo(() => {
     const s = new Set(summaryMonths);
@@ -196,7 +229,8 @@ export default function TransactionsScreen({ route }) {
     let totalOut = 0;
     for (const item of filteredTransactions) {
       const amt = Number(item.amount) || 0;
-      if (amt >= 0) totalIn += amt;
+      const isIncome = String(item.category || '').trim().toLowerCase() === 'income' || amt > 0;
+      if (isIncome) totalIn += Math.abs(amt);
       else totalOut += Math.abs(amt);
     }
     return {
@@ -237,6 +271,7 @@ export default function TransactionsScreen({ route }) {
       type: 'out',
       confidence: 'high',
       originalCategory: null,
+      isRefund: false,
     });
     setFormVisible(true);
   };
@@ -244,27 +279,36 @@ export default function TransactionsScreen({ route }) {
   const openEditModal = (txn) => {
     const amt = Number(txn.amount) || 0;
     const cat = txn.category || 'Other';
+    const isRefund = cat !== 'Income' && !TWO_WAY_CATEGORIES.includes(cat) && amt > 0;
     setEditingId(txn.id);
     setFormState({
       date: txn.date || getLocalDateString(),
       description: txn.description || '',
       amount: String(Math.abs(amt)),
       category: cat,
-      type: getNextTypeForCategory(cat, amt >= 0 ? 'in' : 'out'),
+      type: getNextTypeForCategory(cat, amt >= 0 ? 'in' : 'out', isRefund),
       confidence: (txn.confidence || 'high').toLowerCase(),
       originalCategory: cat,
+      isRefund,
     });
     setFormVisible(true);
   };
 
   const handleSaveForm = async () => {
-    const num = parseFloat(formState.amount);
-    if (!formState.description.trim() || Number.isNaN(num) || num <= 0) {
+    const num = parseVndInput(formState.amount);
+    if (!formState.description.trim() || !Number.isFinite(num) || num <= 0) {
       Alert.alert(t('common.missing_info'), t('txn.invalid_input'));
       return;
     }
     const cat = formState.category || 'Food';
-    const finalAmount = resolveAmountByCategory(cat, formState.type, formState.amount);
+    const isExpenseRefund = Boolean(
+      editingId &&
+      formState.isRefund &&
+      formState.type === 'in' &&
+      cat !== 'Income' &&
+      !TWO_WAY_CATEGORIES.includes(cat)
+    );
+    const finalAmount = resolveAmountByCategory(cat, formState.type, formState.amount, isExpenseRefund);
 
     setSubmitting(true);
     try {
@@ -276,6 +320,7 @@ export default function TransactionsScreen({ route }) {
           amount: finalAmount,
           category: cat,
           confidence: categoryChanged ? 'high' : (formState.confidence || 'high'),
+          is_refund: isExpenseRefund,
           ...(categoryChanged ? { engine: 'user_confirmed' } : {}),
         });
       } else {
@@ -288,9 +333,9 @@ export default function TransactionsScreen({ route }) {
         });
       }
       setFormVisible(false);
-      fetchTransactions();
+      triggerRefresh();
     } catch (err) {
-      Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
+      Alert.alert(t('common.error'), formatApiError(err, err.message));
     } finally {
       setSubmitting(false);
     }
@@ -305,9 +350,9 @@ export default function TransactionsScreen({ route }) {
         onPress: async () => {
           try {
             await api.delete(`/transactions/${encodeURIComponent(txn.id)}`);
-            fetchTransactions();
+            triggerRefresh();
           } catch (err) {
-            Alert.alert(t('common.error'), err.response?.data?.detail || err.message);
+            Alert.alert(t('common.error'), formatApiError(err, err.message));
           }
         },
       },
@@ -387,10 +432,25 @@ export default function TransactionsScreen({ route }) {
                 </View>
                 <Text style={styles.cardSubtitle}>{t('txn.subtitle')}</Text>
               </View>
-              <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
-                <Ionicons name="add" size={16} color="#fff" />
-                <Text style={styles.addBtnText}>{t('txn.add_btn')}</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <TouchableOpacity
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 8,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: COLORS.glassBorder,
+                    backgroundColor: '#fafaf8',
+                  }}
+                  onPress={() => setOverridesOpen(true)}
+                >
+                  <Ionicons name="sparkles-outline" size={16} color={COLORS.primary} />
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
+                  <Ionicons name="add" size={16} color="#fff" />
+                  <Text style={styles.addBtnText}>{t('txn.add_btn')}</Text>
+                </TouchableOpacity>
+              </View>
             </View>
 
             {/* Filter Bar: Search + CalendarPicker (All/Day/Month/Year) + Category + PageSize */}
@@ -668,6 +728,7 @@ export default function TransactionsScreen({ route }) {
                     setFormState((s) => ({
                       ...s,
                       type: 'out',
+                      isRefund: false,
                       category: s.category === 'Income' ? 'Food' : s.category,
                     }))
                   }
@@ -687,7 +748,7 @@ export default function TransactionsScreen({ route }) {
                     setFormState((s) => ({
                       ...s,
                       type: 'in',
-                      category: TWO_WAY_CATEGORIES.includes(s.category) ? s.category : 'Income',
+                      category: (TWO_WAY_CATEGORIES.includes(s.category) || s.isRefund) ? s.category : 'Income',
                     }))
                   }
                 >
@@ -741,11 +802,15 @@ export default function TransactionsScreen({ route }) {
                         formState.category === cat && styles.catChipActive,
                       ]}
                       onPress={() =>
-                        setFormState((s) => ({
-                          ...s,
-                          category: cat,
-                          type: getNextTypeForCategory(cat, s.type),
-                        }))
+                        setFormState((s) => {
+                          const keepRefund = Boolean(s.isRefund && cat === s.originalCategory);
+                          return {
+                            ...s,
+                            category: cat,
+                            isRefund: keepRefund,
+                            type: getNextTypeForCategory(cat, s.type, keepRefund),
+                          };
+                        })
                       }
                     >
                       <Text
@@ -837,6 +902,11 @@ export default function TransactionsScreen({ route }) {
           onClose={() => setFormDateOpen(false)}
           language={language}
           showClear={false}
+        />
+
+        <OverridesModal
+          visible={overridesOpen}
+          onClose={() => setOverridesOpen(false)}
         />
       </SafeAreaView>
     </LinearGradient>

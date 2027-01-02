@@ -21,7 +21,10 @@ def hash_password(password: str) -> str:
     """Hash a plaintext password using bcrypt with salt."""
     if not password:
         raise ValueError("Password cannot be empty")
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    raw_bytes = password.encode("utf-8")
+    if len(raw_bytes) > 72:
+        raise ValueError("Password cannot exceed 72 bytes")
+    return bcrypt.hashpw(raw_bytes, bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -46,10 +49,16 @@ def register_user(full_name: str, username: str, password: str) -> dict:
     clean_full_name = full_name.strip()
     if not clean_full_name:
         raise ValueError("Full name cannot be empty")
+    if len(clean_full_name) > 255:
+        raise ValueError("Full name cannot exceed 255 characters")
     if not clean_username:
         raise ValueError("Username cannot be empty")
+    if len(clean_username) > 100:
+        raise ValueError("Username cannot exceed 100 characters")
     if not password or len(password) < 6:
         raise ValueError("Password must be at least 6 characters")
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("Password cannot exceed 72 bytes")
 
     user_id = str(uuid.uuid4())
     pw_hash = hash_password(password)
@@ -177,6 +186,8 @@ def get_current_user(request: Request) -> str:
     if not user_id:
         raise HTTPException(status_code=401, detail="Token payload missing sub claim")
     db_user = user_repository.get_user_by_id(user_id)
-    if db_user is not None and not db_user.get("is_active", True):
+    if db_user is None:
+        raise HTTPException(status_code=401, detail="User account no longer exists")
+    if not db_user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account is deactivated")
     return user_id

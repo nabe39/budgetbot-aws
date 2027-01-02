@@ -55,27 +55,63 @@ def _normalize_merchant_key(description: str) -> str:
     return " ".join(tokens[:3])
 
 
+_PURE_EXPENSE_CATEGORIES = {
+    "Food",
+    "Transport",
+    "Shopping",
+    "Utilities",
+    "Entertainment",
+    "Health",
+    "Subscriptions",
+}
+
+
 def _aggregate_month_txns(txns: list[dict]) -> dict:
-    """Split monthly transactions into income, expense total, and expense by category."""
+    """Split monthly transactions into income, expense total, transfers, and expense by category.
+
+    Positive amounts on pure expense categories are treated as refunds (offsetting that
+    category's net expense, clamped at >= 0) rather than inflating income.
+    """
     income = 0.0
     expense = 0.0
+    transfer_in = 0.0
+    transfer_out = 0.0
     by_category = defaultdict(float)
+    pure_exp_signed = defaultdict(float)
     expense_items = []
 
     for txn in txns:
-        amt = float(txn.get("amount", 0.0))
+        amt = float(txn.get("amount", 0.0) or 0.0)
         cat = _canonical_category(txn.get("category", "Other"))
-        if cat == "Income" or amt > 0:
+        if cat == "Income":
             income += abs(amt)
+        elif cat in _PURE_EXPENSE_CATEGORIES:
+            pure_exp_signed[cat] += -amt
+            if amt < 0:
+                expense_items.append({**txn, "category": cat, "abs_amount": abs(amt)})
+        elif amt > 0:
+            abs_amt = abs(amt)
+            income += abs_amt
+            if cat == "Transfer":
+                transfer_in += abs_amt
         elif amt < 0:
             abs_amt = abs(amt)
             expense += abs_amt
             by_category[cat] += abs_amt
+            if cat == "Transfer":
+                transfer_out += abs_amt
             expense_items.append({**txn, "category": cat, "abs_amount": abs_amt})
+
+    for cat, net_spend in pure_exp_signed.items():
+        if net_spend > 0:
+            by_category[cat] += net_spend
+            expense += net_spend
 
     return {
         "income": round(income, 2),
         "expense": round(expense, 2),
+        "transfer_in": round(transfer_in, 2),
+        "transfer_out": round(transfer_out, 2),
         "by_category": {k: round(v, 2) for k, v in by_category.items()},
         "expense_items": expense_items,
     }
@@ -90,12 +126,14 @@ def _compute_baseline(user_id: str, target_month: str, userstore, current_agg: d
         if txns:
             month_aggs.append(_aggregate_month_txns(txns))
 
+    has_prior_history = len(month_aggs) > 0
     if not month_aggs and (current_agg["income"] > 0 or current_agg["expense"] > 0):
         month_aggs = [current_agg]
 
     if not month_aggs:
         return {
             "months_analyzed": 0,
+            "has_prior_history": False,
             "avg_income": 0.0,
             "avg_expense": 0.0,
             "avg_net": 0.0,
@@ -114,11 +152,45 @@ def _compute_baseline(user_id: str, target_month: str, userstore, current_agg: d
     avg_by_cat = {cat: round(val / n, 2) for cat, val in cat_sums.items() if val > 0}
     return {
         "months_analyzed": n,
+        "has_prior_history": has_prior_history,
         "avg_income": avg_income,
         "avg_expense": avg_expense,
         "avg_net": round(avg_income - avg_expense, 2),
         "avg_by_category": avg_by_cat,
     }
+
+
+def _project_month_spend(
+    spent: float,
+    *,
+    is_current_month: bool,
+    days_elapsed: int,
+    days_remaining: int,
+    days_in_month: int,
+    prior_avg: float = 0.0,
+    has_prior_history: bool = False,
+) -> float:
+    """
+    Project month-end spend without Day 1-4 linear blow-up (e.g. multiplying Day 1 bills by 31x).
+    - Past/future months: exact actual spend.
+    - Current month, days_elapsed >= 5: standard linear run-rate.
+    - Current month, days_elapsed < 5:
+      * If prior historical baseline exists: smoothly blend run-rate with
+        (actual_so_far + remaining_month_share * prior_avg).
+      * Otherwise: dampen linear multiplier (capped at 4x) to avoid wild Day-1 false deficits.
+    """
+    if not is_current_month or days_elapsed <= 0:
+        return round(spent, 2)
+    raw_proj = (spent / days_elapsed) * days_in_month
+    if days_elapsed >= 5:
+        return round(raw_proj, 2)
+    if has_prior_history and prior_avg > 0:
+        baseline_anchored = spent + (days_remaining / days_in_month) * prior_avg
+        weight = (days_elapsed - 1) / 4.0  # 0.0 on Day 1 -> 0.75 on Day 4
+        blended = weight * raw_proj + (1.0 - weight) * baseline_anchored
+        return round(max(spent, blended), 2)
+    dampened_mult = min(days_in_month / days_elapsed, 4.0)
+    return round(max(spent, spent * dampened_mult), 2)
 
 
 def _detect_recurring_leaks(expense_items: list[dict]) -> list[dict]:
@@ -156,7 +228,7 @@ def _detect_anomalies(
     target_month: str,
     userstore,
 ) -> list[dict]:
-    """Flag unusually large individual expenses compared to category averages."""
+    """Flag unusually large individual expenses compared to category peer averages (leave-one-out)."""
     cat_samples = defaultdict(list)
     for delta in (-3, -2, -1):
         m_str = _shift_month(target_month, delta)
@@ -177,8 +249,11 @@ def _detect_anomalies(
         samples = cat_samples.get(cat, [])
         if len(samples) < 2:
             continue
-        avg_amt = sum(samples) / len(samples)
         amt = item["abs_amount"]
+        # Leave-one-out average so an extreme outlier does not inflate its own baseline
+        peer_sum = sum(samples) - amt
+        peer_count = len(samples) - 1
+        avg_amt = (peer_sum / peer_count) if peer_count > 0 else 0.0
         if avg_amt > 0 and amt >= max(250_000.0, avg_amt * 2.0):
             anomalies.append({
                 "id": item.get("id"),
@@ -204,10 +279,15 @@ def build_forecast(
     """Build run-rate spending forecast, cap risk alerts, leaks, anomalies, and 3-month baseline."""
     ref_today = today or today_local()
     current_month_str = ref_today.strftime("%Y-%m")
-    target_month = month or current_month_str
-
-    year, mon = map(int, target_month.split("-"))
-    days_in_month = calendar.monthrange(year, mon)[1]
+    target_month = (month or current_month_str).strip()
+    try:
+        parts = target_month.split("-")
+        if len(parts) != 2 or len(parts[0]) != 4 or len(parts[1]) != 2:
+            raise ValueError("Invalid format")
+        year, mon = int(parts[0]), int(parts[1])
+        days_in_month = calendar.monthrange(year, mon)[1]
+    except Exception as exc:
+        raise ValueError(f"Invalid month format '{target_month}', expected YYYY-MM") from exc
 
     if target_month == current_month_str:
         days_elapsed = max(1, ref_today.day)
@@ -234,24 +314,43 @@ def build_forecast(
     else:
         daily_burn_rate = 0.0
 
-    projected_expense = (
-        round(daily_burn_rate * days_in_month, 2)
-        if is_current_month
-        else curr_agg["expense"]
-    )
-    projected_net = round(curr_agg["income"] - projected_expense, 2)
-
     baseline = _compute_baseline(user_id, target_month, userstore, curr_agg)
+    has_prior_history = bool(baseline.get("has_prior_history"))
+    early_month_projection = bool(is_current_month and days_elapsed < 5)
+
+    projected_expense = _project_month_spend(
+        curr_agg["expense"],
+        is_current_month=is_current_month,
+        days_elapsed=days_elapsed,
+        days_remaining=days_remaining,
+        days_in_month=days_in_month,
+        prior_avg=float(baseline.get("avg_expense", 0.0) or 0.0),
+        has_prior_history=has_prior_history,
+    )
+
+    if is_current_month and curr_agg["income"] == 0 and float(baseline.get("avg_income", 0.0)) > 0:
+        expected_income = float(baseline["avg_income"])
+        income_estimated = True
+    else:
+        expected_income = float(curr_agg["income"])
+        income_estimated = False
+
+    projected_net = round(expected_income - projected_expense, 2)
 
     # Cap forecasts
     cap_forecasts = []
     for cat, cap_val in caps.items():
         cap_amt = float(cap_val)
         spent = float(curr_agg["by_category"].get(cat, 0.0))
-        if is_current_month and days_elapsed > 0:
-            proj_spend = round((spent / days_elapsed) * days_in_month, 2)
-        else:
-            proj_spend = spent
+        proj_spend = _project_month_spend(
+            spent,
+            is_current_month=is_current_month,
+            days_elapsed=days_elapsed,
+            days_remaining=days_remaining,
+            days_in_month=days_in_month,
+            prior_avg=float((baseline.get("avg_by_category") or {}).get(cat, 0.0) or 0.0),
+            has_prior_history=has_prior_history,
+        )
 
         pct = round((spent / cap_amt) * 100, 1) if cap_amt > 0 else 0.0
         proj_pct = round((proj_spend / cap_amt) * 100, 1) if cap_amt > 0 else 0.0
@@ -292,7 +391,15 @@ def build_forecast(
     for cat, spent in sorted(curr_agg["by_category"].items(), key=lambda kv: -kv[1]):
         if cat in caps or cat in ("Income", "Transfer") or spent <= 0:
             continue
-        proj_cat = round((spent / days_elapsed) * days_in_month, 2) if (is_current_month and days_elapsed > 0) else spent
+        proj_cat = _project_month_spend(
+            spent,
+            is_current_month=is_current_month,
+            days_elapsed=days_elapsed,
+            days_remaining=days_remaining,
+            days_in_month=days_in_month,
+            prior_avg=float((baseline.get("avg_by_category") or {}).get(cat, 0.0) or 0.0),
+            has_prior_history=has_prior_history,
+        )
         suggested = max(500_000.0, round((proj_cat * 0.9) / 100_000) * 100_000)
         uncapped_top.append({
             "category": cat,
@@ -316,10 +423,13 @@ def build_forecast(
         "prev_month": prev_month_str,
         "is_current_month": is_current_month,
         "is_early_month": is_current_month and days_elapsed <= 3,
+        "early_month_projection": early_month_projection,
         "days_elapsed": days_elapsed,
         "days_in_month": days_in_month,
         "days_remaining": days_remaining,
         "current_income": curr_agg["income"],
+        "expected_income": round(expected_income, 2),
+        "income_estimated": income_estimated,
         "current_expense": curr_agg["expense"],
         "prev_month_expense": prev_agg["expense"],
         "daily_burn_rate": daily_burn_rate,
@@ -406,12 +516,14 @@ def plan_savings_goal(
         feasibility = "stretch"
 
     net_after_cuts = current_surplus + min(max_reducible_total, total_planned_cut or max_reducible_total)
-    achievable_monthly = (
-        max(net_after_cuts, 100_000.0)
-        if net_after_cuts > 0
-        else max(total_planned_cut or max_reducible_total, 100_000.0)
-    )
-    recommended_months = max(target_months, math.ceil(target_amount / achievable_monthly))
+    if net_after_cuts > 0:
+        recommended_months = int(max(target_months, math.ceil(target_amount / net_after_cuts)))
+        requires_income_increase = False
+        monthly_deficit_after_cuts = 0.0
+    else:
+        recommended_months = None
+        requires_income_increase = True
+        monthly_deficit_after_cuts = round(abs(net_after_cuts), 2)
 
     return {
         "name": name,
@@ -424,7 +536,9 @@ def plan_savings_goal(
         "break_even_gap": break_even_gap,
         "monthly_gap": monthly_gap,
         "feasibility": feasibility,
-        "recommended_months": int(recommended_months),
+        "recommended_months": recommended_months,
+        "requires_income_increase": requires_income_increase,
+        "monthly_deficit_after_cuts": monthly_deficit_after_cuts,
         "total_planned_cut": round(total_planned_cut, 2),
         "recommended_cuts": recommended_cuts,
     }
@@ -455,7 +569,19 @@ def simulate_purchase(
 
     cat_spent = float(forecast.get("by_category", {}).get(cat, 0.0))
     cap_entry = next((c for c in forecast.get("cap_forecasts", []) if c["category"] == cat), None)
-    cat_projected_before = float(cap_entry["projected_spend"]) if cap_entry else cat_spent
+    if cap_entry is not None:
+        cat_projected_before = float(cap_entry["projected_spend"])
+    else:
+        baseline_info = forecast.get("baseline") or {}
+        cat_projected_before = _project_month_spend(
+            cat_spent,
+            is_current_month=bool(forecast.get("is_current_month")),
+            days_elapsed=int(forecast.get("days_elapsed", 0) or 0),
+            days_remaining=int(forecast.get("days_remaining", 0) or 0),
+            days_in_month=int(forecast.get("days_in_month", 30) or 30),
+            prior_avg=float((baseline_info.get("avg_by_category") or {}).get(cat, 0.0) or 0.0),
+            has_prior_history=bool(baseline_info.get("has_prior_history")),
+        )
     cat_projected_after = round(cat_projected_before + monthly_hit, 2)
 
     cap_limit = float(caps[cat]) if cat in caps else None

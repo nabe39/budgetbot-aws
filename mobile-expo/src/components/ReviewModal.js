@@ -19,7 +19,8 @@ import { Ionicons } from '@expo/vector-icons';
 import api from '../api/client';
 import { useUpload } from '../context/UploadContext';
 import { useLanguage } from '../context/LanguageContext';
-import { formatCurrency } from '../utils/format';
+import { useAuth } from '../context/AuthContext';
+import { formatCurrency, formatApiError } from '../utils/format';
 import DatePickerModal from './DatePickerModal';
 import { COLORS } from '../theme';
 
@@ -52,8 +53,14 @@ function formatAmountDigits(value) {
   return Math.round(Math.abs(num)).toLocaleString('vi-VN');
 }
 
+function getLocalTodayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export default function ReviewModal() {
   const insets = useSafeAreaInsets();
+  const { isAuthenticated } = useAuth();
   const { reviewTransactions, setReviewTransactions, triggerRefresh } = useUpload();
   const { t, getCategoryName, getConfidenceLabel } = useLanguage();
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'attention' | 'high'
@@ -113,7 +120,11 @@ export default function ReviewModal() {
     if (Array.isArray(reviewTransactions)) {
       for (const item of reviewTransactions) {
         const amt = Number(item.amount) || 0;
-        if (item.category === 'Income' || amt > 0) inc += Math.abs(amt);
+        const isPos =
+          typeof item._isPositive === 'boolean'
+            ? item._isPositive
+            : item.category === 'Income' || amt > 0;
+        if (isPos) inc += Math.abs(amt);
         else exp += Math.abs(amt);
       }
     }
@@ -144,15 +155,24 @@ export default function ReviewModal() {
 
   const handleCategoryChange = (originalIndex, newCat) => {
     updateRow(originalIndex, (prevItem) => {
+      const prevPositive =
+        typeof prevItem._isPositive === 'boolean'
+          ? prevItem._isPositive
+          : prevItem.category === 'Income' || Number(prevItem.amount) > 0;
       const item = {
         ...prevItem,
         originalCategory: prevItem.originalCategory ?? prevItem.category,
         category: newCat,
+        is_refund: false,
       };
       if (newCat === 'Income') {
         item.amount = Math.abs(Number(item.amount) || 0);
+        item._isPositive = true;
       } else if (EXPENSE_CATEGORIES.has(newCat)) {
         item.amount = -Math.abs(Number(item.amount) || 0);
+        item._isPositive = false;
+      } else {
+        item._isPositive = prevPositive;
       }
       return item;
     });
@@ -161,7 +181,10 @@ export default function ReviewModal() {
   const handleToggleSign = (originalIndex) => {
     updateRow(originalIndex, (prevItem) => {
       const absAmt = Math.abs(Number(prevItem.amount) || 0);
-      const currentlyPositive = prevItem.category === 'Income' || Number(prevItem.amount) > 0;
+      const currentlyPositive =
+        typeof prevItem._isPositive === 'boolean'
+          ? prevItem._isPositive
+          : prevItem.category === 'Income' || Number(prevItem.amount) > 0;
       const nextPositive = !currentlyPositive;
       let nextCat = prevItem.category || 'Other';
       if (nextPositive && EXPENSE_CATEGORIES.has(nextCat)) {
@@ -171,8 +194,11 @@ export default function ReviewModal() {
       }
       return {
         ...prevItem,
+        originalCategory: prevItem.originalCategory ?? prevItem.category,
         category: nextCat,
         amount: nextPositive ? absAmt : -absAmt,
+        _isPositive: nextPositive,
+        is_refund: false,
       };
     });
   };
@@ -180,15 +206,26 @@ export default function ReviewModal() {
   const handleAmountChange = (originalIndex, rawValue) => {
     const digitsOnly = String(rawValue || '').replace(/\D/g, '');
     updateRow(originalIndex, (prevItem) => {
-      const currentlyPositive = prevItem.category === 'Income' || Number(prevItem.amount) > 0;
+      const currentlyPositive =
+        typeof prevItem._isPositive === 'boolean'
+          ? prevItem._isPositive
+          : prevItem.category === 'Income' || Number(prevItem.amount) > 0;
       if (!digitsOnly) {
-        return { ...prevItem, amount: 0, _amountEmpty: true };
+        return {
+          ...prevItem,
+          amount: 0,
+          _amountEmpty: true,
+          _isPositive: currentlyPositive,
+          is_refund: Boolean(prevItem.is_refund && currentlyPositive),
+        };
       }
       const absAmt = Number(digitsOnly);
       return {
         ...prevItem,
         amount: currentlyPositive ? absAmt : -absAmt,
         _amountEmpty: false,
+        _isPositive: currentlyPositive,
+        is_refund: Boolean(prevItem.is_refund && currentlyPositive),
       };
     });
   };
@@ -227,24 +264,44 @@ export default function ReviewModal() {
 
   const handleSaveAll = async () => {
     if (!reviewTransactions || reviewTransactions.length === 0) return;
+    const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+    for (let i = 0; i < reviewTransactions.length; i += 1) {
+      const row = reviewTransactions[i];
+      const absAmt = Math.abs(Number(row.amount));
+      if (!Number.isFinite(absAmt) || absAmt <= 0) {
+        setErrorMsg(`${t('review.batch_failed')}#${i + 1}: Số tiền phải lớn hơn 0.`);
+        return;
+      }
+      if (!ISO_DATE_RE.test(String(row.date || '').trim())) {
+        setErrorMsg(`${t('review.batch_failed')}#${i + 1}: Ngày không hợp lệ (YYYY-MM-DD).`);
+        return;
+      }
+    }
     setSaving(true);
     setErrorMsg('');
     try {
       const cleanTxns = reviewTransactions.map((rest) => {
-        let amt = Number(rest.amount) || 0;
+        const rawAmt = Number(rest.amount) || 0;
         const cat = rest.category || 'Other';
+        const isPos =
+          typeof rest._isPositive === 'boolean'
+            ? rest._isPositive
+            : cat === 'Income' || rawAmt > 0;
+        const isRefund = Boolean(EXPENSE_CATEGORIES.has(cat) && isPos && (rest.is_refund || rawAmt > 0));
+        let amt = isPos ? Math.abs(rawAmt) : -Math.abs(rawAmt);
         if (cat === 'Income') {
-          amt = Math.abs(amt);
+          amt = Math.abs(rawAmt);
         } else if (EXPENSE_CATEGORIES.has(cat)) {
-          amt = -Math.abs(amt);
+          amt = isRefund ? Math.abs(rawAmt) : -Math.abs(rawAmt);
         }
         return {
-          date: rest.date,
+          date: String(rest.date).trim(),
           description: (rest.description || '').trim() || rest.sourceFile || t('review.default_desc'),
           amount: amt,
           category: cat,
           confidence: 'high',
           engine: 'user_confirmed',
+          ...(isRefund ? { is_refund: true } : {}),
           ...(rest.confidence ? { original_confidence: rest.confidence } : {}),
           ...(rest.originalCategory && rest.originalCategory !== cat
             ? { original_category: rest.originalCategory }
@@ -252,7 +309,21 @@ export default function ReviewModal() {
         };
       });
 
-      await api.post('/transactions/batch', { transactions: cleanTxns }, { timeout: 120000 });
+      const BATCH_CHUNK_SIZE = 250;
+      let savedCount = 0;
+      try {
+        for (let offset = 0; offset < cleanTxns.length; offset += BATCH_CHUNK_SIZE) {
+          const chunk = cleanTxns.slice(offset, offset + BATCH_CHUNK_SIZE);
+          await api.post('/transactions/batch', { transactions: chunk }, { timeout: 120000 });
+          savedCount += chunk.length;
+        }
+      } catch (chunkErr) {
+        if (savedCount > 0) {
+          setReviewTransactions((prev) => prev.slice(savedCount));
+          triggerRefresh();
+        }
+        throw chunkErr;
+      }
       setReviewTransactions([]);
       setZoomedImageUrl(null);
       triggerRefresh();
@@ -261,7 +332,7 @@ export default function ReviewModal() {
         t('review.saved_success').replace('{count}', String(cleanTxns.length))
       );
     } catch (err) {
-      setErrorMsg(t('review.batch_failed') + (err.response?.data?.detail || err.message));
+      setErrorMsg(t('review.batch_failed') + formatApiError(err, err.message));
     } finally {
       setSaving(false);
     }
@@ -274,8 +345,10 @@ export default function ReviewModal() {
     return { bg: 'rgba(220, 38, 38, 0.14)', color: COLORS.error };
   };
 
-  const visible = Array.isArray(reviewTransactions) && reviewTransactions.length > 0;
+  const visible = isAuthenticated && Array.isArray(reviewTransactions) && reviewTransactions.length > 0;
   const isMulti = visible && reviewTransactions.length > 1;
+
+  if (!isAuthenticated) return null;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={handleDiscard}>
@@ -433,7 +506,10 @@ export default function ReviewModal() {
             </View>
           ) : (
             visibleTransactions.map((txn) => {
-              const isIn = txn.category === 'Income' || Number(txn.amount) > 0;
+              const isIn =
+                typeof txn._isPositive === 'boolean'
+                  ? txn._isPositive
+                  : txn.category === 'Income' || Number(txn.amount) > 0;
               const confSt = getConfStyle(txn.confidence);
               const isSelectedCard = hasImagePreview && txn.previewUrl && activePreview?.url === txn.previewUrl;
 
@@ -546,7 +622,7 @@ export default function ReviewModal() {
                         onPress={() =>
                           setDateTarget({
                             originalIndex: txn.originalIndex,
-                            currentDate: txn.date || new Date().toISOString().split('T')[0],
+                            currentDate: txn.date || getLocalTodayIso(),
                           })
                         }
                       >
