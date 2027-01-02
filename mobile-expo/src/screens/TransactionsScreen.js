@@ -80,10 +80,16 @@ export default function TransactionsScreen({ route }) {
   const initialPrefilter = route?.params?.prefilter || {};
   const [summaryMonths, setSummaryMonths] = useState([]);
   const [periodMode, setPeriodMode] = useState(
-    initialPrefilter.month ? 'month' : initialPrefilter.year ? 'year' : 'all'
+    initialPrefilter.day
+      ? 'day'
+      : initialPrefilter.month
+      ? 'month'
+      : initialPrefilter.year
+      ? 'year'
+      : 'all'
   ); // 'all' | 'day' | 'month' | 'year'
   const [periodValue, setPeriodValue] = useState(
-    initialPrefilter.month || initialPrefilter.year || ''
+    initialPrefilter.day || initialPrefilter.month || initialPrefilter.year || ''
   );
   const [searchQuery, setSearchQuery] = useState(initialPrefilter.search || '');
   const [category, setCategory] = useState(initialPrefilter.category || '');
@@ -151,15 +157,15 @@ export default function TransactionsScreen({ route }) {
   useEffect(() => {
     const pf = route?.params?.prefilter;
     if (!pf) return;
-    if (pf.month) {
+    if (pf.day) {
+      setPeriodMode('day');
+      setPeriodValue(pf.day);
+    } else if (pf.month) {
       setPeriodMode('month');
       setPeriodValue(pf.month);
     } else if (pf.year) {
       setPeriodMode('year');
       setPeriodValue(pf.year);
-    } else if (pf.day) {
-      setPeriodMode('day');
-      setPeriodValue(pf.day);
     } else {
       setPeriodMode('all');
       setPeriodValue('');

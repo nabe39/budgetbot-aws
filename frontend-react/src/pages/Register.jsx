@@ -22,6 +22,10 @@ export default function Register() {
     setError('');
     setSuccess('');
 
+    if (!fullName.trim() || !username.trim() || !password) {
+      setError(language === 'vi' ? 'Vui lòng điền đầy đủ thông tin' : 'Please fill in all fields');
+      return;
+    }
     if (password.length < 6) {
       setError(language === 'vi' ? 'Mật khẩu cần tối thiểu 6 ký tự' : 'Password must be at least 6 characters');
       return;
@@ -109,7 +113,7 @@ export default function Register() {
               <p className="auth-subtitle">{t('auth.register_title')}</p>
             </div>
 
-            <form onSubmit={handleSubmit} className="auth-form">
+            <form onSubmit={handleSubmit} className="auth-form" noValidate>
             {error && (
               <div className="auth-error">
                 <i className="fa-solid fa-circle-exclamation"></i>

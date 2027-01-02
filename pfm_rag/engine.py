@@ -1126,16 +1126,20 @@ class BudgetRAGEngine:
         follow_ups: List[str] = []
 
         primary_scope = norm_query.temporal_scopes[0] if norm_query.temporal_scopes else None
-        primary_month = (
-            primary_scope.period_key
-            if primary_scope and _is_monthly_period_key(primary_scope.period_key)
-            else None
-        )
-        primary_year = (
-            primary_scope.period_key
-            if primary_scope and re.fullmatch(r"\d{4}", primary_scope.period_key or "")
-            else None
-        )
+        primary_day = None
+        primary_month = None
+        primary_year = None
+        if primary_scope is not None:
+            sd = primary_scope.start_date.date()
+            ed = primary_scope.end_date.date()
+            pk = str(primary_scope.period_key or "")
+            if pk != "ALL":
+                if sd == ed:
+                    primary_day = sd.isoformat()
+                elif sd.year == ed.year and sd.month == ed.month:
+                    primary_month = f"{sd.year:04d}-{sd.month:02d}"
+                elif sd.year == ed.year:
+                    primary_year = f"{sd.year:04d}"
         primary_cat = norm_query.target_categories[0] if norm_query.target_categories else None
         primary_kw = norm_query.search_keywords[0] if norm_query.search_keywords else None
 
@@ -1362,13 +1366,15 @@ class BudgetRAGEngine:
                 )
 
         # ---- 2. Suggested Actions ----
-        if evidence or primary_cat or primary_kw:
+        if evidence or primary_cat or primary_kw or primary_day or primary_month or primary_year:
             filter_payload: Dict[str, Any] = {}
-            if primary_cat and primary_cat not in ("Income",):
+            if primary_cat:
                 filter_payload["category"] = primary_cat
             if primary_kw:
                 filter_payload["search"] = primary_kw
-            if primary_month:
+            if primary_day:
+                filter_payload["day"] = primary_day
+            elif primary_month:
                 filter_payload["month"] = primary_month
             elif primary_year:
                 filter_payload["year"] = primary_year
@@ -2080,14 +2086,37 @@ class BudgetRAGEngine:
                 context_lines.append("- Không có giao dịch nào trong kỳ này.")
             elif len(selected_list_txs) <= 50:
                 metrics["displayed_in_reply_count"] = len(selected_list_txs)
-                for idx, tx in enumerate(selected_list_txs, start=1):
-                    kind_lbl = "Thu" if tx.is_income else "Chi"
-                    sign = "+" if tx.is_income else "-"
-                    desc = (tx.description or tx.category).strip()
-                    wd_tag = f" - {_vn_wd_names[tx.date.weekday()]}" if (norm_query.weekdays or norm_query.group_by == "weekday") else ""
-                    context_lines.append(
-                        f"- {idx}. [{tx.date.strftime('%d/%m/%Y')}{wd_tag}] ({kind_lbl}) {tx.category} | {desc}: {sign}{format_currency_vn(tx.amount)}"
+
+                def _fmt_list_row(idx_num: int, tx_item: Transaction) -> str:
+                    kind_lbl = "Thu" if tx_item.is_income else "Chi"
+                    sign = "+" if tx_item.is_income else "-"
+                    desc = (tx_item.description or tx_item.category).strip()
+                    wd = tx_item.date.weekday()
+                    day_group = "Cuối tuần" if wd >= 5 else "Ngày thường"
+                    wd_tag = f" - {_vn_wd_names[wd]}, {day_group}"
+                    return (
+                        f"- [{tx_item.date.strftime('%d/%m/%Y')}{wd_tag}] "
+                        f"({kind_lbl}) {tx_item.category} | {desc}: {sign}{format_currency_vn(tx_item.amount)}"
                     )
+
+                if norm_query.day_type == "compare":
+                    wkdy_rows = [tx for tx in selected_list_txs if tx.date.weekday() < 5]
+                    wknd_rows = [tx for tx in selected_list_txs if tx.date.weekday() >= 5]
+                    context_lines.append(f"#### 1. Ngày thường (Thứ Hai - Thứ Sáu) — {len(wkdy_rows)} giao dịch:")
+                    if wkdy_rows:
+                        for idx, tx in enumerate(wkdy_rows, start=1):
+                            context_lines.append(_fmt_list_row(idx, tx))
+                    else:
+                        context_lines.append("- Không có giao dịch trong ngày thường.")
+                    context_lines.append(f"#### 2. Cuối tuần (Thứ Bảy - Chủ Nhật) — {len(wknd_rows)} giao dịch:")
+                    if wknd_rows:
+                        for idx, tx in enumerate(wknd_rows, start=1):
+                            context_lines.append(_fmt_list_row(idx, tx))
+                    else:
+                        context_lines.append("- Không có giao dịch trong cuối tuần.")
+                else:
+                    for idx, tx in enumerate(selected_list_txs, start=1):
+                        context_lines.append(_fmt_list_row(idx, tx))
             else:
                 metrics["displayed_in_reply_count"] = min(len(selected_list_txs), 500)
                 cat_counts = metrics.get("category_counts") or {}
@@ -2409,7 +2438,8 @@ class BudgetRAGEngine:
             "2. Tuyệt đối KHÔNG tự ý bịa đặt, phỏng đoán, làm tròn sai lệch bất kỳ con số nào, và KHÔNG tự đưa ra ví dụ/kịch bản giả định với con số mới (như tự chọn mức chi tiêu giả định) nếu con số đó không có trong phần SỐ LIỆU ĐỐI CHIẾU XÁC THỰC.\n"
             "3. Nếu context không có thông tin, hãy thông báo rõ ràng là chưa ghi nhận giao dịch khớp điều kiện.\n"
             "4. Khi trả lời câu hỏi 'Tại sao?' hoặc 'What-if', hãy nêu rõ thương hiệu/khoản chi cụ thể và con số tác động thực tế.\n"
-            "5. Nếu có sự khác biệt giữa 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và 'TÓM TẮT TỪ VECTOR STORE', LUÔN TUYỆT ĐỐI tin theo 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và 'DANH SÁCH GIAO DỊCH XÁC THỰC TỪ CƠ SỞ DỮ LIỆU'. Khi người dùng hỏi số lượng hoặc liệt kê giao dịch, hãy nêu chính xác tổng số giao dịch (gồm cả chi tiêu và thu nhập nếu có), giữ đầy đủ danh sách đã cung cấp (nếu ≤ 50 giao dịch); nếu có > 50 giao dịch thì chỉ viết phần tổng kết ngắn gọn vì hệ thống sẽ tự động nối bảng đầy đủ ngay phía dưới, không tự liệt kê lẻ từng dòng và không bao giờ tự bịa thêm giao dịch."
+            "5. Nếu có sự khác biệt giữa 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và 'TÓM TẮT TỪ VECTOR STORE', LUÔN TUYỆT ĐỐI tin theo 'SỐ LIỆU ĐỐI CHIẾU XÁC THỰC' và 'DANH SÁCH GIAO DỊCH XÁC THỰC TỪ CƠ SỞ DỮ LIỆU'. Khi người dùng hỏi số lượng hoặc liệt kê giao dịch, hãy nêu chính xác tổng số giao dịch (gồm cả chi tiêu và thu nhập nếu có), giữ đầy đủ danh sách đã cung cấp (nếu ≤ 50 giao dịch); nếu có > 50 giao dịch thì chỉ viết phần tổng kết ngắn gọn vì hệ thống sẽ tự động nối bảng đầy đủ ngay phía dưới, không tự liệt kê lẻ từng dòng và không bao giờ tự bịa thêm giao dịch.\n"
+            "6. Khi nêu thứ trong tuần hoặc phân nhóm Ngày thường (Thứ Hai–Thứ Sáu) và Cuối tuần (Thứ Bảy–Chủ Nhật), BẮT BUỘC giữ nguyên chính xác nhãn thứ và phân nhóm đã tính sẵn trong danh sách SQL, TUYỆT ĐỐI không tự tính nhẩm lại lịch."
         )
 
         history_block = ""

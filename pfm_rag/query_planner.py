@@ -24,6 +24,8 @@ from pfm_rag.normalizer import (
     VietnameseNormalizer,
     _shift_months,
     get_month_range,
+    get_quarter_range,
+    get_year_range,
 )
 from pfm_rag.schema import NormalizedQuery, TemporalScope
 
@@ -540,15 +542,26 @@ class LLMQueryPlanner:
         merged.include_all_types = (tx_type == "all")
 
         # Intent & comparative alignment
-        merged.is_comparative = bool(parsed.is_comparative or len(merged.temporal_scopes) >= 2)
-        if parsed.intent:
-            merged.intent = parsed.intent
-        elif merged.is_comparative:
-            merged.intent = "comparison"
-        elif merged.advisor_intent:
-            merged.intent = "general_advice"
-        elif merged.is_list_query or merged.top_n is not None or merged.group_by is not None:
+        # Weekend-vs-weekday comparison within a single period is NOT a multi-period comparison
+        is_single_period_day_type_cmp = (
+            merged.day_type == "compare"
+            and len(merged.temporal_scopes) == 1
+            and len(base_norm.temporal_scopes) < 2
+            and not base_norm.is_comparative
+        )
+        if is_single_period_day_type_cmp:
+            merged.is_comparative = False
             merged.intent = "metric_lookup"
+        else:
+            merged.is_comparative = bool(parsed.is_comparative or len(merged.temporal_scopes) >= 2)
+            if parsed.intent:
+                merged.intent = parsed.intent
+            elif merged.is_comparative:
+                merged.intent = "comparison"
+            elif merged.advisor_intent:
+                merged.intent = "general_advice"
+            elif merged.is_list_query or merged.top_n is not None or merged.group_by is not None:
+                merged.intent = "metric_lookup"
 
         if merged.is_comparative and len(merged.temporal_scopes) == 1:
             if len(base_norm.temporal_scopes) >= 2:

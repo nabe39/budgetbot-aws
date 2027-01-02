@@ -18,6 +18,14 @@ export default function Login() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    if (!username.trim() || !password) {
+      setError(
+        language === 'vi'
+          ? 'Vui lòng nhập tên đăng nhập và mật khẩu'
+          : 'Please enter username and password'
+      );
+      return;
+    }
     const result = await login(username.trim(), password);
     if (result.success) {
       navigate('/overview');
@@ -122,7 +130,7 @@ export default function Login() {
               <p className="auth-subtitle">{t('auth.login_title')}</p>
             </div>
 
-            <form onSubmit={handleSubmit} className="auth-form">
+            <form onSubmit={handleSubmit} className="auth-form" noValidate>
             {error && (
               <div className="auth-error">
                 <i className="fa-solid fa-circle-exclamation"></i>

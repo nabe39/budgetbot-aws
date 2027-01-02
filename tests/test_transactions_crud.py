@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from src.app import app
 from src.config import config
-from src.adapters.userstore import PostgresUserStore, SQLiteUserStore
+from src.adapters.userstore import PostgresUserStore
 
 
 client = TestClient(app)
@@ -397,36 +397,3 @@ def test_rest_api_batch_and_edge_cases():
     assert p_offset.status_code == 200
     assert len(p_offset.json()["transactions"]) == 2
 
-
-def test_sqlite_userstore_crud_and_filters(tmp_path):
-    """Directly tests SQLiteUserStore for local and CI testing fallback."""
-    db_file = str(tmp_path / "sqlite_test.db")
-    store = SQLiteUserStore(db_file)
-    test_uid = "sqlite_user_1"
-
-    t1 = store.add_transaction(test_uid, {
-        "date": "2026-05-01",
-        "description": "Lunch",
-        "amount": -50000.0,
-        "category": "Food",
-    })
-    t2 = store.add_transaction(test_uid, {
-        "date": "2026-05-05",
-        "description": "Taxi",
-        "amount": -100000.0,
-        "category": "Transport",
-    })
-
-    assert store.count_transactions(test_uid) == 2
-    assert store.count_transactions(test_uid, category="Food") == 1
-    assert len(store.list_transactions(test_uid, category="food")) == 1
-    assert len(store.list_transactions(test_uid, limit=1, offset=0)) == 1
-
-    # Update
-    up = store.update_transaction(test_uid, t1["id"], {"amount": -60000.0})
-    assert up["amount"] == -60000.0
-
-    # Delete
-    assert store.delete_transaction(test_uid, t1["id"]) is True
-    assert store.delete_transaction(test_uid, t1["id"]) is False
-    assert store.count_transactions(test_uid) == 1

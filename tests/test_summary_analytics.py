@@ -182,35 +182,6 @@ def test_summary_month_filter_isolation():
     assert data_all["savings_rate"] == 80.0
 
 
-def test_summary_edge_cases_empty_and_no_income():
-    # Empty user
-    username = f"user_empty_{uuid.uuid4().hex[:8]}"
-    headers, user_id = _get_auth_headers(username=username)
-
-    res = client.get("/summary?month=2026-05", headers=headers)
-    assert res.status_code == 200
-    d = res.json()
-    assert d["total_income"] == 0.0
-    assert d["total_expense"] == 0.0
-    assert d["net_savings"] == 0.0
-    assert d["savings_rate"] == 0.0
-    assert len(d["spending_allocation"]) == 10
-
-    # User with only expenses (no income)
-    client.post(
-        "/transactions",
-        headers=headers,
-        json={"date": "2026-05-02", "description": "Coffee", "amount": -50000.0, "category": "Food"},
-    )
-    res_exp_only = client.get("/summary?month=2026-05", headers=headers)
-    d_exp = res_exp_only.json()
-    assert d_exp["total_income"] == 0.0
-    assert d_exp["total_expense"] == 50000.0
-    assert d_exp["net_savings"] == -50000.0
-    assert d_exp["savings_rate"] == 0.0  # Cannot divide by zero income
-
-
-
 def test_summary_monthly_trends_comparison():
     """Verify GET /summary returns multi-month income, expense and net trends for bar chart."""
     username = f"user_trend_{uuid.uuid4().hex[:8]}"

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { setErrorLanguage } from '../utils/format';
 
 const LanguageContext = createContext(null);
 
@@ -613,13 +614,17 @@ export function LanguageProvider({ children }) {
 
   useEffect(() => {
     AsyncStorage.getItem('lang').then((saved) => {
-      if (saved === 'en' || saved === 'vi') setLanguage(saved);
+      if (saved === 'en' || saved === 'vi') {
+        setLanguage(saved);
+        setErrorLanguage(saved);
+      }
     });
   }, []);
 
   const toggleLanguage = async () => {
     const next = language === 'vi' ? 'en' : 'vi';
     setLanguage(next);
+    setErrorLanguage(next);
     await AsyncStorage.setItem('lang', next);
   };
 

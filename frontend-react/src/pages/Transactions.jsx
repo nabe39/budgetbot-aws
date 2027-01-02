@@ -26,6 +26,7 @@ function Transactions() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const initialPrefilter = location.state?.prefilter || {};
+  const initDay = initialPrefilter.day || searchParams.get('date') || '';
   const initMonth = initialPrefilter.month || searchParams.get('month') || '';
   const initYear = initialPrefilter.year || searchParams.get('year') || '';
   const initCat = initialPrefilter.category || searchParams.get('category') || '';
@@ -34,8 +35,10 @@ function Transactions() {
   const [transactions, setTransactions] = useState([]);
   const [summaryMonths, setSummaryMonths] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [periodMode, setPeriodMode] = useState(initMonth ? 'month' : (initYear ? 'year' : 'all')); // 'all' | 'day' | 'month' | 'year'
-  const [periodValue, setPeriodValue] = useState(initMonth || initYear || '');
+  const [periodMode, setPeriodMode] = useState(
+    initDay ? 'day' : (initMonth ? 'month' : (initYear ? 'year' : 'all'))
+  ); // 'all' | 'day' | 'month' | 'year'
+  const [periodValue, setPeriodValue] = useState(initDay || initMonth || initYear || '');
   const [searchQuery, setSearchQuery] = useState(initSearch);
   const [category, setCategory] = useState(initCat);
   const [editingTxn, setEditingTxn] = useState(null);
@@ -48,15 +51,15 @@ function Transactions() {
   useEffect(() => {
     const pf = location.state?.prefilter;
     if (!pf) return;
-    if (pf.month) {
+    if (pf.day) {
+      setPeriodMode('day');
+      setPeriodValue(pf.day);
+    } else if (pf.month) {
       setPeriodMode('month');
       setPeriodValue(pf.month);
     } else if (pf.year) {
       setPeriodMode('year');
       setPeriodValue(pf.year);
-    } else if (pf.day) {
-      setPeriodMode('day');
-      setPeriodValue(pf.day);
     } else {
       setPeriodMode('all');
       setPeriodValue('');

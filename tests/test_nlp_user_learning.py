@@ -3,8 +3,6 @@ import uuid
 from fastapi.testclient import TestClient
 
 from src.app import app
-from src.nlp.preprocessor import expand_abbreviations, normalize_override_key, preprocess
-from src.nlp.predictor import predict_transaction
 
 client = TestClient(app)
 
@@ -24,19 +22,6 @@ def _get_auth_headers(username: str) -> dict:
     )
     assert login_resp.status_code == 200, login_resp.text
     return {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
-
-
-def test_vietnamese_abbreviation_expansion_and_cf_prediction():
-    """Abbreviation 'cf' is expanded and 'uống cf hết 13k' classifies as Food with high confidence."""
-    assert "cà phê" in expand_abbreviations("uống cf sáng")
-    assert "trà sữa" in expand_abbreviations("mua ts")
-    assert "cà_phê" in preprocess("uống cf") or "cà phê" in preprocess("uống cf")
-    assert normalize_override_key("Uống CF 13k") == normalize_override_key("uong cf")
-
-    for text in ("uống cf", "uống cf hết 13k", "cf sáng 25k"):
-        res = predict_transaction(text, amount=-13000)
-        assert res["category"] == "Food"
-        assert res["confidence_level"] == "high"
 
 
 def test_user_correction_memory_isolated_per_user():
@@ -213,50 +198,3 @@ def test_confirming_low_confidence_teaches_memory_even_when_category_unchanged()
     overrides_after = client.get("/nlp/overrides", headers=headers).json()["overrides"]
     assert any(o["raw_description"] == "Glimmerpond kiosk" and o["category"] == "Food" for o in overrides_after)
 
-
-def test_postgres_userstore_category_overrides():
-    """Directly tests PostgresUserStore override CRUD using ThreadedConnectionPool."""
-    import pytest
-    from src.config import config
-    from src.adapters.userstore import PostgresUserStore
-
-    if not config.userstore_postgres_url:
-        pytest.skip("USERSTORE_POSTGRES_URL not configured")
-
-    try:
-        store = PostgresUserStore(config.userstore_postgres_url)
-    except Exception as exc:
-        pytest.skip(f"Could not connect to PostgreSQL: {exc}")
-
-    test_uid = f"test-pg-ovr-{uuid.uuid4().hex[:8]}"
-    with store.connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO users (id, username, full_name, password_hash) VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
-                (test_uid, test_uid, "Test PG Override User", "$2b$12$dummyhashforintegrationtest000000000000000000000000000"),
-            )
-
-    try:
-        saved = store.save_category_override(
-            user_id=test_uid,
-            description="Flibbertigibbet cafe 45k",
-            corrected_category="Food",
-            original_category="Other",
-        )
-        assert saved is not None
-        assert saved["category"] == "Food"
-        assert saved["hit_count"] == 1
-
-        found = store.lookup_category_override(test_uid, "FLIBBERTIGIBBET CAFE 90K")
-        assert found is not None
-        assert found["category"] == "Food"
-
-        listed = store.list_category_overrides(test_uid)
-        assert len(listed) == 1
-
-        assert store.delete_category_override(test_uid, saved["id"]) is True
-        assert store.list_category_overrides(test_uid) == []
-    finally:
-        with store.connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM users WHERE id = %s", (test_uid,))

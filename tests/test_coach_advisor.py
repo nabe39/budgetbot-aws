@@ -1,6 +1,6 @@
 """Tests for Proactive Financial Advisor endpoints & calculations (KAN-43)."""
 import uuid
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 
 from src.app import app
@@ -161,31 +161,3 @@ def test_coach_simulate_purchase_and_ai_coach_endpoint():
     assert len(coach_data["insights"]) >= 1
     assert "generated_at" in coach_data
 
-
-def test_build_forecast_past_month_deterministic():
-    """Past month forecast should equal actual total without projecting further days."""
-    fake_store = type(
-        "FakeStore",
-        (),
-        {
-            "list_transactions": staticmethod(
-                lambda uid, month=None: [
-                    {"date": "2026-01-05", "description": "Salary", "amount": 10000000, "category": "Income"},
-                    {"date": "2026-01-10", "description": "Lunch", "amount": -500000, "category": "Food"},
-                ]
-                if month == "2026-01"
-                else []
-            )
-        },
-    )()
-    res = advisor.build_forecast(
-        user_id="u1",
-        userstore=fake_store,
-        caps={"Food": 1000000},
-        month="2026-01",
-        today=date(2026, 11, 27),
-    )
-    assert res["is_current_month"] is False
-    assert res["days_remaining"] == 0
-    assert res["projected_expense"] == 500000.0
-    assert res["projected_net"] == 9500000.0

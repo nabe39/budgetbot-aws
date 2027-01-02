@@ -1243,8 +1243,16 @@ class VietnameseNormalizer:
     def extract_categories_with_exclusions(self, query: str) -> Tuple[List[str], List[str]]:
         """Extracts (included_categories, excluded_categories), honoring VN/EN negation phrases."""
         q = unicodedata.normalize("NFC", query or "").lower()
-        # Mask non-category phrases that contain category alias substrings (e.g., "danh sách" -> "sách")
+        # Mask non-category phrases that contain category alias substrings (e.g., "danh sách" -> "sách",
+        # "ngày thường" / "bất thường" / accented "thường" -> unaccented "thuong" = "thưởng"/Income)
         q_masked = re.sub(r"\bdanh\s+s[aá]ch\b", " ", q)
+        q_masked = re.sub(
+            r"\b(?:ng[aà]y\s+th[uư][oờơ]ng|b[aấ]t\s+th[uư][oờơ]ng|b[iì]nh\s+th[uư][oờơ]ng|"
+            r"th[oô]ng\s+th[uư][oờơ]ng|th[uư][oờơ]ng\s+xuy[eê]n|th[uư][oờơ]ng\s+ng[aà]y|"
+            r"th[uư][oờơ]ng\s+ni[eê]n|thường)\b",
+            " ",
+            q_masked,
+        )
         q_ascii = strip_vietnamese_diacritics(q_masked)
 
         neg_preamble = (
