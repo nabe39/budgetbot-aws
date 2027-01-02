@@ -171,13 +171,14 @@ def _project_month_spend(
     has_prior_history: bool = False,
 ) -> float:
     """
-    Project month-end spend without Day 1-4 linear blow-up (e.g. multiplying Day 1 bills by 31x).
+    Project month-end spend without Day 1-4 linear blow-up (e.g. multiplying Day 1 bills by 15x-31x).
     - Past/future months: exact actual spend.
     - Current month, days_elapsed >= 5: standard linear run-rate.
     - Current month, days_elapsed < 5:
-      * If prior historical baseline exists: smoothly blend run-rate with
-        (actual_so_far + remaining_month_share * prior_avg).
-      * Otherwise: dampen linear multiplier (capped at 4x) to avoid wild Day-1 false deficits.
+      * If prior historical baseline exists: anchor to historical average when early spend
+        is still within baseline, or add only a gentle remaining-month variable buffer when
+        early spend already exceeds baseline (avoiding lump-sum Day-1 bill multiplication).
+      * Otherwise: dampen multiplier conservatively (capped at 1.5x).
     """
     if not is_current_month or days_elapsed <= 0:
         return round(spent, 2)
@@ -185,11 +186,11 @@ def _project_month_spend(
     if days_elapsed >= 5:
         return round(raw_proj, 2)
     if has_prior_history and prior_avg > 0:
-        baseline_anchored = spent + (days_remaining / days_in_month) * prior_avg
-        weight = (days_elapsed - 1) / 4.0  # 0.0 on Day 1 -> 0.75 on Day 4
-        blended = weight * raw_proj + (1.0 - weight) * baseline_anchored
-        return round(max(spent, blended), 2)
-    dampened_mult = min(days_in_month / days_elapsed, 4.0)
+        if spent <= prior_avg:
+            return round(prior_avg, 2)
+        buffer = 0.25 * (days_remaining / days_in_month) * prior_avg
+        return round(spent + buffer, 2)
+    dampened_mult = min(days_in_month / days_elapsed, 1.5)
     return round(max(spent, spent * dampened_mult), 2)
 
 
@@ -244,17 +245,20 @@ def _detect_anomalies(
     anomalies = []
     for item in expense_items:
         cat = item["category"]
-        if cat == "Transfer":
+        if cat in ("Transfer", "Subscriptions"):
             continue
         samples = cat_samples.get(cat, [])
         if len(samples) < 2:
+            continue
+        if len(samples) == 2 and cat == "Utilities":
             continue
         amt = item["abs_amount"]
         # Leave-one-out average so an extreme outlier does not inflate its own baseline
         peer_sum = sum(samples) - amt
         peer_count = len(samples) - 1
         avg_amt = (peer_sum / peer_count) if peer_count > 0 else 0.0
-        if avg_amt > 0 and amt >= max(250_000.0, avg_amt * 2.0):
+        min_mult = 3.0 if len(samples) == 2 else 2.0
+        if avg_amt > 0 and amt >= max(500_000.0, avg_amt * min_mult):
             anomalies.append({
                 "id": item.get("id"),
                 "date": item.get("date"),
@@ -337,9 +341,11 @@ def build_forecast(
 
     projected_net = round(expected_income - projected_expense, 2)
 
-    # Cap forecasts
+    # Cap forecasts (exclude Income/Transfer even if legacy cap rows exist in DB)
     cap_forecasts = []
     for cat, cap_val in caps.items():
+        if str(cat).strip().lower() in ("income", "transfer"):
+            continue
         cap_amt = float(cap_val)
         spent = float(curr_agg["by_category"].get(cat, 0.0))
         proj_spend = _project_month_spend(
@@ -601,7 +607,7 @@ def simulate_purchase(
         verdict = "safe"
 
     suggested_installments = inst
-    if verdict in ("delay", "caution") and inst == 1 and ref_income > 0:
+    if verdict in ("delay", "caution") and inst == 1 and ref_income > 0 and amount >= 500_000.0:
         safe_monthly_budget = max(ref_income * 0.2, projected_net_before - total_goal_monthly, 500_000.0)
         suggested_installments = min(12, max(2, math.ceil(amount / safe_monthly_budget)))
 

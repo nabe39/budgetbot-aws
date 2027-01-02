@@ -897,8 +897,8 @@ export default function OverviewScreen({ navigation }) {
 
         <CalendarPickerModal
           visible={isCalendarOpen}
-          mode={isCustomPeriod ? periodMode : 'all'}
-          value={isCustomPeriod ? month : ''}
+          mode={month ? periodMode : 'all'}
+          value={month}
           modes={['all', 'month', 'year']}
           availableMonths={availableMonthsSet}
           language={language}

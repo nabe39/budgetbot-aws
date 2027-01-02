@@ -344,22 +344,17 @@ function Overview() {
                     </button>
                   </div>
 
-                  {(() => {
-                    const isCustomPeriod = Boolean(month) && month !== currentMonthStr && month !== previousMonthStr;
-                    return (
-                      <CalendarPicker
-                        mode={isCustomPeriod ? periodMode : 'all'}
-                        value={isCustomPeriod ? month : ''}
-                        onChange={(newMode, newVal) => {
-                          setPeriodMode(newMode);
-                          setMonth(newVal);
-                        }}
-                        modes={['all', 'month', 'year']}
-                        availableMonths={availableMonthsSet}
-                        alignRight
-                      />
-                    );
-                  })()}
+                  <CalendarPicker
+                    mode={month ? periodMode : 'all'}
+                    value={month}
+                    onChange={(newMode, newVal) => {
+                      setPeriodMode(newMode);
+                      setMonth(newVal);
+                    }}
+                    modes={['all', 'month', 'year']}
+                    availableMonths={availableMonthsSet}
+                    alignRight
+                  />
                 </div>
               </div>
 

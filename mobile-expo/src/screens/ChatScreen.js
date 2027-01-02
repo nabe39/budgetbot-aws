@@ -84,7 +84,9 @@ export default function ChatScreen({ route, navigation }) {
   const insets = useSafeAreaInsets();
   const scrollRef = useRef(null);
 
-  const [activeTab, setActiveTab] = useState('transaction'); // 'transaction' | 'chat'
+  const initialNavTab =
+    route?.params?.activeTab === 'chat' || route?.params?.initialPrompt ? 'chat' : 'transaction';
+  const [activeTab, setActiveTab] = useState(initialNavTab); // 'transaction' | 'chat'
   const [chatInput, setChatInput] = useState('');
   const [txnInput, setTxnInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
@@ -106,6 +108,7 @@ export default function ChatScreen({ route, navigation }) {
   const handledRequestIdRef = useRef(null);
   const { triggerRefresh } = useUpload();
   const [hydratedUserId, setHydratedUserId] = useState(null);
+  const hasLocalChatSendRef = useRef(false);
 
   const syncTxnHistoryToServer = (nextList) => {
     if (!user?.user_id) return;
@@ -118,6 +121,7 @@ export default function ChatScreen({ route, navigation }) {
   useEffect(() => {
     const uid = user?.user_id || null;
     let cancelled = false;
+    hasLocalChatSendRef.current = false;
     setHydratedUserId(null);
 
     if (!uid) {
@@ -159,7 +163,9 @@ export default function ChatScreen({ route, navigation }) {
           if (cancelled) return;
           const dbChat = Array.isArray(res.data?.chat) ? res.data.chat : [];
           const dbTxn = Array.isArray(res.data?.transaction) ? res.data.transaction : [];
-          setChatHistory(trimHistoryList(dbChat, t('chat.welcome_chat')));
+          if (!hasLocalChatSendRef.current) {
+            setChatHistory(trimHistoryList(dbChat, t('chat.welcome_chat')));
+          }
           setTxnHistory(trimHistoryList(dbTxn, t('chat.welcome_txn')));
         } catch {
           // Keep local cache fallback when offline/unreachable
@@ -232,6 +238,7 @@ export default function ChatScreen({ route, navigation }) {
       const msg = (typeof overrideMsg === 'string' ? overrideMsg : chatInput).trim();
       if (!msg || chatLoading) return;
       const snapshotHistory = chatHistoryRef.current || [];
+      hasLocalChatSendRef.current = true;
       setChatHistory((prev) => appendTrimmed(prev, { sender: 'user', text: msg }));
       if (typeof overrideMsg !== 'string') setChatInput('');
       setChatLoading(true);
@@ -574,7 +581,7 @@ export default function ChatScreen({ route, navigation }) {
   useEffect(() => {
     const incomingPrompt = route?.params?.initialPrompt;
     const reqKey = route?.params?.requestId || incomingPrompt;
-    if (!incomingPrompt || !user?.user_id) return;
+    if (!incomingPrompt || !user?.user_id || hydratedUserId !== user.user_id) return;
     if (handledRequestIdRef.current === reqKey) return;
     handledRequestIdRef.current = reqKey;
 
@@ -583,13 +590,11 @@ export default function ChatScreen({ route, navigation }) {
       navigation.setParams({ initialPrompt: undefined, autoSend: undefined, requestId: undefined });
     }
     if (route?.params?.autoSend !== false) {
-      setTimeout(() => {
-        sendMessage(incomingPrompt, 'chat');
-      }, 100);
+      void sendMessage(incomingPrompt, 'chat');
     } else {
       setChatInput(incomingPrompt);
     }
-  }, [route?.params?.initialPrompt, route?.params?.requestId, user]);
+  }, [route?.params?.initialPrompt, route?.params?.requestId, user, hydratedUserId]);
 
   const currentHistory = activeTab === 'chat' ? chatHistory : txnHistory;
   const currentLoading = activeTab === 'chat' ? chatLoading : txnLoading;

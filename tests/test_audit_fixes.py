@@ -10,6 +10,25 @@ from src.adapters.storage import LocalStorage
 from src.auth import create_access_token
 
 
+def _ensure_test_user_token(user_id: str) -> str:
+    """Ensure a DB user row exists for strict JWT auth verification in tests."""
+    from src.adapters import user_repository
+
+    if user_repository.get_user_by_id(user_id) is None:
+        safe_name = f"audit_{user_id}".replace("-", "_")[:48]
+        try:
+            user_repository.create_user(
+                user_id=user_id,
+                username=safe_name,
+                full_name="Audit Test User",
+                password_hash="not-used-in-synthetic-token",
+            )
+        except Exception:
+            if user_repository.get_user_by_id(user_id) is None:
+                raise
+    return create_access_token({"sub": user_id})
+
+
 class _StubAI:
     def categorize(self, description, amount, date):
         return {"category": "Food", "confidence_level": "high", "engine": "stub"}
@@ -94,7 +113,7 @@ def test_a06_upload_batch_returns_partial_on_corrupt_xlsx():
     from src.app import app
 
     client = TestClient(app)
-    token = create_access_token({"sub": "audit-batch-user"})
+    token = _ensure_test_user_token("audit-batch-user")
     headers = {"Authorization": f"Bearer {token}"}
     good_csv = b"date,description,amount\n2026-12-10,coffee,-20000\n"
     bad_xlsx = b"not-a-valid-xlsx"
@@ -216,7 +235,7 @@ def test_b05_caps_validate_positive_amount(monkeypatch, tmp_path):
         caps_store.set_cap("u1", "Food", -10)
 
     client = TestClient(app)
-    token = create_access_token({"sub": "audit-caps-user"})
+    token = _ensure_test_user_token("audit-caps-user")
     headers = {"Authorization": f"Bearer {token}"}
 
     assert client.post("/caps", headers=headers, json={"category": "Food", "amount": 0}).status_code == 422
@@ -234,7 +253,7 @@ def test_b01_predict_requires_jwt_and_uses_user_overrides():
     assert client.post("/predict/batch", json={"items": [{"description": "coffee"}]}).status_code == 401
 
     uid = "predict-override-user"
-    headers = {"Authorization": f"Bearer {create_access_token({'sub': uid})}"}
+    headers = {"Authorization": f"Bearer {_ensure_test_user_token(uid)}"}
 
     userstore.save_category_override(
         user_id=uid,
@@ -280,7 +299,7 @@ def test_b04_chat_edit_preserves_positive_two_way_transfer_sign():
 
     client = TestClient(app)
     uid = f"chat-sign-{uuid.uuid4().hex[:8]}"
-    headers = {"Authorization": f"Bearer {create_access_token({'sub': uid})}"}
+    headers = {"Authorization": f"Bearer {_ensure_test_user_token(uid)}"}
 
     r_add = client.post("/chat/transaction", json={"message": "vay Nghĩa 500k"}, headers=headers)
     assert r_add.status_code == 200
@@ -420,7 +439,7 @@ def test_aud_04_validation_sign_norm_and_atomic_batch():
 
     client = TestClient(app)
     uid = f"aud04-{uuid.uuid4().hex[:8]}"
-    headers = {"Authorization": f"Bearer {create_access_token({'sub': uid})}"}
+    headers = {"Authorization": f"Bearer {_ensure_test_user_token(uid)}"}
 
     assert client.post("/transactions", headers=headers, json={"date": "2026-02-31", "description": "Bad", "amount": -1000, "category": "Food"}).status_code == 422
     assert client.post("/transactions", headers=headers, json={"date": "2026-05-01", "description": "Zero", "amount": 0, "category": "Food"}).status_code == 422
@@ -537,7 +556,7 @@ def test_aud_17_22_23_plain_amount_csv_sign_and_upload_limit():
     assert txs[1].is_income is False and txs[1].amount == 50000.0
 
     client = TestClient(app)
-    headers = {"Authorization": f"Bearer {create_access_token({'sub': 'u_bigfile'})}"}
+    headers = {"Authorization": f"Bearer {_ensure_test_user_token('u_bigfile')}"}
     oversized = b"x" * (max(1, config.upload_max_file_mb) * 1024 * 1024 + 10)
     r_big = client.post(
         "/upload?auto_commit=false",
@@ -763,7 +782,7 @@ def test_c03_chat_transaction_transfer_direction_and_description():
 
     client = TestClient(app)
     uid = f"c03-{uuid.uuid4().hex[:8]}"
-    headers = {"Authorization": f"Bearer {create_access_token({'sub': uid})}"}
+    headers = {"Authorization": f"Bearer {_ensure_test_user_token(uid)}"}
 
     r_ck = client.post("/chat/transaction", json={"message": "chuyển khoản 500k"}, headers=headers)
     assert r_ck.status_code == 200

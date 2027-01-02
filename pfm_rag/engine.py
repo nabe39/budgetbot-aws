@@ -1253,11 +1253,17 @@ class BudgetRAGEngine:
                     "tone": "neutral",
                 }
             )
+            if p1_val == 0 and p0_val > 0:
+                change_subtext = "New this period" if is_en else "Mới phát sinh"
+            elif p1_val == 0 and p0_val == 0:
+                change_subtext = "No change" if is_en else "Không đổi"
+            else:
+                change_subtext = f"{pct:+.1f}%"
             summary_cards.append(
                 {
                     "label": "Change" if is_en else "Biến động",
                     "value": f"{'+' if diff > 0 else ''}{format_currency_vn(diff)}",
-                    "subtext": f"{pct:+.1f}%",
+                    "subtext": change_subtext,
                     "tone": ("positive" if diff >= 0 else "danger") if is_inc_cmp else ("danger" if diff > 0 else "positive"),
                 }
             )
@@ -1726,17 +1732,17 @@ class BudgetRAGEngine:
                 f"- Số lượng giao dịch chi tiêu: {exp_tx_count}",
             ]
         )
-        if inc_tx_count > 0 or norm_query.include_all_types or is_income_query:
-            context_lines.append(f"- Số lượng giao dịch thu nhập: {inc_tx_count}")
-            context_lines.append(
-                f"- Tổng số giao dịch trong kỳ (chi + thu): {total_tx_count} giao dịch ({exp_tx_count} chi tiêu, {inc_tx_count} thu nhập)"
-            )
         is_scoped_expense = bool(
             (norm_query.target_categories or norm_query.use_keyword_filter or norm_query.excluded_categories)
             and not is_income_query
             and not include_income
             and not norm_query.include_all_types
         )
+        if (not is_scoped_expense) and (inc_tx_count > 0 or norm_query.include_all_types or is_income_query):
+            context_lines.append(f"- Số lượng giao dịch thu nhập: {inc_tx_count}")
+            context_lines.append(
+                f"- Tổng số giao dịch trong kỳ (chi + thu): {total_tx_count} giao dịch ({exp_tx_count} chi tiêu, {inc_tx_count} thu nhập)"
+            )
         context_lines.extend(
             [
                 f"- Chi tiêu trung bình: {format_currency_vn(metrics['average_expense'])}",

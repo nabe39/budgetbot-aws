@@ -56,6 +56,8 @@ function Chat() {
   const { triggerRefresh } = useUpload();
   const { t, getCategoryName, language } = useLanguage();
   const hydratedUserIdRef = useRef(null);
+  const hasLocalChatSendRef = useRef(false);
+  const [historyReady, setHistoryReady] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const initialNavTab = location.state?.activeTab === 'chat' || location.state?.initialPrompt ? 'chat' : 'transaction';
@@ -93,6 +95,8 @@ function Chat() {
   useEffect(() => {
     const uid = user?.user_id || null;
     hydratedUserIdRef.current = null;
+    hasLocalChatSendRef.current = false;
+    setHistoryReady(false);
     if (!uid) {
       setChatHistory([makeWelcomeMessage(t('chat.welcome_chat'))]);
       setTxnHistory([makeWelcomeMessage(t('chat.welcome_txn'))]);
@@ -132,7 +136,9 @@ function Chat() {
         if (!active) return;
         const dbChat = Array.isArray(res.data?.chat) ? res.data.chat : [];
         const dbTxn = Array.isArray(res.data?.transaction) ? res.data.transaction : [];
-        setChatHistory(trimHistoryList(dbChat, t('chat.welcome_chat')));
+        if (!hasLocalChatSendRef.current) {
+          setChatHistory(trimHistoryList(dbChat, t('chat.welcome_chat')));
+        }
         setTxnHistory(trimHistoryList(dbTxn, t('chat.welcome_txn')));
       })
       .catch(() => {
@@ -141,6 +147,7 @@ function Chat() {
       .finally(() => {
         if (active) {
           hydratedUserIdRef.current = uid;
+          setHistoryReady(true);
         }
       });
 
@@ -224,10 +231,11 @@ function Chat() {
       const msg = (typeof overrideMsg === 'string' ? overrideMsg : chatInput).trim();
       if (!msg || chatLoading) return;
       const snapshotHistory = chatHistoryRef.current || [];
+      hasLocalChatSendRef.current = true;
       setChatHistory(prev => appendTrimmed(prev, { sender: 'user', text: msg }));
       if (typeof overrideMsg !== 'string') setChatInput('');
       setChatLoading(true);
-      
+
       try {
         const historyPayload = [];
         for (const h of snapshotHistory) {
@@ -269,7 +277,7 @@ function Chat() {
       setTxnHistory(prev => appendTrimmed(prev, { sender: 'user', text: msg }));
       setTxnInput('');
       setTxnLoading(true);
-      
+
       try {
         const res = await apiClient.post('/chat/transaction', { message: msg });
         const st = res.data.status;
@@ -327,20 +335,18 @@ function Chat() {
   // Handle incoming "Ask AI Deeper" prompt routed from Coach.jsx
   useEffect(() => {
     const incomingPrompt = location.state?.initialPrompt;
-    if (!incomingPrompt || !user?.user_id) return;
+    if (!incomingPrompt || !user?.user_id || !historyReady) return;
     if (handledPromptRef.current === incomingPrompt) return;
     handledPromptRef.current = incomingPrompt;
 
     setActiveTab('chat');
     navigate(location.pathname, { replace: true, state: null });
     if (location.state?.autoSend !== false) {
-      setTimeout(() => {
-        void sendMessage(incomingPrompt, 'chat');
-      }, 60);
+      void sendMessage(incomingPrompt, 'chat');
     } else {
       setChatInput(incomingPrompt);
     }
-  }, [location.state, user, navigate, location.pathname]);
+  }, [location.state, user, historyReady, navigate, location.pathname]);
 
   const handleResolveAmbiguous = async (msgIndex, candidate, action, updates) => {
     try {
@@ -542,8 +548,8 @@ function Chat() {
   const currentLoading = activeTab === 'chat' ? chatLoading : txnLoading;
   const currentInputValue = activeTab === 'chat' ? chatInput : txnInput;
   const setCurrentInput = activeTab === 'chat' ? setChatInput : setTxnInput;
-  const placeholderText = activeTab === 'chat' 
-    ? t('chat.chat_placeholder') 
+  const placeholderText = activeTab === 'chat'
+    ? t('chat.chat_placeholder')
     : t('chat.txn_placeholder');
 
   return (
@@ -552,8 +558,8 @@ function Chat() {
         <h3 style={{ margin: 0 }}>
           <i className="fa-solid fa-robot" style={{ color: 'var(--primary)' }}></i> {t('chat.title')}
         </h3>
-        <button 
-          onClick={clearHistory} 
+        <button
+          onClick={clearHistory}
           title={t('chat.clear_tooltip')}
           style={{
             background: 'transparent',
@@ -626,10 +632,10 @@ function Chat() {
         </button>
       </div>
 
-      <p style={{color:'var(--text-muted)', fontSize:'0.9rem', marginBottom: '1.5rem'}}>
+      <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
         {activeTab === 'chat' ? t('chat.chat_desc') : t('chat.txn_desc')}
       </p>
-      
+
       <div className="chat-box" style={{
         display: 'flex',
         flexDirection: 'column',
@@ -688,7 +694,7 @@ function Chat() {
                     <i className="fa-solid fa-circle-exclamation"></i>
                     <span>{msg.text}</span>
                   </div>
-                ) : !( ['saved', 'updated', 'deleted', 'ambiguous', 'clarify_direction', 'batch_preview', 'batch_saved'].includes(msg.status) ) && (
+                ) : !(['saved', 'updated', 'deleted', 'ambiguous', 'clarify_direction', 'batch_preview', 'batch_saved'].includes(msg.status)) && (
                   <>
                     <ReactMarkdown
                       remarkPlugins={[remarkGfm]}
@@ -736,10 +742,10 @@ function Chat() {
                           const toneColors = card.tone === 'positive'
                             ? { border: 'rgba(16, 185, 129, 0.3)', bg: 'rgba(16, 185, 129, 0.06)', val: '#047857' }
                             : card.tone === 'danger'
-                            ? { border: 'rgba(239, 68, 68, 0.3)', bg: 'rgba(239, 68, 68, 0.06)', val: '#dc2626' }
-                            : card.tone === 'warning'
-                            ? { border: 'rgba(245, 158, 11, 0.32)', bg: 'rgba(245, 158, 11, 0.07)', val: '#b45309' }
-                            : { border: 'rgba(15, 23, 42, 0.09)', bg: 'rgba(248, 250, 252, 0.9)', val: 'var(--text-main)' };
+                              ? { border: 'rgba(239, 68, 68, 0.3)', bg: 'rgba(239, 68, 68, 0.06)', val: '#dc2626' }
+                              : card.tone === 'warning'
+                                ? { border: 'rgba(245, 158, 11, 0.32)', bg: 'rgba(245, 158, 11, 0.07)', val: '#b45309' }
+                                : { border: 'rgba(15, 23, 42, 0.09)', bg: 'rgba(248, 250, 252, 0.9)', val: 'var(--text-main)' };
                           return (
                             <div
                               key={cIdx}
@@ -817,21 +823,21 @@ function Chat() {
                   const accentGrad = isDeleted
                     ? 'linear-gradient(90deg, #ef4444 0%, #dc2626 100%)'
                     : isUpdated
-                    ? 'linear-gradient(90deg, #3b82f6 0%, #2563eb 100%)'
-                    : 'linear-gradient(90deg, #10b981 0%, #059669 100%)';
+                      ? 'linear-gradient(90deg, #3b82f6 0%, #2563eb 100%)'
+                      : 'linear-gradient(90deg, #10b981 0%, #059669 100%)';
                   const headerIcon = isDeleted ? 'fa-trash-can' : isUpdated ? 'fa-pen-to-square' : 'fa-circle-check';
                   const headerTitle = isDeleted
                     ? t('chat.card_deleted')
                     : isUpdated
-                    ? t('chat.card_updated')
-                    : t('chat.card_saved');
+                      ? t('chat.card_updated')
+                      : t('chat.card_saved');
 
                   const conf = (msg.transaction.confidence || 'high').toLowerCase();
                   const confStyle = conf === 'high'
                     ? { bg: 'rgba(16, 185, 129, 0.12)', color: '#059669', label: t('chat.high_conf') }
                     : conf === 'medium'
-                    ? { bg: 'rgba(245, 158, 11, 0.14)', color: '#d97706', label: t('chat.med_conf') }
-                    : { bg: 'rgba(239, 68, 68, 0.12)', color: '#dc2626', label: t('chat.low_conf') };
+                      ? { bg: 'rgba(245, 158, 11, 0.14)', color: '#d97706', label: t('chat.med_conf') }
+                      : { bg: 'rgba(239, 68, 68, 0.12)', color: '#dc2626', label: t('chat.low_conf') };
                   return (
                     <div style={{
                       marginTop: '0.2rem',
@@ -1240,7 +1246,7 @@ function Chat() {
           </div>
         ))}
         {currentLoading && (
-          <div style={{alignSelf: 'flex-start', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.8)', padding: '0.75rem 1rem', borderRadius: '16px', borderBottomLeftRadius: '4px', border: '1px solid white', boxShadow: '0 4px 15px rgba(0,0,0,0.05)'}}>
+          <div style={{ alignSelf: 'flex-start', color: 'var(--text-muted)', background: 'rgba(255,255,255,0.8)', padding: '0.75rem 1rem', borderRadius: '16px', borderBottomLeftRadius: '4px', border: '1px solid white', boxShadow: '0 4px 15px rgba(0,0,0,0.05)' }}>
             <span className="spinner"></span> {t('chat.analyzing')}
           </div>
         )}
@@ -1285,8 +1291,8 @@ function Chat() {
           </div>
         );
       })()}
-      
-      <div className="chat-input" style={{display: 'flex', gap: '0.5rem', alignItems: 'flex-end'}}>
+
+      <div className="chat-input" style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end' }}>
         <textarea
           rows={activeTab === 'transaction' && currentInputValue.includes('\n') ? Math.min(5, currentInputValue.split('\n').length) : 1}
           value={currentInputValue}

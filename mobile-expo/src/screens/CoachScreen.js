@@ -51,7 +51,7 @@ const SIM_PRESETS = [
   { label: '10M', value: 10000000 },
 ];
 
-const CHART_COLORS = ['#18191b', '#4d7c0f', '#65a30d', '#84cc16', '#52555a', '#858990', '#a16207'];
+const CHART_COLORS = ['#18191b', '#4d7c0f', '#0284c7', '#d97706', '#7c3aed', '#dc2626', '#0d9488', '#db2777', '#65a30d', '#64748b'];
 
 const buildCapsSignature = (fc) =>
   (fc?.cap_forecasts || [])

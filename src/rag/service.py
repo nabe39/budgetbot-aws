@@ -61,6 +61,27 @@ class CoachInsightModel(BaseModel):
         return []
 
 
+_COACH_CATEGORY_VI_DISPLAY: Dict[str, str] = {
+    "Food": "Ăn uống",
+    "Transport": "Di chuyển",
+    "Shopping": "Mua sắm",
+    "Utilities": "Hóa đơn & Tiện ích",
+    "Entertainment": "Giải trí",
+    "Health": "Y tế & Sức khỏe",
+    "Subscriptions": "Dịch vụ định kỳ",
+    "Transfer": "Chuyển khoản",
+    "Income": "Thu nhập",
+    "Other": "Khác",
+}
+
+
+def _display_category(category: str, is_en: bool) -> str:
+    canon = canonicalize_category(str(category or "").strip()) if category else "Other"
+    if is_en:
+        return canon
+    return _COACH_CATEGORY_VI_DISPLAY.get(canon, str(category or canon))
+
+
 _COACH_CATEGORY_VI_ALIASES: Dict[str, str] = {
     "ăn uống": "Food",
     "an uong": "Food",
@@ -711,23 +732,29 @@ class BudgetBotRAGService:
                     _add(f"Nếu cắt 50% '{short_pat}' dư thêm bao nhiêu?", "leak")
 
         # 2. At-risk cap or recent anomaly -> Root-cause 'Why?'
-        if at_risk_caps:
-            risky = at_risk_caps[0]
+        valid_at_risk_caps = [
+            c for c in (at_risk_caps or [])
+            if str(c.get("category") or "").strip().lower() not in ("income", "transfer")
+        ]
+        if valid_at_risk_caps:
+            risky = valid_at_risk_caps[0]
             cat = str(risky.get("category") or "")
             if cat:
+                cat_label = _display_category(cat, is_en)
                 if is_en:
-                    _add(f"Why is {cat} up this month?", "cap")
+                    _add(f"Why is {cat_label} up this month?", "cap")
                 else:
-                    _add(f"Tại sao {cat} tháng này tăng?", "cap")
+                    _add(f"Tại sao {cat_label} tháng này tăng?", "cap")
         elif anomalies:
             anom = anomalies[0]
             desc = str(anom.get("description") or "")
             cat = str(anom.get("category") or "")
             if desc:
+                cat_label = _display_category(cat, is_en)
                 if is_en:
-                    _add(f"Why the {cat} spike this month?", "anomaly")
+                    _add(f"Why the {cat_label} spike this month?", "anomaly")
                 else:
-                    _add(f"Tại sao {cat} có khoản đột biến?", "anomaly")
+                    _add(f"Tại sao {cat_label} có khoản đột biến?", "anomaly")
 
         # 3. Saved savings goal -> Pace feasibility check
         if goals:
@@ -879,7 +906,12 @@ class BudgetBotRAGService:
         cap_risks = [
             c for c in ((forecast or {}).get("cap_forecasts") or [])
             if c.get("status") in ("exceeded", "at_risk", "warning")
+            and str(c.get("category") or "").strip().lower() not in ("income", "transfer")
         ]
+        filtered_active_caps = {
+            k: v for k, v in (active_caps or {}).items()
+            if str(k).strip().lower() not in ("income", "transfer")
+        }
         recurring_leaks = ((forecast or {}).get("recurring_leaks") or [])[:3]
         active_goals = (goals or [])[:3]
 
@@ -905,7 +937,7 @@ class BudgetBotRAGService:
                 f"Current Month ({current_month_str}) Income (VND): {round(eff_income, 2)}\n"
                 f"Current Month ({current_month_str}) Expenses (VND): {json.dumps(curr_totals, ensure_ascii=False)}\n"
                 f"Projected End-of-Month Expense (VND): {round(proj_expense, 2)}, Projected Net (VND): {round(proj_net, 2)}\n"
-                f"Active Budget Caps (VND): {json.dumps(active_caps, ensure_ascii=False)}\n"
+                f"Active Budget Caps (VND): {json.dumps(filtered_active_caps, ensure_ascii=False)}\n"
                 f"At-Risk/Exceeded Caps: {json.dumps(cap_risks, ensure_ascii=False)}\n"
                 f"Recurring Spending Leaks: {json.dumps(recurring_leaks, ensure_ascii=False)}\n"
                 f"Active Savings Goals: {json.dumps(active_goals, ensure_ascii=False)}\n"
@@ -931,7 +963,7 @@ class BudgetBotRAGService:
             system_lang = (
                 "Use English for all user-facing strings while keeping category keys in PascalCase."
                 if is_en
-                else "Use Vietnamese for user-facing strings while keeping category keys in PascalCase."
+                else "Use natural Vietnamese for all user-facing strings (refer to categories in Vietnamese: Ăn uống, Di chuyển, Mua sắm, Hóa đơn & Tiện ích, Giải trí, Y tế & Sức khỏe, Dịch vụ định kỳ, Chuyển khoản, Khác), while keeping `suggested_caps[].category` JSON keys in English PascalCase (Food, Transport, Shopping, Utilities, Entertainment, Health, Subscriptions, Other)."
             )
             system_prompt = (
                 "You are BudgetBot Financial Coach. Output ONLY valid JSON matching the exact schema. "
@@ -1012,11 +1044,13 @@ class BudgetBotRAGService:
             if status not in ("exceeded", "at_risk"):
                 continue
             cat = str(risk.get("category") or "").strip()
-            if not cat:
+            if not cat or cat.lower() in ("income", "transfer"):
                 continue
-            cat_low = cat.lower()
+            cat_label = _display_category(cat, is_en)
+            cat_tokens = {cat.lower(), cat_label.lower()}
             already_warned = any(
-                cat_low in txt and any(k in txt for k in ("hạn mức", "ngân sách", "vượt", "cap", "limit", "budget", "exceed", "risk"))
+                any(tok in txt for tok in cat_tokens)
+                and any(k in txt for k in ("hạn mức", "ngân sách", "vượt", "cap", "limit", "budget", "exceed", "risk"))
                 for txt in warning_texts
             )
             if not already_warned:
@@ -1036,13 +1070,13 @@ class BudgetBotRAGService:
                         }
                         if is_en
                         else {
-                            "title": f"Vượt hạn mức {cat}",
+                            "title": f"Vượt hạn mức {cat_label}",
                             "description": (
-                                f"Bạn đã chi {format_currency_vn(spent)} cho {cat}, vượt hạn mức "
+                                f"Bạn đã chi {format_currency_vn(spent)} cho {cat_label}, vượt hạn mức "
                                 f"{format_currency_vn(cap_amt)} đã đặt."
                             ),
                             "type": "warning",
-                            "actionable_steps": [f"Tạm dừng các khoản chi không thiết yếu thuộc nhóm {cat} trong phần còn lại của tháng."],
+                            "actionable_steps": [f"Tạm dừng các khoản chi không thiết yếu thuộc nhóm {cat_label} trong phần còn lại của tháng."],
                         }
                     )
                 else:
@@ -1058,13 +1092,13 @@ class BudgetBotRAGService:
                         }
                         if is_en
                         else {
-                            "title": f"Nguy cơ vượt hạn mức {cat}",
+                            "title": f"Nguy cơ vượt hạn mức {cat_label}",
                             "description": (
-                                f"Chi tiêu {cat} hiện tại là {format_currency_vn(spent)}, dự kiến cuối tháng đạt "
+                                f"Chi tiêu {cat_label} hiện tại là {format_currency_vn(spent)}, dự kiến cuối tháng đạt "
                                 f"{format_currency_vn(proj_spend)} so với hạn mức {format_currency_vn(cap_amt)}."
                             ),
                             "type": "warning",
-                            "actionable_steps": [f"Giảm nhịp chi tiêu hàng ngày cho nhóm {cat} để không vượt hạn mức."],
+                            "actionable_steps": [f"Giảm nhịp chi tiêu hàng ngày cho nhóm {cat_label} để không vượt hạn mức."],
                         }
                     )
                 prepended.append(card)
